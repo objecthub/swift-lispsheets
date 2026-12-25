@@ -41,6 +41,7 @@ struct WorkbookView: View {
   /// What can have the keyboard focus
   enum Field {
     case grid
+    /// Only on macOS; see `isFormulaActive` for iOS
     case formula
     case program
   }
@@ -56,8 +57,14 @@ struct WorkbookView: View {
 
   /// What the user is typing into the selected cell; nil if the cell is not being edited
   @State private var draft: String? = nil
-  @State private var textSelection: TextSelection? = nil
   @State private var inputError: String? = nil
+  #if os(iOS)
+  /// Does the formula bar have the focus?
+  @State private var isFormulaActive = false
+  #else
+  @State private var textSelection: TextSelection? = nil
+  #endif
+
   /// The field that got the focus last, and when
   @State private var focusRequest: (field: Field, time: ContinuousClock.Instant)? = nil
 
@@ -101,13 +108,10 @@ struct WorkbookView: View {
       #if os(iOS)
       ToolbarItemGroup {
         Button("Undo", systemImage: "arrow.uturn.backward") {
-          // It refers to the current content
-          self.textSelection = nil
           self.model.undoManager?.undo()
         }
         .disabled(self.draft != nil || !(self.model.undoManager?.canUndo ?? false))
         Button("Redo", systemImage: "arrow.uturn.forward") {
-          self.textSelection = nil
           self.model.undoManager?.redo()
         }
         .disabled(self.draft != nil || !(self.model.undoManager?.canRedo ?? false))
@@ -141,7 +145,7 @@ struct WorkbookView: View {
           _ = self.commit(takesFocus: false)
           self.showsPrograms = shows
         })
-          .help("Show or hide the programs of the workbook")
+        .help("Show or hide the programs of the workbook")
       }
     }
     .alert("New Sheet", isPresented: self.$namesSheet) {
@@ -231,36 +235,7 @@ struct WorkbookView: View {
         .font(.callout.monospaced())
         .foregroundStyle(.secondary)
         .frame(minWidth: 44, alignment: .leading)
-      TextField("Content", text: self.input(sheet), selection: self.$textSelection,
-                prompt: Text(verbatim: prompt), axis: WorkbookView.formulaAxis)
-        .lineLimit(1...4)
-        .labelsHidden()
-        .textFieldStyle(.roundedBorder)
-        .font(.body.monospaced())
-        .autocorrectionDisabled()
-        #if os(iOS)
-        .textInputAutocapitalization(.never)
-        #endif
-        .focused(self.$focus, equals: .formula)
-        // While a cell is edited, the field must not lose the focus
-        .disabled(!self.isEditable && self.draft == nil)
-        .onSubmit {
-          self.commitAndMove(0, 1)
-        }
-        .onKeyPress(.escape) {
-          self.cancel()
-          return .handled
-        }
-        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
-                    phases: [.down, .repeat]) { press in
-          guard self.isBrowsing && self.draft == nil,
-                press.modifiers.isDisjoint(with: [.command, .option, .control, .shift]) else {
-            return .ignored
-          }
-          self.move(with: press.key)
-          self.selectText()
-          return .handled
-        }
+      self.formulaField(prompt: prompt)
       if self.draft != nil {
         Button("Cancel", systemImage: "xmark.circle") {
           self.cancel()
@@ -298,26 +273,67 @@ struct WorkbookView: View {
     }
   }
 
-  private func input(_ sheet: WorkbookSheet) -> Binding<String> {
-    let current = sheet.cells[self.selection(sheet)]?.content?.input ?? ""
-    return Binding {
-      self.draft ?? current
-    } set: { text in
-      let shown = self.draft ?? current
-      // When the field loses the focus, it can still report the text of the last cell
-      guard text != shown, self.draft != nil || self.focus == .formula else {
-        return
-      }
-      #if os(iOS)
-      if WorkbookView.isReturn(text, after: shown) {
-        self.commitAndMove(0, 1)
-        return
-      }
-      #endif
-      self.draft = CellContent.straightened(text)
-      self.inputError = nil
-    }
+  /// The content of the cell, or what the user is typing
+  private var input: String {
+    return self.draft ?? self.sheet.flatMap {
+      $0.cells[self.selection($0)]?.content?.input
+    } ?? ""
   }
+
+  private func type(_ text: String) {
+    self.draft = CellContent.straightened(text)
+    self.inputError = nil
+    self.isBrowsing = false
+  }
+
+  #if os(iOS)
+  private func formulaField(prompt: String) -> some View {
+    FormulaTextView(text: { self.input }, isActive: self.$isFormulaActive,
+                    isEditable: self.isEditable,
+                    isBrowsing: { self.isBrowsing },
+                    change: { self.type($0) },
+                    commit: { self.commitAndMove($0, $1) },
+                    move: { self.move($0, $1) },
+                    cancel: { self.cancel() })
+      .background(alignment: .leading) {
+        if self.input.isEmpty {
+          Text(verbatim: prompt)
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+        }
+      }
+      .background(.background, in: .rect(cornerRadius: 6))
+      .overlay {
+        RoundedRectangle(cornerRadius: 6)
+          .strokeBorder(.separator)
+      }
+  }
+  #else
+  private func formulaField(prompt: String) -> some View {
+    TextField("Content", text: Binding { self.input } set: { text in
+      // When the field loses the focus, it can still report the text of the last cell
+      if text != self.input && (self.draft != nil || self.focus == .formula) {
+        self.type(text)
+      }
+    }, selection: self.$textSelection, prompt: Text(verbatim: prompt))
+      .labelsHidden()
+      .textFieldStyle(.roundedBorder)
+      .font(.body.monospaced())
+      .autocorrectionDisabled()
+      .focused(self.$focus, equals: .formula)
+      // The document cannot be edited for a moment while it is saved, which must not take the
+      // focus away
+      .disabled(!self.isEditable && self.focus != .formula)
+      .onSubmit {
+        _ = self.commitAndMove(0, 1)
+      }
+      .onKeyPress(.escape) {
+        self.cancel()
+        return .handled
+      }
+  }
+  #endif
 
   /// Puts what was typed into the cell. Returns false if it is not valid; it then remains in
   /// the formula bar.
@@ -327,9 +343,7 @@ struct WorkbookView: View {
     }
     do {
       try self.model.setCell(draft, at: self.selection(sheet), sheet: sheet.id)
-      self.draft = nil
-      // It refers to the text of the draft
-      self.textSelection = nil
+      self.endEditing()
       return true
     } catch {
       self.inputError = error.localizedDescription
@@ -340,54 +354,57 @@ struct WorkbookView: View {
     }
   }
 
-  /// On iOS, the formula bar keeps the focus, so that the keyboard stays and no key gets lost
-  /// when numbers are typed quickly into the cells of a column.
-  private func commitAndMove(_ columns: Int, _ rows: Int) {
+  /// Ends the input and selects another cell. On iOS, the formula bar keeps the focus if it has
+  /// it, so that the keyboard stays.
+  private func commitAndMove(_ columns: Int, _ rows: Int) -> Bool {
     guard self.commit() else {
-      return
+      return false
     }
     self.move(columns, rows)
     #if os(iOS)
-    if self.focus == .formula {
+    if self.isFormulaActive {
       self.isBrowsing = true
-      self.selectText()
-      return
+      return true
     }
     #endif
     self.requestFocus(.grid)
+    return true
   }
 
   private func cancel() {
-    self.draft = nil
-    self.textSelection = nil
-    self.inputError = nil
+    self.endEditing()
     self.requestFocus(.grid)
   }
 
-  #if os(iOS)
-  /// In a field with several lines, Return inserts a line break. In contrast to the end of the
-  /// input in a field with one line, this does not take the focus away.
-  private static let formulaAxis = Axis.vertical
-
-  /// Is the only difference between two texts that Return was typed?
-  private static func isReturn(_ text: String, after old: String) -> Bool {
-    // If all text was selected, the line break has replaced it
-    return text == "\n" || text.count == old.count + 1 && text.indices.contains { index in
-      text[index] == "\n" && text[..<index] + text[text.index(after: index)...] == old
-    }
+  private func endEditing() {
+    self.draft = nil
+    self.inputError = nil
+    #if os(macOS)
+    // It refers to the text of the draft
+    self.textSelection = nil
+    #endif
   }
-  #else
-  private static let formulaAxis = Axis.horizontal
-  #endif
 
   // MARK: - Focus
 
   private func requestFocus(_ field: Field) {
+    self.isBrowsing = false
+    #if os(iOS)
+    self.isFormulaActive = field == .formula
+    if field == .formula {
+      return
+    }
+    if self.focus == field {
+      // It did not notice that the formula bar had the focus
+      self.focus = nil
+      Task {
+        self.focus = field
+      }
+      return
+    }
+    #endif
     self.focusRequest = (field, .now)
     self.focus = field
-    if field == .grid {
-      self.isBrowsing = false
-    }
   }
 
   private func focusChanged() {
@@ -399,10 +416,17 @@ struct WorkbookView: View {
       case .grid:
         break
       case nil:
+        #if os(macOS)
         if self.draft != nil && !self.isPresenting {
-          // Saving the document takes the focus away, for example
           self.focus = .formula
-        } else if let request = self.focusRequest, request.time.duration(to: .now) < .seconds(0.5) {
+          return
+        }
+        #else
+        if self.isFormulaActive {
+          return
+        }
+        #endif
+        if let request = self.focusRequest, request.time.duration(to: .now) < .seconds(0.5) {
           // The focus gets lost if the old field gives it up after the new one got it
           self.focusRequest = nil
           self.focus = request.field
@@ -417,15 +441,11 @@ struct WorkbookView: View {
 
   /// Otherwise, macOS selects the text, and the next key would replace the first one.
   private func moveCursorToEnd() {
+    #if os(macOS)
     if let draft = self.draft {
       self.textSelection = TextSelection(insertionPoint: draft.endIndex)
     }
-  }
-
-  /// Selects the content of the cell, so that typing replaces it.
-  private func selectText() {
-    let text = self.sheet.flatMap { $0.cells[self.selection($0)]?.content?.input } ?? ""
-    self.textSelection = TextSelection(range: text.startIndex..<text.endIndex)
+    #endif
   }
 
   private func move(with key: KeyEquivalent) {
@@ -457,7 +477,6 @@ struct WorkbookView: View {
     if self.isEditable {
       self.draft = draft
       self.inputError = nil
-      self.isBrowsing = false
       self.moveCursorToEnd()
       self.requestFocus(.formula)
     }
@@ -498,9 +517,9 @@ struct WorkbookView: View {
       if let draft = self.draft {
         switch press.key {
           case .return:
-            self.commitAndMove(0, 1)
+            _ = self.commitAndMove(0, 1)
           case .tab:
-            self.commitAndMove(press.modifiers.contains(.shift) ? -1 : 1, 0)
+            _ = self.commitAndMove(press.modifiers.contains(.shift) ? -1 : 1, 0)
           default:
             self.edit(draft)
         }
