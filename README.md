@@ -37,10 +37,25 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 ## Structure
 
 - `LispSheets`: the app, one target for all platforms. `SchemeEngine.swift` holds the
-  interpreter and the workbook of sheets.
+  interpreter and the workbook of sheets; `WorkbookModel.swift` is what the interface uses.
 - `LispSheetsTests`: the tests
 - `Scripts/bootstrap.sh`: builds the dependencies into `Carthage/Build`, which is not under
   version control
+
+## Evaluation
+
+- **In the background.** `WorkbookModel` runs scripts and formulas as an `EvaluationJob`, on a
+  thread of its own with a large stack, one job at a time. Meanwhile, the interface shows
+  copies of the cells (`WorkbookModel.sheets`). A change of a cell interrupts a
+  recalculation, which then continues, but waits for the end of a script. Only starting the
+  interpreter and loading sheets still happen on the main thread.
+- **Stopping.** `WorkbookModel.stop()` stops the running script or recalculation. The formula
+  that was being computed is not computed again until it is changed, the script runs, or
+  `recalculate()` is called. A primitive procedure that is busy ends first.
+- **Trust.** Formulas can call the same procedures as scripts, e.g. `delete-file`. In a
+  workbook from a file (`WorkbookModel(engine:opening:codeTrust:)`), nothing runs until
+  `trust()` is called with the user's consent. `CodeTrust` remembers the consent for exactly
+  this script and these formulas. It does not cover other files that a script loads.
 
 ## License
 
