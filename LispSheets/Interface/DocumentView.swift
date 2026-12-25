@@ -55,6 +55,9 @@ struct WorkbookView: View {
   @State private var draft: String? = nil
   @State private var textSelection: TextSelection? = nil
   @State private var inputError: String? = nil
+  /// Does the formula bar have to get the focus back? On iOS, Return takes it away, even if the
+  /// input is not valid.
+  @State private var keepsFocus = false
   @State private var error: String? = nil
   @State private var showsPrograms = false
   @State private var programDraft = ProgramDraft()
@@ -84,7 +87,22 @@ struct WorkbookView: View {
       }
         .inspectorColumnWidth(min: 280, ideal: 380, max: 700)
     }
+    .onChange(of: self.focus) {
+      self.focusChanged()
+    }
     .toolbar {
+      #if os(iOS)
+      ToolbarItemGroup {
+        Button("Undo", systemImage: "arrow.uturn.backward") {
+          self.model.undoManager?.undo()
+        }
+        .disabled(self.draft != nil || !(self.model.undoManager?.canUndo ?? false))
+        Button("Redo", systemImage: "arrow.uturn.forward") {
+          self.model.undoManager?.redo()
+        }
+        .disabled(self.draft != nil || !(self.model.undoManager?.canRedo ?? false))
+      }
+      #endif
       ToolbarItemGroup {
         if self.model.activity == .idle || self.model.activity == .loading {
           Button("Run Programs", systemImage: "play") {
@@ -109,11 +127,12 @@ struct WorkbookView: View {
       }
     }
     .alert("New Sheet", isPresented: self.$namesSheet) {
-      TextField("Name", text: self.$sheetName)
+      TextField("Name", text: self.$sheetName, prompt: Text(verbatim: self.newSheetName))
       Button("Cancel", role: .cancel) {}
       Button("Add") {
         self.perform {
-          self.sheetID = try self.model.addSheet(named: self.sheetName)
+          let name = self.sheetName.isEmpty ? self.newSheetName : self.sheetName
+          self.sheetID = try self.model.addSheet(named: name)
         }
       }
     }
@@ -205,24 +224,32 @@ struct WorkbookView: View {
         #endif
         .focused(self.$focus, equals: .formula)
         .disabled(!self.isEditable)
-        .onChange(of: self.focus) {
-          // Otherwise, macOS selects the text, and the next key would replace the first one
-          if self.focus == .formula, let draft = self.draft {
-            self.textSelection = TextSelection(insertionPoint: draft.endIndex)
-          }
-        }
         .onSubmit {
+          self.commitAndMove(0, 1)
+        }
+        .onKeyPress(.escape) {
+          self.cancel()
+          return .handled
+        }
+        // Every cell has its own field. After the selection has moved, a field can still report
+        // what was typed into it, which must not get into the next cell.
+        .id(pos)
+      if self.draft != nil {
+        Button("Cancel", systemImage: "xmark.circle") {
+          self.cancel()
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .help("Keep the old content of the cell")
+        Button("Enter", systemImage: "checkmark.circle.fill") {
           if self.commit() {
-            self.move(0, 1)
             self.focus = .grid
           }
         }
-        .onKeyPress(.escape) {
-          self.draft = nil
-          self.inputError = nil
-          self.focus = .grid
-          return .handled
-        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .help("Put the text into the cell")
+      }
     }
     .padding(8)
   }
@@ -245,31 +272,81 @@ struct WorkbookView: View {
   }
 
   private func input(_ sheet: WorkbookSheet) -> Binding<String> {
-    let current = sheet.cells[self.selection(sheet)]?.content?.input ?? ""
+    let pos = self.selection(sheet)
+    let current = sheet.cells[pos]?.content?.input ?? ""
     return Binding {
       self.draft ?? current
     } set: { text in
-      if text != self.draft ?? current {
+      if self.sheet?.id == sheet.id && self.selection(sheet) == pos,
+         text != self.draft ?? current {
         self.draft = CellContent.straightened(text)
         self.inputError = nil
+        self.keepsFocus = false
       }
     }
   }
 
   /// Puts what was typed into the cell. Returns false if it is not valid; it then remains in
   /// the formula bar.
-  private func commit() -> Bool {
+  private func commit(takesFocus: Bool = true) -> Bool {
     guard let draft = self.draft, let sheet = self.sheet else {
       return true
     }
     do {
       try self.model.setCell(draft, at: self.selection(sheet), sheet: sheet.id)
       self.draft = nil
+      // It refers to the text of the draft
+      self.textSelection = nil
       return true
     } catch {
       self.inputError = error.localizedDescription
-      self.focus = .formula
+      if takesFocus {
+        self.keepsFocus = true
+        self.focus = .formula
+      }
       return false
+    }
+  }
+
+  private func commitAndMove(_ columns: Int, _ rows: Int) {
+    if self.commit() {
+      self.move(columns, rows)
+      self.focus = .grid
+    }
+  }
+
+  private func cancel() {
+    self.draft = nil
+    self.textSelection = nil
+    self.inputError = nil
+    self.keepsFocus = false
+    self.focus = .grid
+  }
+
+  private func focusChanged() {
+    if self.focus == .formula {
+      self.moveCursorToEnd()
+    } else if self.focus == nil && self.draft != nil {
+      if self.keepsFocus {
+        self.keepsFocus = false
+        self.focus = .formula
+        return
+      }
+      // The user went elsewhere, e.g. to a program, or closed the keyboard. Nothing has the
+      // focus for a moment also when it moves from the grid to the formula bar.
+      Task {
+        try? await Task.sleep(for: .milliseconds(300))
+        if self.focus == nil {
+          _ = self.commit(takesFocus: false)
+        }
+      }
+    }
+  }
+
+  /// Otherwise, macOS selects the text, and the next key would replace the first one.
+  private func moveCursorToEnd() {
+    if let draft = self.draft {
+      self.textSelection = TextSelection(insertionPoint: draft.endIndex)
     }
   }
 
@@ -286,6 +363,8 @@ struct WorkbookView: View {
   private func edit(_ draft: String? = nil) {
     if self.isEditable {
       self.draft = draft
+      self.inputError = nil
+      self.moveCursorToEnd()
       self.focus = .formula
     }
   }
@@ -321,6 +400,18 @@ struct WorkbookView: View {
       guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else {
         return .ignored
       }
+      // The first keys after typing starts can still arrive here
+      if let draft = self.draft {
+        switch press.key {
+          case .return:
+            self.commitAndMove(0, 1)
+          case .tab:
+            self.commitAndMove(press.modifiers.contains(.shift) ? -1 : 1, 0)
+          default:
+            self.edit(draft)
+        }
+        return .handled
+      }
       switch press.key {
         case .upArrow:
           self.move(0, -1)
@@ -341,17 +432,29 @@ struct WorkbookView: View {
       guard self.isEditable else {
         return .ignored
       }
+      if let draft = self.draft {
+        self.edit(String(draft.dropLast()))
+        return .handled
+      }
       self.perform {
         try self.model.setContent(nil, at: self.selection(sheet), sheet: sheet.id)
       }
       return .handled
     }
-    .onKeyPress(characters: .alphanumerics.union(.punctuationCharacters).union(.symbols)) { press in
+    .onKeyPress(characters: .alphanumerics.union(.punctuationCharacters).union(.symbols)
+      .union(.whitespaces)) { press in
       guard self.isEditable && press.modifiers.isDisjoint(with: [.command, .control]) else {
         return .ignored
       }
       // Typing replaces the content of the cell
-      self.edit(press.characters)
+      self.edit(CellContent.straightened((self.draft ?? "") + press.characters))
+      return .handled
+    }
+    .onKeyPress(.escape) {
+      guard self.draft != nil else {
+        return .ignored
+      }
+      self.cancel()
       return .handled
     }
     .onAppear {
@@ -400,7 +503,7 @@ struct WorkbookView: View {
       }
       Button("Add Sheet", systemImage: "plus") {
         if self.commit() {
-          self.sheetName = self.newSheetName
+          self.sheetName = ""
           self.namesSheet = true
         }
       }
