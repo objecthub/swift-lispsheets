@@ -165,13 +165,13 @@ can be any LispKit value, even a procedure, and stay in the interpreter; the gri
 **Copies.** A value is copied when it is stored in a cell and again when code reads it. The stored
 copy never changes, so the grid, saving and programs can use it from different threads. Values that
 cannot change, such as numbers, are not copied. Symbols are looked up again in the context that
-reads them. A copy has the same structure as the original: a vector or hash table can contain itself,
-and an object to which a value refers twice is one object in the copy, too.
+reads them. A copy has the same structure as the original: a vector or hash table can contain
+itself, and an object to which a value refers twice is one object in the copy, too.
 
 **Values that can be stored.** A cell can hold the values that LispKit can serialize: numbers,
 booleans, characters, strings, symbols, bytevectors, lists, vectors, hash tables, date-times and
-JSON values, in any combination. Bitsets follow once LispKit lets Swift code create them. Lists can be
-nested 100 levels deep; there is no such limit for vectors and hash tables.
+JSON values, in any combination. Bitsets follow once LispKit lets Swift code create them. Lists can
+be nested 100 levels deep; there is no such limit for vectors and hash tables.
 
 **Typed input.** The app keeps the text the user typed if it differs from the standard form, so
 `1.50` or `@"x y z"` is still there when the cell is edited again. The text is dropped when a
@@ -484,8 +484,8 @@ message Object {
 }
 ```
 
-**Objects.** As in LispKit's own serialization, vectors and hash tables are not written inside of the
-values that contain them, but into a list, and values refer to them by index. This way, they can
+**Objects.** As in LispKit's own serialization, vectors and hash tables are not written inside of
+the values that contain them, but into a list, and values refer to them by index. This way, they can
 contain themselves, and shared objects stay shared. Strings, bytevectors and uninterned symbols are
 written into the list only if the value refers to them more than once, so most cells have no list.
 Two cells never share an object.

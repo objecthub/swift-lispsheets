@@ -7,6 +7,7 @@ import Foundation
 import Testing
 import LispKit
 import LispKitCS
+import SwiftProtobuf
 @testable import LispSheets
 
 /// Tests of the values in cells: copies, comparing, and the format in documents
