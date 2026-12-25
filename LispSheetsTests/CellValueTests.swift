@@ -64,6 +64,8 @@ struct CellValueTests {
         return ObjectIdentifier(bytes)
       case .symbol(let symbol):
         return ObjectIdentifier(symbol)
+      case .object(let object as NativeBitset):
+        return ObjectIdentifier(object.bitset)
       default:
         Issue.record("\(expr.type.description) has no identity")
         throw CocoaError(.featureUnsupported)
@@ -151,7 +153,8 @@ struct CellValueTests {
   @Test func sharedObjectsStayShared() throws {
     let objects: [Expr] = [
       .vector(self.vector(.makeNumber(1))), .table(HashTable(equiv: .eq)), .makeString("a"),
-      .bytes(ByteVector([1, 2])), .symbol(Symbol(uninterned: "g"))
+      .bytes(ByteVector([1, 2])), .symbol(Symbol(uninterned: "g")),
+      .object(NativeBitset(Bitset([1, 5])))
     ]
     for object in objects {
       let shared = try self.elements(self.roundTrip(.vector(self.vector(object, object))))
@@ -200,6 +203,45 @@ struct CellValueTests {
       return
     }
     #expect(try self.object(again) != self.object(first))
+  }
+
+  // MARK: - Bitsets
+
+  @Test(arguments: [[], [0], [1, 5], [63], [64], [1, 1000]])
+  func bitsets(numbers: [Int]) throws {
+    let bitset = Bitset(numbers)
+    let value = try CellValue(copying: .object(NativeBitset(bitset)))
+    // Changes of the original and of the copies for programs do not matter
+    bitset.add(7)
+    for value in [value, try self.reread(value)] {
+      for _ in 0..<2 {
+        guard case .object(let object as NativeBitset) = value.expr(in: self.context) else {
+          Issue.record("not a bitset")
+          return
+        }
+        #expect(Array(object.bitset) == numbers)
+        object.bitset.add(2000)
+        #expect(Array(object.bitset) == numbers + [2000])
+      }
+    }
+    #expect(try self.reread(value) == value)
+    #expect(value.input == nil)
+    #expect(value != (try CellValue(copying: .object(NativeBitset(bitset)))))
+  }
+
+  @Test func bitsetsCanBeKeys() throws {
+    let table = HashTable(equiv: .equal)
+    for number in 0..<100 {
+      table.add(key: .object(NativeBitset(Bitset([number]))), mapsTo: .makeNumber(number))
+    }
+    guard case .table(let copy) = try self.roundTrip(.table(table)) else {
+      Issue.record("not a hash table")
+      return
+    }
+    for number in 0..<100 {
+      let key = Expr.object(NativeBitset(Bitset([number])))
+      #expect(copy.get(key) == .pair(key, .makeNumber(number)))
+    }
   }
 
   // MARK: - Limits

@@ -427,8 +427,8 @@ nonisolated struct ProtoCode: Sendable {
 }
 
 /// A LispKit value. Vectors and hash tables are always stored as objects, because they can contain
-/// themselves. Strings, bytevectors and uninterned symbols are objects only if the value refers to
-/// them more than once.
+/// themselves. Strings, bytevectors, bitsets and uninterned symbols are objects only if the value
+/// refers to them more than once.
 nonisolated struct ProtoValue: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -588,6 +588,16 @@ nonisolated struct ProtoValue: @unchecked Sendable {
     set {_uniqueStorage()._kind = .tagged(newValue)}
   }
 
+  /// Bit n, counted from the lowest bit of the first byte, is set if the bitset contains n;
+  /// zero bytes at the end are omitted
+  var bitset: Data {
+    get {
+      if case .bitset(let v)? = _storage._kind {return v}
+      return Data()
+    }
+    set {_uniqueStorage()._kind = .bitset(newValue)}
+  }
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   nonisolated enum OneOf_Kind: Equatable, Sendable {
@@ -614,6 +624,9 @@ nonisolated struct ProtoValue: @unchecked Sendable {
     /// Multiple values, as a list
     case multipleValues(ProtoValue)
     case tagged(ProtoTagged)
+    /// Bit n, counted from the lowest bit of the first byte, is set if the bitset contains n;
+    /// zero bytes at the end are omitted
+    case bitset(Data)
 
   }
 
@@ -712,6 +725,15 @@ nonisolated struct ProtoObject: Sendable {
     set {kind = .hashTable(newValue)}
   }
 
+  /// Like Value.bitset
+  var bitset: Data {
+    get {
+      if case .bitset(let v)? = kind {return v}
+      return Data()
+    }
+    set {kind = .bitset(newValue)}
+  }
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   nonisolated enum OneOf_Kind: Equatable, Sendable {
@@ -720,6 +742,8 @@ nonisolated struct ProtoObject: Sendable {
     case uninternedSymbol(String)
     case vector(ProtoVector)
     case hashTable(ProtoHashTable)
+    /// Like Value.bitset
+    case bitset(Data)
 
   }
 
@@ -2377,7 +2401,7 @@ nonisolated extension ProtoCode: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Value"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}constant\0\u{1}boolean\0\u{1}integer\0\u{3}big_integer\0\u{1}fraction\0\u{1}real\0\u{1}complex\0\u{1}character\0\u{1}string\0\u{1}symbol\0\u{3}uninterned_symbol\0\u{1}bytevector\0\u{1}list\0\u{1}object\0\u{3}date_time\0\u{1}json\0\u{3}multiple_values\0\u{1}tagged\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}constant\0\u{1}boolean\0\u{1}integer\0\u{3}big_integer\0\u{1}fraction\0\u{1}real\0\u{1}complex\0\u{1}character\0\u{1}string\0\u{1}symbol\0\u{3}uninterned_symbol\0\u{1}bytevector\0\u{1}list\0\u{1}object\0\u{3}date_time\0\u{1}json\0\u{3}multiple_values\0\u{1}tagged\0\u{1}bitset\0")
 
   fileprivate class _StorageClass {
     var _kind: ProtoValue.OneOf_Kind?
@@ -2584,6 +2608,14 @@ nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageI
             _storage._kind = .tagged(v)
           }
         }()
+        case 19: try {
+          var v: Data?
+          try decoder.decodeSingularBytesField(value: &v)
+          if let v = v {
+            if _storage._kind != nil {try decoder.handleConflictingOneOf()}
+            _storage._kind = .bitset(v)
+          }
+        }()
         default: break
         }
       }
@@ -2669,6 +2701,10 @@ nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         guard case .tagged(let v)? = _storage._kind else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
       }()
+      case .bitset?: try {
+        guard case .bitset(let v)? = _storage._kind else { preconditionFailure() }
+        try visitor.visitSingularBytesField(value: v, fieldNumber: 19)
+      }()
       case nil: break
       }
     }
@@ -2696,7 +2732,7 @@ nonisolated extension ProtoValue.Constant: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension ProtoObject: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Object"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}string\0\u{1}bytevector\0\u{3}uninterned_symbol\0\u{1}vector\0\u{3}hash_table\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}string\0\u{1}bytevector\0\u{3}uninterned_symbol\0\u{1}vector\0\u{3}hash_table\0\u{1}bitset\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2754,6 +2790,14 @@ nonisolated extension ProtoObject: SwiftProtobuf.Message, SwiftProtobuf._Message
           self.kind = .hashTable(v)
         }
       }()
+      case 6: try {
+        var v: Data?
+        try decoder.decodeSingularBytesField(value: &v)
+        if let v = v {
+          if self.kind != nil {try decoder.handleConflictingOneOf()}
+          self.kind = .bitset(v)
+        }
+      }()
       default: break
       }
     }
@@ -2784,6 +2828,10 @@ nonisolated extension ProtoObject: SwiftProtobuf.Message, SwiftProtobuf._Message
     case .hashTable?: try {
       guard case .hashTable(let v)? = self.kind else { preconditionFailure() }
       try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case .bitset?: try {
+      guard case .bitset(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 6)
     }()
     case nil: break
     }

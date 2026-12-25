@@ -69,7 +69,7 @@ nonisolated private struct ValueEncoder {
     case table(HashTable)
   }
 
-  /// Strings, bytevectors and uninterned symbols that are stored as objects
+  /// Strings, bytevectors, bitsets and uninterned symbols that are stored as objects
   private let sharedAtoms: Set<ObjectIdentifier>
 
   /// Hash tables whose keys are being sorted
@@ -165,6 +165,9 @@ nonisolated private struct ValueEncoder {
           return ProtoValue(kind: .json(ProtoJson(json)))
         } else if let dateTime = object as? NativeDateTime, let date = CellDate(dateTime.value) {
           return ProtoValue(kind: .dateTime(date.text))
+        } else if let bitset = (object as? NativeBitset)?.bitset {
+          return self.object(bitset) { $0.bitset = bitset.toData() } ??
+            ProtoValue(kind: .bitset(bitset.toData()))
         }
         return ProtoValue(kind: .constant(.undefined))
       default:
@@ -172,7 +175,8 @@ nonisolated private struct ValueEncoder {
     }
   }
 
-  /// Returns a reference to a string, bytevector or symbol, or nil if it needs no identity.
+  /// Returns a reference to a string, bytevector, bitset or symbol, or nil if it needs no
+  /// identity.
   private mutating func object(_ atom: AnyObject,
                                _ fill: (inout ProtoObject) -> Void) -> ProtoValue? {
     let id = ObjectIdentifier(atom)
@@ -361,6 +365,8 @@ nonisolated private final class ValueDecoder {
           self.immutableTables.insert(ObjectIdentifier(table))
         }
         return .table(table)
+      case .bitset(let data):
+        return .object(NativeBitset(Bitset(bytes: data)))
       case nil:
         throw FormatError("an object has an unknown kind")
     }
@@ -431,6 +437,8 @@ nonisolated private final class ValueDecoder {
         return .values(try self.makeExpr(values))
       case .tagged(let tagged):
         return .tagged(try self.makeExpr(tagged.tag), try self.makeExpr(tagged.value))
+      case .bitset(let data):
+        return .object(NativeBitset(Bitset(bytes: data)))
       case nil:
         throw FormatError("a value has an unknown kind")
     }

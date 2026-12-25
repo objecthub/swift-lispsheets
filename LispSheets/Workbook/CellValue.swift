@@ -13,10 +13,9 @@ import LispKitCS
 /// belongs to no interpreter, so it can be used on any thread. `expr(in:)` returns a new copy
 /// for code that wants to work with it.
 ///
-/// A cell can hold the values that LispKit can serialize, except for bitsets, which cannot be
-/// created outside of LispKit. A copy has the same structure as the original: vectors and hash
-/// tables can contain themselves, and an object to which a value refers twice is one object in
-/// the copy, too.
+/// A cell can hold the values that LispKit can serialize. A copy has the same structure as the
+/// original: vectors and hash tables can contain themselves, and an object to which a value refers
+/// twice is one object in the copy, too.
 ///
 nonisolated struct CellValue: Hashable, @unchecked Sendable {
 
@@ -97,8 +96,8 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
     return expr
   }
 
-  /// Calls `body` with the stored expression and the strings, bytevectors and symbols to which
-  /// it refers more than once. The expression must neither be changed nor kept.
+  /// Calls `body` with the stored expression and the strings, bytevectors, bitsets and symbols to
+  /// which it refers more than once. The expression must neither be changed nor kept.
   func withExpr<T>(_ body: (Expr, Set<ObjectIdentifier>) throws -> T) rethrows -> T {
     return try withExtendedLifetime(self.objects) {
       try body(self.expr, self.objects?.sharedAtoms ?? [])
@@ -199,8 +198,8 @@ nonisolated private final class ValueObjects: @unchecked Sendable {
   /// The vectors, arrays and hash tables
   let containers: [ManagedObject]
 
-  /// The strings, bytevectors and uninterned symbols to which the expression refers more than
-  /// once
+  /// The strings, bytevectors, bitsets and uninterned symbols to which the expression refers more
+  /// than once
   let sharedAtoms: Set<ObjectIdentifier>
 
   /// Does the expression refer to a container more than once? This is the case for all
@@ -355,6 +354,9 @@ nonisolated private struct Copier {
       case .object(let object) where object is NativeDateTime:
         return expr
       case .object(let object):
+        if let bitset = (object as? NativeBitset)?.bitset {
+          return self.copy(atom: bitset) { .object(NativeBitset(copy: bitset)) }
+        }
         guard let json = object as? JSON else {
           throw CellValue.ValueError.unsupported(expr.type.description)
         }
@@ -365,7 +367,7 @@ nonisolated private struct Copier {
     }
   }
 
-  /// Returns the copy of a string, bytevector or uninterned symbol.
+  /// Returns the copy of a string, bytevector, bitset or uninterned symbol.
   private mutating func copy(atom: AnyObject, _ make: () -> Expr) -> Expr {
     let id = ObjectIdentifier(atom)
     if let copy = self.copies[id] {
@@ -376,6 +378,10 @@ nonisolated private struct Copier {
           self.sharedAtoms.insert(ObjectIdentifier(bytes))
         case .symbol(let symbol):
           self.sharedAtoms.insert(ObjectIdentifier(symbol))
+        case .object(let object):
+          if let bitset = (object as? NativeBitset)?.bitset {
+            self.sharedAtoms.insert(ObjectIdentifier(bitset))
+          }
         default:
           break
       }

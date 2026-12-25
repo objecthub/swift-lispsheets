@@ -123,8 +123,8 @@ message Code {
 }
 
 // A LispKit value. Vectors and hash tables are always stored as objects, because they can contain
-// themselves. Strings, bytevectors and uninterned symbols are objects only if the value refers to
-// them more than once.
+// themselves. Strings, bytevectors, bitsets and uninterned symbols are objects only if the value
+// refers to them more than once.
 message Value {
   enum Constant {
     CONSTANT_EMPTY_LIST = 0;
@@ -157,6 +157,9 @@ message Value {
     // Multiple values, as a list
     Value multiple_values = 17;
     Tagged tagged = 18;
+    // Bit n, counted from the lowest bit of the first byte, is set if the bitset contains n;
+    // zero bytes at the end are omitted
+    bytes bitset = 19;
   }
 }
 
@@ -168,6 +171,8 @@ message Object {
     string uninterned_symbol = 3;
     Vector vector = 4;
     HashTable hash_table = 5;
+    // Like Value.bitset
+    bytes bitset = 6;
   }
 }
 
