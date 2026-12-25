@@ -14,7 +14,9 @@
     {
       "kind": "remote",
       "repository": "https://github.com/apple/swift-protobuf.git",
-      "up-to-next-major-version": "1.44.0",
+      "version": {
+        "up-to-next-major-version": "1.44.0",
+      },
     },
   ],
   "files": [
