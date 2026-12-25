@@ -362,8 +362,8 @@ final class WorkbookModel {
     return self.activity == .idle || self.isStopping ? .notCalculated : .calculating
   }
 
-  /// Sets a cell to `input`, as if it was typed (see `CellContent.init(input:)`). Throws a
-  /// `FormulaError` for a formula with a syntax error, which leaves the cell unchanged. The
+  /// Sets a cell to `input`, as if it was typed (see `CellContent.init(input:)`). Throws an
+  /// `InputError` for a formula with a syntax error, which leaves the cell unchanged. The
   /// document changes at once; dependent formulas are computed later.
   func setCell(_ input: String, at pos: CellPosition, sheet id: SheetID) throws {
     let content = self.workbook[sheet: id]?.cells[pos]?.content
@@ -376,7 +376,7 @@ final class WorkbookModel {
 
   func setContent(_ content: CellContent?, at pos: CellPosition, sheet id: SheetID) throws {
     let index = try self.index(of: id)
-    try self.checkUndamaged(.cells(id))
+    try self.checkUndamaged(.sheet(id))
     var cell = self.workbook.sheets[index].cells[pos] ?? Cell()
     guard cell.content != content else {
       return
@@ -416,10 +416,8 @@ final class WorkbookModel {
     try await self.whenFree {
       let index = try self.index(of: id)
       for sheet in self.workbook.sheets {
-        try self.checkUndamaged(.cells(sheet.id))
+        try self.checkUndamaged(.sheet(sheet.id))
       }
-      try self.checkUndamaged(.sheetInfo(id))
-      try self.checkUndamaged(.tables(id))
       guard let engine = self.engine else {
         throw ModelError.notLoaded
       }
@@ -457,16 +455,10 @@ final class WorkbookModel {
   private static func preliminaryState(of content: CellContent,
                                        result: SheetResults.Result? = nil) -> CellState {
     switch content {
-      case .text(let text):
-        return CellState(text: String(text.prefix(CellState.maxLength)))
-      case .datum(let datum):
-        return CellState(text: String((content.input ?? datum).prefix(CellState.maxLength)))
-      case .date(let date):
-        return CellState(text: date.text)
-      case .image(let asset):
-        return CellState(text: asset)
-      case .serialized:
-        return CellState()
+      case .value(let value, _):
+        return CellState(text: String(value.text.prefix(CellState.maxLength)))
+      case .unavailable:
+        return CellState(error: CellContent.unavailableMessage)
       case .formula:
         switch result {
           case .none:
@@ -537,8 +529,8 @@ final class WorkbookModel {
           workbook.libraries[index].source = source
         }
       case .sheetInitializer(let id):
-        // Its syntax is part of the description of the sheet
-        try self.checkUndamaged(.sheetInfo(id))
+        // Its syntax is in the file of the sheet
+        try self.checkUndamaged(.sheet(id))
         set(&workbook.sheets[try self.index(of: id)].initializer)
       default:
         preconditionFailure("the \(part.title) is not code")

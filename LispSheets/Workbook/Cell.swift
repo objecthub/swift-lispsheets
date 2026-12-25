@@ -9,7 +9,7 @@ import Foundation
 nonisolated struct Cell: Hashable, Sendable {
   var content: CellContent?
   var style: CellStyle?
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   init(_ content: CellContent? = nil, style: CellStyle? = nil) {
     self.content = content
@@ -23,21 +23,18 @@ nonisolated struct Cell: Hashable, Sendable {
 }
 
 ///
-/// The content of a cell in the document. In the interpreter, a cell is an `Expr` instead,
-/// which belongs to one interpreter and cannot be used safely from other threads.
+/// The content of a cell. The document and the interpreter share the values.
 ///
 nonisolated enum CellContent: Hashable, Sendable {
-  case text(String)
-  /// A value with a literal, as text: `42`, `3.0`, `#t`, `(1 2)`
-  case datum(String)
-  /// Date-time objects have no literal in LispKit
-  case date(CellDate)
-  /// A value without a literal, e.g. a hash table, in the format of LispKit's `Serialization`
-  case serialized(Data)
-  /// The name of an image file in the assets
-  case image(asset: String)
-  /// A formula without `=` or `#=`
+  /// `input` is what the user typed, if it differs from the standard form of the value
+  /// (`CellValue.input`)
+  case value(CellValue, input: String? = nil)
+  /// A formula without `=` or `@=`
   case formula(String, syntax: CSSyntax)
+  /// Content of a newer version of the app, which is kept as it is
+  case unavailable(UnknownFields)
+
+  static let unavailableMessage = "The content needs a newer version of LispSheets."
 }
 
 ///

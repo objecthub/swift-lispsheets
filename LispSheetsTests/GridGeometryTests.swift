@@ -43,7 +43,7 @@ struct GridGeometryTests {
 
   @Test func theGridHasRoomAfterTheLastCell() {
     var sheet = WorkbookSheet(name: "Data")
-    sheet.cells[CellPosition(column: 30, row: 500)] = Cell(.text("x"))
+    sheet.cells[CellPosition(column: 30, row: 500)] = Cell(.value(CellValue("x")))
     let geometry = GridGeometry(sheet, selection: CellPosition(column: 0, row: 600))
     #expect(geometry.columns.count == 40 && geometry.rows.count == 650)
   }

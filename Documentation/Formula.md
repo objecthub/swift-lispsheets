@@ -1,7 +1,7 @@
 # Spreadsheet functions
 
 Formulas can call the functions below without defining them in a script, both in CS syntax,
-`=sum(B2:B9)`, and in Scheme syntax, `#=(sum B2:B9)`. They belong to the Scheme library
+`=sum(B2:B9)`, and in Scheme syntax, `@=(sum B2:B9)`. They belong to the Scheme library
 `(lispsheets formula)`, which is defined in
 [Formula.sld](../LispSheets/Formula.sld) and imported into the environment of every
 workbook.

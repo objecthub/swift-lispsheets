@@ -10,24 +10,23 @@ import Foundation
 /// The files of a workbook document. This is the only code that knows their layout:
 ///
 ///     Sales.lispsheets/
-///       workbook.json             what the workbook consists of, settings
+///       workbook.pb               what the workbook consists of, settings
 ///       programs/p-….lcs          the initializer and the other programs (.lcs or .scm)
 ///       libraries/l-….sld
 ///       sheets/s-…/
-///         sheet.json              name, layout, default styles
-///         cells.jsonl             one line per row that has cells
-///         styles.json             the distinct styles of the cells, by key
-///         tables.json             table definitions
+///         sheet.pb                name, layout, cells, styles, table definitions
 ///         initializer.lcs         (.lcs or .scm)
 ///       assets/                   under the names the user gave them
-///       cache/s-….results.jsonl   last shown results; can be deleted at any time
+///       cache/s-….pb              last shown results; can be deleted at any time
+///
+/// The `.pb` files are protocol buffers (see Format/WorkbookFormat.proto).
 ///
 /// The bundle is a value: changing a copy does not change the original. A changed bundle
 /// reuses the file wrappers of all files whose content is the same, so that the system does
 /// not write them again. Files that this version of the app does not know are kept.
 ///
 /// `WorkbookBundle` uses neither the interpreter nor the interface. It reads files only when
-/// they are needed, apart from `workbook.json`.
+/// they are needed, apart from `workbook.pb`.
 ///
 nonisolated struct WorkbookBundle {
 
@@ -36,12 +35,8 @@ nonisolated struct WorkbookBundle {
     case manifest
     case program(ProgramID)
     case library(LibraryID)
-    /// Name, layout and default styles
-    case sheetInfo(SheetID)
-    case cells(SheetID)
-    /// The styles of the cells. They are always written together with the cells.
-    case styles(SheetID)
-    case tables(SheetID)
+    /// Everything of a sheet except for the source of its initializer
+    case sheet(SheetID)
     case sheetInitializer(SheetID)
     case asset(String)
     case results(SheetID)
@@ -109,7 +104,7 @@ nonisolated struct WorkbookBundle {
   /// Paths of symbolic links that were ignored
   private var links: [String] = []
 
-  /// The content of `workbook.json`; nil in a new bundle
+  /// The content of `workbook.pb`; nil in a new bundle
   private var currentManifest: WorkbookManifest? = nil
 
   // MARK: - Opening
@@ -119,7 +114,7 @@ nonisolated struct WorkbookBundle {
     self.files = [:]
   }
 
-  /// Opens a bundle. This reads `workbook.json` only.
+  /// Opens a bundle. This reads `workbook.pb` only.
   init(_ root: FileWrapper) throws {
     guard root.isDirectory else {
       throw BundleError.notAWorkbook
@@ -130,9 +125,10 @@ nonisolated struct WorkbookBundle {
       throw BundleError.notAWorkbook
     }
     do {
-      self.currentManifest = try WorkbookManifest(json: try self.json(at: Path.manifest))
-    } catch let error as JSONError {
-      throw BundleError.damaged("workbook.json: \(error.message)")
+      self.currentManifest = try WorkbookManifest(
+        ProtoWorkbook(reading: try self.data(at: Path.manifest)))
+    } catch let error as FormatError {
+      throw BundleError.damaged("workbook.pb: \(error.message)")
     }
   }
 
@@ -195,7 +191,8 @@ nonisolated struct WorkbookBundle {
 
   /// Returns the cached results of a sheet, or nil if there are none.
   func results(ofSheet id: SheetID) -> SheetResults? {
-    return (try? self.data(of: .results(id))).flatMap { try? CellCoding.results(from: $0) }
+    return (try? self.data(of: .results(id))).flatMap { try? ProtoResults(reading: $0) }
+      .map { SheetResults($0) }
   }
 
   /// Reads everything except for the data of the assets. Parts that cannot be read are empty in
@@ -225,13 +222,10 @@ nonisolated struct WorkbookBundle {
 
   /// Reads a part with `read`. Returns nil and adds a problem if that fails.
   private func read<T>(_ part: Part,
-                       isOptional: Bool = false,
                        _ problems: inout [BundleProblem],
                        _ read: (Data) throws -> T) -> T? {
     guard let path = self.path(of: part) else {
-      if !isOptional {
-        problems.append(BundleProblem(part: part, kind: .missing))
-      }
+      problems.append(BundleProblem(part: part, kind: .missing))
       return nil
     }
     do {
@@ -245,7 +239,7 @@ nonisolated struct WorkbookBundle {
   private func source(of part: Part, _ problems: inout [BundleProblem]) -> String {
     return self.read(part, &problems) { data in
       guard let source = String(validating: data, as: UTF8.self) else {
-        throw JSONError("the text is not UTF-8 encoded")
+        throw FormatError("the text is not UTF-8 encoded")
       }
       return source
     } ?? ""
@@ -258,30 +252,18 @@ nonisolated struct WorkbookBundle {
 
   private func sheet(_ id: SheetID, _ problems: inout [BundleProblem]) -> WorkbookSheet {
     var sheet: WorkbookSheet
-    if let info = self.read(.sheetInfo(id), &problems, {
-      try WorkbookSheet(id: id, json: try JSONValue(parsing: $0))
+    if let read = self.read(.sheet(id), &problems, {
+      try WorkbookSheet(id: id, ProtoSheet(reading: $0))
     }) {
-      sheet = info
+      sheet = read
     } else {
       sheet = WorkbookSheet(id: id, name: id.name)
-      // `populate` must not overwrite the cells
+      // `populate` must not run, since the sheet may have been populated
       sheet.isPopulated = true
       if let path = self.path(of: .sheetInitializer(id)), path.hasSuffix(".scm") {
         sheet.initializer.syntax = .lispkit
       }
     }
-    let styles = self.read(.styles(id), isOptional: true, &problems) {
-      try CellCoding.styles(json: try JSONValue(parsing: $0))
-    }
-    sheet.cells = self.read(.cells(id), &problems) {
-      try CellCoding.cells(from: $0, styles: styles ?? [:])
-    } ?? [:]
-    sheet.tables = self.read(.tables(id), isOptional: true, &problems) {
-      guard let tables = try JSONValue(parsing: $0).array else {
-        throw JSONError("tables.json is not an array")
-      }
-      return try tables.map { try TableDefinition(json: $0) }
-    } ?? []
     sheet.initializer.source = self.source(of: .sheetInitializer(id), &problems)
     return sheet
   }
@@ -320,13 +302,9 @@ nonisolated struct WorkbookBundle {
   private func data(at path: String) throws -> Data {
     // The content is nil if the file was changed or removed after the document was opened
     guard let data = self.files[path]?.regularFileContents else {
-      throw JSONError("the file cannot be read")
+      throw FormatError("the file cannot be read")
     }
     return data
-  }
-
-  private func json(at path: String) throws -> JSONValue {
-    return try JSONValue(parsing: try self.data(at: path))
   }
 
   // MARK: - Writing
@@ -344,7 +322,6 @@ nonisolated struct WorkbookBundle {
     var parts = parts
     copy.updateManifest(for: workbook, &parts)
     let isAvailable = { (part: Part) in !workbook.damagedParts.contains(part) }
-    var cells: Set<SheetID> = []
     // Removed assets make room for new ones
     for case .asset(let name) in parts where workbook.assets[name] == nil {
       if let path = copy.path(of: .asset(name)) {
@@ -365,16 +342,9 @@ nonisolated struct WorkbookBundle {
           if let library = workbook.libraries.first(where: { $0.id == id }) {
             copy.write(Data(library.source.utf8), to: Path.library(id))
           }
-        case .sheetInfo(let id):
+        case .sheet(let id):
           if let sheet = workbook[sheet: id] {
-            copy.write(.object(sheet.json), to: Path.sheet(id) + Path.sheetInfo)
-          }
-        case .cells(let id), .styles(let id):
-          cells.insert(id)
-        case .tables(let id):
-          if let sheet = workbook[sheet: id] {
-            copy.write(sheet.tables.isEmpty ? nil : .array(sheet.tables.map { .object($0.json) }),
-                       to: Path.sheet(id) + Path.tables)
+            copy.write(sheet.message.data, to: Path.sheet(id) + Path.sheetFile)
           }
         case .sheetInitializer(let id):
           if let program = workbook[sheet: id]?.initializer {
@@ -383,17 +353,6 @@ nonisolated struct WorkbookBundle {
           }
         case .asset(let name):
           try copy.updateAsset(name, from: workbook, store: assets)
-      }
-    }
-    for id in cells where isAvailable(.cells(id)) {
-      if let sheet = workbook[sheet: id] {
-        let writesStyles = isAvailable(.styles(id))
-        let encoded = CellCoding.encode(sheet.cells, inlineStyles: !writesStyles)
-        copy.write(encoded.cells, to: Path.sheet(id) + Path.cells)
-        if writesStyles {
-          copy.write(encoded.styles.isEmpty ? nil : .object(encoded.styles),
-                     to: Path.sheet(id) + Path.styles)
-        }
       }
     }
     self = copy
@@ -412,7 +371,7 @@ nonisolated struct WorkbookBundle {
       throw BundleError.missingPart(part)
     }
     if case .manifest = part {
-      self.currentManifest = try WorkbookManifest(json: try JSONValue(parsing: data))
+      self.currentManifest = try WorkbookManifest(ProtoWorkbook(reading: data))
     }
     self.write(data, to: path)
   }
@@ -426,7 +385,7 @@ nonisolated struct WorkbookBundle {
 
   /// Caches the results of a sheet, or removes them.
   mutating func setResults(_ results: SheetResults?, ofSheet id: SheetID) {
-    self.write(results.map { CellCoding.encode($0) }, to: Path.results(id))
+    self.write(results.map(\.message.data), to: Path.results(id))
   }
 
   /// The bundle as a folder. Files that did not change have the same wrapper as before.
@@ -441,11 +400,8 @@ nonisolated struct WorkbookBundle {
   /// Writes the manifest, removes what is not listed in it any more, and adds the parts of what is
   /// new to `parts`.
   private mutating func updateManifest(for workbook: Workbook, _ parts: inout Set<Part>) {
-    var manifest = WorkbookManifest(workbook)
+    let manifest = WorkbookManifest(workbook)
     let old = self.currentManifest
-    if let old {
-      manifest.unknownFormat = old.unknownFormat
-    }
     let programs = Set(([manifest.initializer] + manifest.programs).map(\.id))
     let oldPrograms = Set(old.map { [$0.initializer] + $0.programs }?.map(\.id) ?? [])
     for id in oldPrograms.subtracting(programs) {
@@ -472,7 +428,7 @@ nonisolated struct WorkbookBundle {
       parts.insert(.program(program.id))
     }
     self.currentManifest = manifest
-    self.write(.object(manifest.json), to: Path.manifest)
+    self.write(manifest.message.data, to: Path.manifest)
   }
 
   private mutating func updateAsset(_ name: String,
@@ -506,10 +462,6 @@ nonisolated struct WorkbookBundle {
     }
   }
 
-  private mutating func write(_ json: JSONValue?, to path: String) {
-    self.write((json?.prettyText).map { Data($0.utf8) }, to: path)
-  }
-
   /// Writes a file, or removes it if `data` is nil. The wrapper stays if the content is equal.
   private mutating func write(_ data: Data?, to path: String) {
     guard let data else {
@@ -526,12 +478,9 @@ nonisolated struct WorkbookBundle {
   // MARK: - Paths
 
   nonisolated private enum Path {
-    static let manifest = "workbook.json"
+    static let manifest = "workbook.pb"
     static let assets = "assets/"
-    static let sheetInfo = "sheet.json"
-    static let cells = "cells.jsonl"
-    static let styles = "styles.json"
-    static let tables = "tables.json"
+    static let sheetFile = "sheet.pb"
 
     /// When two names in a folder differ only in case, `FileWrapper` puts a mark such as
     /// `1__#$!@%!#__` in front of one of them.
@@ -562,7 +511,7 @@ nonisolated struct WorkbookBundle {
     }
 
     static func results(_ id: SheetID) -> String {
-      return "cache/\(id).results.jsonl"
+      return "cache/\(id).pb"
     }
 
     private static func fileExtension(_ syntax: CSSyntax) -> String {
@@ -610,14 +559,8 @@ nonisolated struct WorkbookBundle {
         }.map { Path.program(id, $0.syntax) }
       case .library(let id):
         return Path.library(id)
-      case .sheetInfo(let id):
-        return Path.sheet(id) + Path.sheetInfo
-      case .cells(let id):
-        return Path.sheet(id) + Path.cells
-      case .styles(let id):
-        return Path.sheet(id) + Path.styles
-      case .tables(let id):
-        return Path.sheet(id) + Path.tables
+      case .sheet(let id):
+        return Path.sheet(id) + Path.sheetFile
       case .sheetInitializer(let id):
         return Path.sheetInitializer(id, .cs)
       case .asset(let name):
@@ -632,7 +575,7 @@ nonisolated extension WorkbookBundle.Part {
 
   /// The parts of a sheet, without its cached results
   static func all(ofSheet id: SheetID) -> [WorkbookBundle.Part] {
-    return [.sheetInfo(id), .cells(id), .styles(id), .tables(id), .sheetInitializer(id)]
+    return [.sheet(id), .sheetInitializer(id)]
   }
 
   /// All parts of a workbook, without cached results. They are needed to save it in a new place.
@@ -662,17 +605,15 @@ nonisolated extension WorkbookBundle.Part {
         parts.formUnion(self.all(ofSheet: sheet.id))
         continue
       }
-      if sheet.cells != oldSheet.cells {
-        parts.formUnion([.cells(sheet.id), .styles(sheet.id)])
-      }
-      if sheet.tables != oldSheet.tables {
-        parts.insert(.tables(sheet.id))
-      }
       if sheet.initializer != oldSheet.initializer {
         parts.insert(.sheetInitializer(sheet.id))
       }
-      // Everything else is in the description of the sheet
-      parts.insert(.sheetInfo(sheet.id))
+      // The source of the initializer is in a file of its own
+      var sheet = sheet
+      sheet.initializer.source = oldSheet.initializer.source
+      if sheet != oldSheet {
+        parts.insert(.sheet(sheet.id))
+      }
     }
     for entry in new.assets.entries where old.assets[entry.name] != entry {
       parts.insert(.asset(entry.name))
@@ -689,19 +630,13 @@ nonisolated extension WorkbookBundle.Part {
   var title: String {
     switch self {
       case .manifest:
-        return "file workbook.json"
+        return "file workbook.pb"
       case .program(let id):
         return "program \(id)"
       case .library(let id):
         return "library \(id)"
-      case .sheetInfo(let id):
-        return "description of the sheet \(id)"
-      case .cells(let id):
-        return "content of the sheet \(id)"
-      case .styles(let id):
-        return "list of styles of the sheet \(id)"
-      case .tables(let id):
-        return "list of tables of the sheet \(id)"
+      case .sheet(let id):
+        return "sheet \(id)"
       case .sheetInitializer(let id):
         return "initializer of the sheet \(id)"
       case .asset(let name):

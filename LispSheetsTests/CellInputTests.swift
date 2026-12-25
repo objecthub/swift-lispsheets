@@ -12,44 +12,90 @@ import LispKitCS
 @MainActor
 struct CellInputTests {
 
-  nonisolated private static let inputs: [(String, CellContent)] = [
-    ("Hello", .text("Hello")), (" 1", .text(" 1")), ("inf", .text("inf")), ("1/3", .text("1/3")),
-    ("42", .datum("42")), ("-1", .datum("-1")), ("3.5", .datum("3.5")), ("3.0", .datum("3.0")),
-    ("true", .datum("#t")), ("false", .datum("#f")), ("'42", .text("42")), ("'=x", .text("=x")),
-    ("''", .text("'")), ("'2026-12-25", .text("2026-12-25")), ("'true", .text("true")),
-    ("=A1 + 1", .formula("A1 + 1", syntax: .cs)),
-    ("#=(+ A1 1)", .formula("(+ A1 1)", syntax: .lispkit)),
-    ("2026-12-25", .date(CellDate(year: 2026, month: 12, day: 25))),
-    ("2026-13-25", .text("2026-13-25"))
-  ]
+  /// Inputs in the standard form, and what a cell shows for them
+  @Test(arguments: [
+    ("Hello", "Hello"), (" 1", " 1"), ("inf", "inf"), ("1/3", "1/3"), ("42", "42"), ("-1", "-1"),
+    ("3.5", "3.5"), ("3.0", "3.0"), ("true", "true"), ("false", "false"), ("'42", "42"),
+    ("'=x", "=x"), ("''", "'"), ("'2026-12-25", "2026-12-25"), ("'true", "true"),
+    ("'@home", "@home"), ("'", ""), ("me@home", "me@home"), ("2026-13-25", "2026-13-25"),
+    ("2026-02-30", "2026-02-30"), ("@sym", "sym"), ("@3/7", "3/7"), ("@(1 2 3)", "(1 2 3)"),
+    ("@ =", "="), ("@ =>", "=>"), ("@#\\a", "#\\a"), ("@()", "()"),
+    ("@(a \"b c\" (1 . 2))", "(a \"b c\" (1 . 2))"), ("@#u8(1 2)", "#u8(1 2)"),
+    ("@123456789012345678901", "123456789012345678901")
+  ])
+  func values(input: String, text: String) throws {
+    guard case .value(let value, let typed) = try CellContent(input: input) else {
+      Issue.record("not a value")
+      return
+    }
+    #expect(value.text == text)
+    #expect(value.input == input)
+    #expect(typed == nil)
+  }
 
-  @Test(arguments: inputs)
-  func inputs(input: String, content: CellContent) throws {
-    #expect(try CellContent(input: input) == content)
+  /// The text that the user typed is kept if it is not the standard form.
+  @Test(arguments: [
+    ("1e3", "1000.0"), ("TRUE", "true"), ("'plain", "plain"), ("@|=|", "@ ="), ("@ sym", "@sym"),
+    ("@'x", "@(quote x)"), ("@6/14", "@3/7"), ("@42", "42"), ("@\"text\"", "text"),
+    ("@#t", "true"), ("@( 1  2 )", "@(1 2)")
+  ])
+  func otherForms(input: String, standard: String) throws {
+    let content = try #require(try CellContent(input: input))
     #expect(content.input == input)
+    guard case .value(let value, let typed) = content else {
+      Issue.record("not a value")
+      return
+    }
+    #expect(typed == input)
+    #expect(value.input == standard)
+    #expect(try CellContent(input: standard) == .value(value))
   }
 
-  @Test func otherInputs() throws {
+  @Test func kindsOfValues() throws {
+    func value(_ input: String) throws -> CellValue {
+      guard case .value(let value, _) = try CellContent(input: input) else {
+        throw InputError(message: "not a value")
+      }
+      return value
+    }
+    #expect(try value("1/3").string == "1/3")
+    #expect(try value("@1/3").isNumber && value("42").isNumber && value("@1+2i").isNumber)
+    #expect(try value("@sym").string == nil)
+    #expect(try value("@|=|") == value("@ ="))
+    #expect(try value("true") != value("'true"))
+    #expect(try value("3") != value("3.0"))
     #expect(try CellContent(input: "") == nil)
-    #expect(try CellContent(input: "1e3") == .datum("1000.0"))
-    #expect(try CellContent(input: "TRUE") == .datum("#t"))
-    #expect(try CellContent(input: "'plain") == .text("plain"))
   }
 
-  /// Every value that can be typed is read back unchanged, or as a formula that computes it.
-  @Test func inputsOfOtherContents() throws {
-    #expect(CellContent.text("").input == "'")
-    #expect(try CellContent(input: "'") == .text(""))
-    #expect(CellContent.datum("(1 2)").input == "#='(1 2)")
-    #expect(CellContent.datum("1/3").input == "#='1/3")
-    #expect(CellContent.datum("123456789012345678901").input == "#='123456789012345678901")
-    #expect(CellContent.image(asset: "x.png").input == nil)
-    #expect(CellContent.serialized(Data()).input == nil)
+  @Test func dates() throws {
+    let day = try CellValue(copying: .object(#require(
+      CellDate(year: 2026, month: 12, day: 25).dateTime)))
+    guard case .value(day, let input) = try CellContent(input: "2026-12-25") else {
+      Issue.record("not a date")
+      return
+    }
+    #expect(input == "2026-12-25")
+    #expect(day.text == "2026-12-25")
+    let content = try CellContent(input: "2026-07-01T08:30:00+02:00[Europe/Zurich]")
+    guard case .value(let value, nil) = content else {
+      Issue.record("not a date")
+      return
+    }
+    #expect(value.text == "2026-07-01 08:30")
   }
 
-  @Test(arguments: ["=", "=1 +", "=(", "=1 2", "#=", "#=(+ 1", "#=1 2"])
+  @Test func formulas() throws {
+    #expect(try CellContent(input: "=A1 + 1") == .formula("A1 + 1", syntax: .cs))
+    #expect(try CellContent(input: "@=(+ A1 1)") == .formula("(+ A1 1)", syntax: .lispkit))
+    #expect(CellContent.formula("(+ A1 1)", syntax: .lispkit).input == "@=(+ A1 1)")
+    #expect(CellContent.straightened("@(“a” ‘b)") == "@(\"a\" 'b)")
+    #expect(CellContent.straightened("“a”") == "“a”")
+    #expect(CellContent.unavailable(UnknownFields()).input == nil)
+  }
+
+  @Test(arguments: ["=", "=1 +", "=(", "=1 2", "@=", "@=(+ 1", "@=1 2", "@", "@(1", "@1 2", "@)"])
   func syntaxErrors(_ input: String) {
-    #expect(throws: FormulaError.self) {
+    #expect(throws: InputError.self) {
       try CellContent(input: input)
     }
   }
@@ -59,7 +105,7 @@ struct CellInputTests {
   private func makeSheet() -> WorkbookSheet {
     var sheet = WorkbookSheet(name: "Data")
     for i in 0..<4 {
-      sheet.cells[CellPosition(column: i, row: i)] = Cell(.datum("\(i)"))
+      sheet.cells[CellPosition(column: i, row: i)] = Cell(.value(CellValue(i)))
       sheet.layout.rowHeights[i] = Double(i)
       sheet.layout.columnWidths[i] = Double(i)
       sheet.styles.rows[i] = CellStyle(size: Double(i))

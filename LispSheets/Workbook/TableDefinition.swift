@@ -20,8 +20,8 @@ nonisolated struct TableDefinition: Identifiable, Hashable, Sendable {
   var invariant: TableInvariant?
   var source: TableSource
   /// Unknown content of the source
-  var unknownSource = JSONObject()
-  var unknown = JSONObject()
+  var unknownSource = UnknownFields()
+  var unknown = UnknownFields()
 
   init(id: TableID = TableID(),
        name: String,
@@ -43,7 +43,7 @@ nonisolated struct TableColumn: Hashable, Sendable {
 
   var name: String
   var type: ColumnType
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   init(_ name: String, _ type: ColumnType) {
     self.name = name
@@ -63,24 +63,8 @@ nonisolated enum ColumnType: Hashable, Sendable {
   case data
   case array
   case object
-  /// A type that this version of the app does not know
-  case other(String)
-
-  private static let known: [String: ColumnType] = [
-    "integer": .integer, "double": .double, "boolean": .boolean, "string": .string,
-    "date": .date, "data": .data, "array": .array, "object": .object
-  ]
-
-  init(name: String) {
-    self = ColumnType.known[name] ?? .other(name)
-  }
-
-  var name: String {
-    if case .other(let name) = self {
-      return name
-    }
-    return String(describing: self)
-  }
+  /// A type that this version of the app does not know, with its number in the format
+  case other(Int)
 }
 
 ///
@@ -92,7 +76,7 @@ nonisolated struct TableInvariant: Hashable, Sendable {
   /// For example `(amount, units) => amount >= 0 and units > 0`
   var predicate: String
   var syntax: CSSyntax
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   init(columns: [String], predicate: String, syntax: CSSyntax = .cs) {
     self.columns = columns
@@ -109,8 +93,7 @@ nonisolated enum TableSource: Hashable, Sendable {
   /// A list of mappings
   case yaml(asset: String)
   case sqliteTable(asset: String, table: String)
-  /// The parameters are LispKit literals
-  case sqliteQuery(asset: String, query: String, parameters: [String] = [])
+  case sqliteQuery(asset: String, query: String, parameters: [CellValue] = [])
   /// An area of the sheet, whose first row holds the names of the columns
   case region(CellArea)
   /// Code whose last value is a data frame

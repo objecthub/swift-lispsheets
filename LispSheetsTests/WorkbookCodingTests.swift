@@ -5,75 +5,25 @@
 
 import Foundation
 import LispKitCS
+import SwiftProtobuf
 import Testing
 @testable import LispSheets
 
-/// Tests of the text formats in workbook documents
+/// Tests of the messages and texts in workbook documents
 @MainActor
 struct WorkbookCodingTests {
 
-  // MARK: - JSON
-
-  private func parse(_ text: String) throws -> JSONValue {
-    return try JSONValue(parsing: text.utf8)
+  /// Encodes and decodes a message.
+  private func reread<M: Message>(_ message: M) throws -> M {
+    return try M(reading: message.data)
   }
 
-  @Test func jsonKeepsOrderAndNumbers() throws {
-    let text = #"{"z":1.0,"a":[1e3,-0.50,null,true,{}],"m":{"b":"x","a":[]}}"#
-    #expect(try self.parse(text).compactText == text)
-    #expect(try self.parse(self.parse(text).prettyText) == self.parse(text))
-  }
+  /// A field that no message of the format has: number 1000 with the value 7
+  nonisolated private static let unknownField = Data([0xC0, 0x3E, 0x07])
 
-  @Test func jsonIsPrintedWithOneMemberPerLine() throws {
-    #expect(try self.parse(#"{"a":[1,2],"b":{},"c":{"d":"e"}}"#).prettyText == """
-      {
-        "a": [
-          1,
-          2
-        ],
-        "b": {},
-        "c": {
-          "d": "e"
-        }
-      }
-
-      """)
-  }
-
-  @Test func jsonStrings() throws {
-    let string = "\"\\/\u{8}\u{C}\n\r\t\r\n\u{1}\u{7F}\u{2028}é😀 日本"
-    #expect(try self.parse(JSONValue.string(string).compactText) == .string(string))
-    #expect(!JSONValue.string(string).compactText.contains { $0.isNewline })
-    #expect(try self.parse(#""\u00e9\ud83d\ude00\/""#) == .string("é😀/"))
-  }
-
-  @Test(arguments: [
-    "", "{", "[1,]", "{\"a\":1,}", "{\"a\" 1}", "01", "1.", "-", "+1", "1e", "tru", "nul", "1 2",
-    "\"a", "\"\\x\"", "\"\\u12\"", "\"\\ud83d\"", "\"\\ude00\"", "\"\n\"",
-    "{\"a\":1,\"a\":2}", "NaN"
-  ])
-  func invalidJSON(_ text: String) {
-    #expect(throws: JSONError.self) {
-      try self.parse(text)
-    }
-  }
-
-  @Test func deeplyNestedJSONIsRejected() {
-    #expect(throws: JSONError.self) {
-      try self.parse(String(repeating: "[", count: 100_000))
-    }
-  }
-
-  @Test func jsonMustBeUTF8() {
-    #expect(throws: JSONError.self) {
-      try JSONValue(parsing: [0x22, 0xFF, 0x22])
-    }
-  }
-
-  @Test func jsonNumbers() {
-    #expect(JSONValue(3.0).compactText == "3")
-    #expect(JSONValue(2.5).compactText == "2.5")
-    #expect(JSONValue(Double.infinity).compactText == "null")
+  /// Returns `message` with a field that this version of the app does not know.
+  private func extended<M: Message>(_ message: M) throws -> M {
+    return try M(reading: message.data + WorkbookCodingTests.unknownField)
   }
 
   // MARK: - Positions
@@ -166,22 +116,39 @@ struct WorkbookCodingTests {
               == CellStyle(size: 10, bold: true))
   }
 
+  @Test func stylesAreReadBack() throws {
+    var format = ValueFormat(.currency)
+    format.decimals = 0
+    format.currency = "CHF"
+    let edge = CellBorders.Edge(color: StyleColor("#00000080"), width: 0.5)
+    let style = CellStyle(font: "Menlo", size: 12, bold: false, underline: true,
+                          color: StyleColor("#DDEBF7"), align: .left, valign: .bottom,
+                          format: format, borders: CellBorders(left: edge))
+    #expect(CellStyle(try self.reread(style.message)) == style)
+    #expect(CellStyle(ProtoStyle()).isEmpty)
+  }
+
   @Test func unknownValuesOfStylesAreKept() throws {
-    let text = #"{"bold":true,"align":"justify","glow":3,"# +
-      #""format":{"kind":"number","sign":"always"}}"#
-    let style = try #require(CellStyle(json: self.parse(text)))
+    var message = ProtoStyle.with {
+      $0.bold = true
+      $0.align = .UNRECOGNIZED(9)
+      $0.format.kind = .number
+    }
+    message.format = try self.extended(message.format)
+    message = try self.extended(message)
+    let style = CellStyle(message)
     #expect(style.bold == true)
     #expect(style.align == nil)
     #expect(style.format?.kind == .number)
-    let written = JSONValue.object(style.json)
-    #expect(CellStyle(json: written) == style)
-    #expect(written.object?["align"] == .string("justify"))
-    #expect(written.object?["glow"] == JSONValue(3))
-    #expect(written.object?["format"]?.object?["sign"] == .string("always"))
+    #expect(try self.reread(style.message) == message)
     // A value that the user chose replaces the unknown one
     var changed = style
     changed.align = .right
-    #expect(changed.json["align"] == .string("right"))
+    #expect(changed.message.align == .right)
+    #expect(changed.message.unknownFields == message.unknownFields)
+    message.format.kind = .UNRECOGNIZED(9)
+    #expect(CellStyle(message).format == nil)
+    #expect(CellStyle(message).message == message)
   }
 
   // MARK: - Cells
@@ -190,62 +157,87 @@ struct WorkbookCodingTests {
     return try #require(CellPosition(name))
   }
 
+  private func reread(_ sheet: WorkbookSheet) throws -> WorkbookSheet {
+    return try WorkbookSheet(id: sheet.id, self.reread(sheet.message))
+  }
+
   @Test func cellsAreWrittenByRow() throws {
     let bold = CellStyle(bold: true)
-    let cells = [
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.cells = [
       try self.position("B2"): Cell(.formula("sum(self.Sales.amount)", syntax: .cs)),
-      try self.position("A1"): Cell(.text("Region"), style: bold),
-      try self.position("AA1"): Cell(.image(asset: "Logo.png")),
-      try self.position("B1"): Cell(.text("Total"), style: bold),
-      try self.position("A3"): Cell(.datum("3.0")),
-      try self.position("B3"): Cell(.formula("(* B2 2)", syntax: .lispkit)),
+      try self.position("A1"): Cell(.value(CellValue("Region")), style: bold),
+      try self.position("AA1"): Cell(style: CellStyle(italic: true)),
+      try self.position("B1"): Cell(.value(CellValue(3), input: "@3"), style: bold),
+      try self.position("B4"): Cell(.formula("(* B2 2)", syntax: .lispkit)),
       try self.position("C3"): Cell()
     ]
-    let encoded = CellCoding.encode(cells)
-    let key = try #require(encoded.styles.members.first?.key)
-    #expect(encoded.styles.members.count == 1)
-    #expect(String(decoding: encoded.cells, as: UTF8.self) == """
-      {"r":1,"c":{"A":{"t":"Region","s":"\(key)"},"B":{"t":"Total","s":"\(key)"},\
-      "AA":{"i":"Logo.png"}}}
-      {"r":2,"c":{"B":{"f":"sum(self.Sales.amount)"}}}
-      {"r":3,"c":{"A":{"x":"3.0"},"B":{"f":"(* B2 2)","l":"lispkit"}}}
-
-      """)
+    let message = sheet.message
+    #expect(message.rows.map(\.row) == [0, 1, 3])
+    #expect(message.rows[0].cells.map(\.column) == [0, 1, 26])
+    #expect(message.rows[0].cells.map(\.style) == [0, 0, 1])
+    #expect(!message.rows[1].cells[0].hasStyle)
+    #expect(message.cellStyles.count == 2)
+    #expect(message.rows[0].cells[1].input == "@3")
+    #expect(message.rows[2].cells[0].formula.syntax == .lispkit)
+    sheet.cells[try self.position("C3")] = nil
+    #expect(try self.reread(sheet) == sheet)
   }
 
-  @Test func newStylesDoNotChangeTheKeysOfOthers() throws {
-    let a2 = try self.position("A2")
-    var cells = [a2: Cell(style: CellStyle(bold: true))]
-    let key = CellCoding.encode(cells).styles.members.map(\.key)
-    cells[try self.position("A1")] = Cell(style: CellStyle(italic: true))
-    let keys = CellCoding.encode(cells).styles.members.map(\.key)
-    #expect(keys.count == 2)
-    #expect(keys.contains(key[0]))
-  }
-
-  @Test func keysOfMissingStylesAreKept() throws {
-    let data = Data((#"{"r":1,"c":{"A":{"t":"x","s":"zz"}}}"# + "\n").utf8)
-    var cells = try CellCoding.cells(from: data, styles: [:])
-    #expect(CellCoding.encode(cells).cells == data)
+  @Test func contentOfNewerVersionsIsKept() throws {
+    var message = WorkbookSheet(name: "Data").message
+    message.cellStyles = [.with { $0.bold = true }]
+    // A value of an unknown kind, a new kind of content, and more about a known one
+    let cells = [
+      try ProtoCell.with {
+        $0.style = 0
+        $0.input = "?"
+        $0.value.list.elements = [try self.extended(ProtoValue())]
+      },
+      try self.extended(ProtoCell()),
+      try self.extended(ProtoCell.with { $0.value.integer = 5 })
+    ]
+    message.rows = [.with { row in
+      row.cells = cells.enumerated().map { index, cell in
+        var cell = cell
+        cell.column = UInt32(index)
+        return cell
+      }
+    }]
+    var sheet = try WorkbookSheet(id: SheetID(), self.reread(message))
+    for name in ["A1", "B1"] {
+      guard case .unavailable = sheet.cells[try self.position(name)]?.content else {
+        Issue.record("\(name) is available")
+        return
+      }
+    }
+    let c1 = try self.position("C1")
+    #expect(sheet.cells[c1]?.content == .value(CellValue(5)))
+    #expect(try self.reread(sheet.message) == self.reread(message))
+    // Styles can be changed, and other content replaces the unknown one
     let a1 = try self.position("A1")
-    cells[a1]?.style = CellStyle(bold: true)
-    let encoded = CellCoding.encode(cells)
-    let styles = try CellCoding.styles(json: .object(encoded.styles))
-    #expect(try CellCoding.cells(from: encoded.cells, styles: styles)[a1]?.style ==
-              CellStyle(bold: true))
+    sheet.cells[a1]?.style = nil
+    #expect(sheet.message.rows[0].cells[0].value == cells[0].value)
+    #expect(!sheet.message.rows[0].cells[0].hasStyle)
+    sheet.cells[a1]?.content = .value(CellValue(1))
+    #expect(sheet.message.rows[0].cells[0].value == CellValue(1).message)
   }
 
-  @Test(arguments: [
-    #"{"r":0,"c":{}}"#, #"{"c":{}}"#, #"{"r":1}"#, #"{"r":1,"c":{"1":{}}}"#,
-    #"{"r":1,"c":{"A":3}}"#,
-    #"{"r":1,"c":{"A":{"t":3}}}"#, #"{"r":1,"c":{"A":{"t":"a","x":"1"}}}"#,
-    #"{"r":1,"c":{"A":{"d":"today"}}}"#, #"{"r":1,"c":{"A":{"b":"*"}}}"#,
-    #"{"r":1,"c":{"A":{"f":"1","l":"basic"}}}"#, "{\"r\":1,\"c\":{}}\n{\"r\":1,\"c\":{}}",
-    #"{"r":1,"c":{},"height":3}"#
-  ])
-  func invalidCells(_ text: String) {
-    #expect(throws: JSONError.self) {
-      try CellCoding.cells(from: Data(text.utf8), styles: [:])
+  @Test func invalidSheets() throws {
+    var messages = Array(repeating: WorkbookSheet(name: "Data").message, count: 5)
+    messages[0].name = ""
+    messages[1].initializer.id = "../x"
+    messages[2].rows = [.with { $0.cells = [.with { $0.style = 0 }] }]
+    messages[3].rows = [.with { $0.cells = [.with {
+      $0.column = UInt32(CellPosition.maxColumn) + 1
+    }] }]
+    messages[4].rows = [.with { $0.cells = [.with {
+      $0.formula.syntax = .UNRECOGNIZED(9)
+    }] }]
+    for message in messages {
+      #expect(throws: FormatError.self) {
+        try WorkbookSheet(id: SheetID(), message)
+      }
     }
   }
 
@@ -253,29 +245,35 @@ struct WorkbookCodingTests {
     var results = SheetResults()
     results.cells[try self.position("B2")] = .value("12.50")
     results.cells[try self.position("B3")] = .error("division by zero")
-    #expect(try CellCoding.results(from: CellCoding.encode(results)) == results)
+    results.cells[try self.position("B4")] = .value("")
+    #expect(SheetResults(try self.reread(results.message)) == results)
   }
 
   // MARK: - Tables
 
-  @Test(arguments: [
-    #"{"kind":"csv","asset":"a.tsv","delimiter":"\t","header":false}"#,
-    #"{"kind":"json","asset":"a.json"}"#,
-    #"{"kind":"yaml","asset":"a.yaml"}"#,
-    #"{"kind":"sqlite","asset":"a.sqlite","table":"orders"}"#,
-    ##"{"kind":"sqlite","asset":"a.sqlite","query":"SELECT 1 WHERE ?","parameters":["#t"]}"##,
-    #"{"kind":"region","area":"A1:D20"}"#,
-    #"{"kind":"program","syntax":"lispkit","code":"(f)"}"#,
-    #"{"kind":"web","url":"https://example.com","asset":"x"}"#
-  ])
-  func tableSources(_ source: String) throws {
-    let text = #"{"id":"t-1","name":"Sales","columns":[{"name":"a","type":"double"},"# +
-      #"{"name":"b","type":"color","unit":"nm"}],"invariant":{"columns":["a"],"syntax":"cs","# +
-      #""predicate":"a => a > 0"},"source":\#(source),"note":"x"}"#
-    let table = try TableDefinition(json: self.parse(text))
-    #expect(JSONValue.object(table.json).compactText == text)
-    #expect(table.columns.map(\.type) == [.double, .other("color")])
-    #expect((table.source == .other) == source.contains("web"))
+  nonisolated private static let sources: [TableSource] = [
+    .csv(asset: "a.tsv", delimiter: "\t", hasHeader: false), .json(asset: "a.json"),
+    .yaml(asset: "a.yaml"), .sqliteTable(asset: "a.sqlite", table: "orders"),
+    .sqliteQuery(asset: "a.sqlite", query: "SELECT 1 WHERE ?", parameters: [CellValue("x")]),
+    .region(CellArea(columns: 0...3, rows: 0...19)), .program("(f)", syntax: .lispkit)
+  ]
+
+  @Test(arguments: sources)
+  func tableSources(_ source: TableSource) throws {
+    let table = TableDefinition(name: "Sales",
+                                columns: [TableColumn("a", .double), TableColumn("b", .other(99))],
+                                invariant: TableInvariant(columns: ["a"], predicate: "a => a > 0"),
+                                source: source)
+    #expect(try TableDefinition(self.reread(table.message)) == table)
+  }
+
+  @Test func unknownTableSourcesAreKept() throws {
+    var message = TableDefinition(name: "Sales", source: .json(asset: "x")).message
+    message.source = try self.extended(ProtoTableSource())
+    message = try self.extended(message)
+    let table = try TableDefinition(message)
+    #expect(table.source == .other)
+    #expect(table.message == message)
   }
 
   // MARK: - Names

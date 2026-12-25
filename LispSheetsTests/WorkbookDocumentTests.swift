@@ -81,22 +81,22 @@ struct WorkbookDocumentTests {
 
   @Test func savingReusesUnchangedFiles() throws {
     var first = WorkbookSheet(name: "First")
-    first.cells[self.a1] = Cell(.datum("1"))
+    first.cells[self.a1] = Cell(.value(CellValue(1)))
     var second = WorkbookSheet(name: "Second")
-    second.cells[self.a1] = Cell(.datum("2"))
+    second.cells[self.a1] = Cell(.value(CellValue(2)))
     var snapshot = WorkbookSnapshot(workbook: Workbook())
     snapshot.workbook.sheets = [first, second]
     let files = WorkbookFiles()
     let old = try files.write(snapshot, previous: nil)
-    snapshot.workbook.sheets[1].cells[self.a1] = Cell(.datum("3"))
+    snapshot.workbook.sheets[1].cells[self.a1] = Cell(.value(CellValue(3)))
     let new = try files.write(snapshot, previous: old)
     let oldFiles = self.files(old)
     let newFiles = self.files(new)
     #expect(Set(oldFiles.keys) == Set(newFiles.keys))
     #expect(newFiles.keys.filter { newFiles[$0] !== oldFiles[$0] } ==
-              ["sheets/\(second.id)/cells.jsonl"])
+              ["sheets/\(second.id)/sheet.pb"])
     // The last version was not saved, so everything that differs from `old` is written
-    snapshot.workbook.sheets[0].cells[self.a1] = Cell(.datum("4"))
+    snapshot.workbook.sheets[0].cells[self.a1] = Cell(.value(CellValue(4)))
     #expect(try WorkbookFiles().read(try files.write(snapshot, previous: old)) == snapshot)
   }
 
@@ -121,17 +121,24 @@ struct WorkbookDocumentTests {
     old.programs = [WorkbookProgram(name: "Rates")]
     old.sheets = [WorkbookSheet(name: "Data")]
     let sheet = old.sheets[0].id
-    #expect(WorkbookBundle.Part.changed(from: old, to: old) == [.manifest, .sheetInfo(sheet)])
+    #expect(WorkbookBundle.Part.changed(from: old, to: old) == [.manifest])
     var new = old
     new.programs[0].source = "1"
     new.libraries = [WorkbookLibrary(source: "(define-library (a))")]
-    new.sheets[0].cells[self.a1] = Cell(.text("x"))
+    new.sheets[0].cells[self.a1] = Cell(.value(CellValue("x")))
     new.sheets[0].initializer.source = "2"
     new.assets.set(AssetCatalog.Entry(name: "x.png"))
     #expect(WorkbookBundle.Part.changed(from: old, to: new) == [
-      .manifest, .program(old.programs[0].id), .library(new.libraries[0].id), .sheetInfo(sheet),
-      .cells(sheet), .styles(sheet), .sheetInitializer(sheet), .asset("x.png"),
+      .manifest, .program(old.programs[0].id), .library(new.libraries[0].id), .sheet(sheet),
+      .sheetInitializer(sheet), .asset("x.png"),
     ])
+    // The source of the initializer is in a file of its own
+    new = old
+    new.sheets[0].initializer.source = "2"
+    #expect(WorkbookBundle.Part.changed(from: old, to: new) == [
+      .manifest, .sheetInitializer(sheet)
+    ])
+    new.assets.set(AssetCatalog.Entry(name: "x.png"))
     #expect(WorkbookBundle.Part.changed(from: new, to: old).contains(.asset("x.png")))
   }
 
@@ -141,14 +148,14 @@ struct WorkbookDocumentTests {
     let sheet = workbook.sheets[0].id
     var bundle = WorkbookBundle()
     try bundle.update(WorkbookBundle.Part.all(of: workbook), from: workbook)
-    try bundle.setData(Data("{".utf8), of: .cells(sheet))
+    try bundle.setData(Data("{".utf8), of: .sheet(sheet))
     let files = WorkbookFiles()
     let document = WorkbookDocument(codeTrust: try self.makeTrust())
     document.show(try files.read(bundle.root))
-    #expect(document.problems.map(\.part) == [.cells(sheet)])
+    #expect(document.problems.map(\.part) == [.sheet(sheet)])
     // The damaged file is kept
     let root = try files.write(document.makeSnapshot(), previous: nil)
-    #expect(try WorkbookBundle(root).data(of: .cells(sheet)) == Data("{".utf8))
+    #expect(try WorkbookBundle(root).data(of: .sheet(sheet)) == Data("{".utf8))
   }
 
   /// The user sees the reason, and the file is not replaced.

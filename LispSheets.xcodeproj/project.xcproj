@@ -10,6 +10,13 @@
       "Base",
     ],
   },
+  "packages": [
+    {
+      "kind": "remote",
+      "repository": "https://github.com/apple/swift-protobuf.git",
+      "up-to-next-major-version": "1.44.0",
+    },
+  ],
   "files": [
     { "path": "README.md" },
     { "path": "Cartfile" },
@@ -27,6 +34,13 @@
       "path": "Scripts",
       "children": [
         { "path": "bootstrap.sh" },
+        { "path": "generate-format.sh" },
+      ],
+    }, {
+      "kind": "group",
+      "path": "Format",
+      "children": [
+        { "path": "WorkbookFormat.proto" },
       ],
     }, {
       "kind": "group",
@@ -63,6 +77,13 @@
       "id": "5E1A5EE70000000000000005",
       "product": "Products/LispSheets.app",
       "product-type": "application",
+      "package-product-members": [
+        {
+          "product-name": "SwiftProtobuf",
+          "package": "swift-protobuf",
+          "build-phase": { "build-phase": "frameworks" },
+        },
+      ],
       "build-phases": [
         "compile-sources",
         "frameworks",

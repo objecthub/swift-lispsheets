@@ -32,6 +32,9 @@ programs. Tables, number formats and programs that write into sheets are still m
    xcodebuild test -project LispSheets.xcodeproj -scheme LispSheets -destination 'platform=iOS Simulator,name=iPhone 17'
    ```
 
+Xcode fetches [SwiftProtobuf](https://github.com/apple/swift-protobuf) itself, which reads and
+writes the files of workbook documents.
+
 To move to newer versions of LispKit and LispKitCS, run `carthage update --no-build` and then
 `Scripts/bootstrap.sh`.
 
@@ -44,6 +47,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - `LispSheets/Interface`: the views
 - `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
   (`WorkbookBundle`)
+- `Format/WorkbookFormat.proto`: the schema of the `.pb` files in workbook documents.
+  `Scripts/generate-format.sh` generates `WorkbookFormat.pb.swift` from it, which is under
+  version control. It needs `brew install protobuf swift-protobuf`.
 - `Config/Info.plist`: declares the file type; Xcode adds the other entries
 - `LispSheetsTests`: the tests
 - `Scripts/bootstrap.sh`: builds the dependencies into `Carthage/Build`, which is not under
@@ -57,6 +63,14 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   So every change of `WorkbookModel.workbook` registers an undo action (`change`,
   `replaceCells`). `WorkbookFiles` remembers the workbook that was read or written last and
   encodes only the parts that differ. All other files are reused.
+- **Values.** A cell holds a LispKit value (`CellValue`) or a formula. The value is a copy that
+  nobody can change; formulas and programs get copies of their own. So the document and the
+  engine can share it. Values become protocol buffers only when the document is saved. What
+  cannot be stored, e.g. a procedure or an image, is the result of a formula.
+- **Typed input.** `=` starts a formula in LispKit CS and `@=` one in Scheme syntax. `@` starts
+  any other value in Scheme syntax: `@sym`, `@3/7`, `@(1 2 3)`. `'` starts text.
+- **New versions of the format.** `Format/WorkbookFormat.proto` lists the rules for changes.
+  Content that a version of the app does not know is kept when it saves the document.
 - **Undo.** Undo changes the document at once, and the engine follows when it is free. Changes of
   cells remember only these cells, all others the previous version of the workbook.
 - **Changes from outside.** When another app or device changes the file, `reload` replaces the
@@ -65,7 +79,7 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 ## Evaluation
 
 - **Document and engine.** `WorkbookModel.workbook` is the content of the document. The engine
-  has its own copy of the cells (`EngineSheet`), which follows the document.
+  has its own cells (`EngineSheet`), which follow the document and refer to the same values.
 - **Programs.** Each workbook has one interpreter, with one environment for the workbook and one
   per sheet. The initializer of the workbook runs first. Its definitions are copied to the
   environments of the sheets, whose initializers run next. Other programs of the workbook run

@@ -248,10 +248,10 @@ struct FormulaLibraryTests {
 
   @Test func schemeSyntax() throws {
     try self.check([
-      "#=(sum B2:B5)": "43.5",
-      "#=(sum-if A2:A5 \"pen\" C2:C5)": "14",
-      "#=(if-error (/ 1 0) 0)": "0",
-      "#=(round-to (average B2:B5 1) 1)": "11.1"
+      "@=(sum B2:B5)": "43.5",
+      "@=(sum-if A2:A5 \"pen\" C2:C5)": "14",
+      "@=(if-error (/ 1 0) 0)": "0",
+      "@=(round-to (average B2:B5 1) 1)": "11.1"
     ])
     let evaluation = self.engine.evaluate("(sum 1 2 (vector 3 4) '(5))")
     #expect(evaluation.value == "15")

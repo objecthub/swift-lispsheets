@@ -241,7 +241,7 @@ struct WorkbookView: View {
     let pos = self.selection(sheet)
     let content = sheet.cells[pos]?.content
     let state = self.model.state(of: pos, sheet: sheet.id)
-    // Images and values without a literal cannot be typed, but replaced
+    // Values without a literal cannot be typed, but replaced
     let prompt = content != nil && content?.input == nil ? state?.text ?? "" : ""
     return HStack {
       Text(verbatim: pos.description)

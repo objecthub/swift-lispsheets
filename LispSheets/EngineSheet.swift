@@ -3,11 +3,6 @@
 //  LispSheets
 //
 
-#if os(macOS)
-import AppKit
-#else
-import UIKit
-#endif
 import Foundation
 import LispKit
 import LispKitCS
@@ -23,10 +18,9 @@ import LispKitCS
 nonisolated final class EngineSheet: CSSheet {
 
   private enum Content {
-    case value(Expr)
+    /// The value of the document. Code gets copies, so that it cannot change the document.
+    case value(CellValue)
     case formula(CSFormula, CSFormulaResult?)
-    /// An image that has not been loaded yet
-    case image(asset: String)
     /// Content that cannot be used, e.g. a formula with a syntax error
     case unavailable(RuntimeError)
   }
@@ -55,6 +49,10 @@ nonisolated final class EngineSheet: CSSheet {
     return self.workbook.engine.cs
   }
 
+  private func expr(_ value: CellValue) -> Expr {
+    return value.expr(in: self.workbook.engine.context)
+  }
+
   // MARK: - CSSheet
 
   override var name: String {
@@ -67,11 +65,7 @@ nonisolated final class EngineSheet: CSSheet {
       case .none:
         return .value(.void)
       case .value(let value):
-        return .value(value)
-      case .image(let asset):
-        let image = try self.loadImage(asset)
-        self.contents[pos] = .value(image)
-        return .value(image)
+        return .value(self.expr(value))
       case .unavailable(let error):
         throw error
       case .formula(let formula, .none):
@@ -106,7 +100,7 @@ nonisolated final class EngineSheet: CSSheet {
     }
   }
 
-  /// Values in cells are only reachable through the sheet. LispKit would clear them if they
+  /// Results of formulas are only reachable through the sheet. LispKit would clear them if they
   /// were not marked.
   override func mark(in gc: GarbageCollector) {
     // Every environment refers to the sheet, but its cells need to be marked only once
@@ -116,8 +110,9 @@ nonisolated final class EngineSheet: CSSheet {
     self.markedTag = gc.tag
     for content in self.contents.values {
       switch content {
-        case .value(let value):
-          gc.markLater(value)
+        case .value:
+          // No code has access to the value
+          break
         case .formula(let formula, let result):
           gc.markLater(formula.expr)
           if let value = result?.value {
@@ -126,8 +121,6 @@ nonisolated final class EngineSheet: CSSheet {
           if let error = result?.error {
             gc.markLater(.error(error))
           }
-        case .image:
-          break
         case .unavailable(let error):
           gc.markLater(.error(error))
       }
@@ -154,57 +147,18 @@ nonisolated final class EngineSheet: CSSheet {
   }
 
   private func make(_ content: CellContent) throws -> Content {
-    let context = self.workbook.engine.context
     switch content {
-      case .text(let text):
-        return .value(.makeString(text))
-      case .datum(let source):
-        let parser = Parser(symbols: context.symbols, input: TextInput(string: source))
-        let value = try parser.parse().datum
-        guard parser.finished else {
-          throw RuntimeError.custom("error", "the cell contains more than one value", [])
-        }
+      case .value(let value, _):
         return .value(value)
-      case .date(let date):
-        return .value(.object(try self.dateTime(date)))
-      case .serialized(let data):
-        return .value(try Serialization(data: data).deserialize(in: context))
-      case .image(let asset):
-        return .image(asset: asset)
       case .formula(let source, let syntax):
         return .formula(try self.makeFormula(source, syntax), nil)
+      case .unavailable:
+        throw RuntimeError.custom("error", CellContent.unavailableMessage, [])
     }
   }
 
   private func makeFormula(_ source: String, _ syntax: CSSyntax) throws -> CSFormula {
     return try self.cs.makeFormula(source, options: SchemeEngine.options(syntax), in: self.env)
-  }
-
-  /// Returns a date-time object of `(lispkit date-time)`. These always have a time and a time
-  /// zone; a date without them is midnight in the current time zone.
-  private func dateTime(_ date: CellDate) throws -> NativeDateTime {
-    var components = date.components
-    let timeZone = components.timeZone ?? TimeZone.current
-    components.timeZone = timeZone
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = timeZone
-    guard let moment = calendar.date(from: components) else {
-      throw RuntimeError.custom("error", "invalid date $0", [.makeString(date.text)])
-    }
-    return NativeDateTime(calendar.dateComponents(in: timeZone, from: moment))
-  }
-
-  private func loadImage(_ asset: String) throws -> Expr {
-    let data = try self.workbook.data(ofAsset: asset)
-    #if os(macOS)
-    let image = NSImage(data: data)
-    #else
-    let image = UIImage(data: data)
-    #endif
-    guard let image else {
-      throw RuntimeError.custom("error", "the asset $0 is not an image", [.makeString(asset)])
-    }
-    return .object(NativeImage(image))
   }
 
   // MARK: - Formulas
@@ -312,9 +266,7 @@ nonisolated final class EngineSheet: CSSheet {
       case .none:
         return nil
       case .value(let value):
-        return CellState(text: self.display(value, .cs))
-      case .image(let asset):
-        return CellState(text: asset)
+        return CellState(text: self.display(self.expr(value), .cs))
       case .unavailable(let error):
         return CellState(error: error.message)
       case .formula(_, .none):
