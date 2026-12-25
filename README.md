@@ -54,6 +54,8 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - `LispSheetsTests`: the tests
 - `Scripts/bootstrap.sh`: builds the dependencies into `Carthage/Build`, which is not under
   version control
+- `Documentation/Design.md`: the design of workbooks, their file format and their evaluation,
+  including what is not implemented yet
 - `Documentation/Formula.md`: the spreadsheet functions that formulas can call.
   `LispSheets/Formula.sld` defines them, and `FormulaLibrary.swift` registers them.
 
