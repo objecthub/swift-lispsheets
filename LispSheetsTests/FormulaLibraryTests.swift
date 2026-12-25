@@ -225,12 +225,22 @@ struct FormulaLibraryTests {
     #expect(try self.value("=cell-at(C2:C5, 0)") == "10")
   }
 
+  /// Columns of tables have a single type, so they contain blanks, but no mix of numbers and
+  /// text.
   @Test func tableColumns() throws {
-    try self.sheet.defineTable(named: "Items", area: CSArea(columns: 0...2, rows: 0...4))
+    let stock = try self.engine.workbook.addSheet(named: "Stock", csv: """
+      Item,Qty
+      Pen,10
+      Book,2
+      Lamp,
+      pen,4
+      """)
+    try stock.defineTable(named: "Items", area: CSArea(columns: 0...1, rows: 0...4))
     try self.check([
-      "=sum(self.Items.Qty)": "16",
-      "=lookup(\"Book\", self.Items.Item, self.Items.Qty)": "2",
-      "=sum-if(self.Items.Item, \"pen\", self.Items.Qty)": "14"
+      "=sum(Stock.Items.Qty)": "16",
+      "=count-blank(Stock.Items.Qty)": "1",
+      "=lookup(\"Book\", Stock.Items.Item, Stock.Items.Qty)": "2",
+      "=sum-if(Stock.Items.Item, \"pen\", Stock.Items.Qty)": "14"
     ])
   }
 

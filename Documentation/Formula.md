@@ -20,6 +20,8 @@ tables (`self.Orders.quantity`).
 
 - A reference to a single cell is an argument of its own: if `B5` holds text, `sum(B5, 1)` is
   an error, and `sum(B5:B5, 1)` is 1.
+- A column of a table has a single type. If a column mixes numbers and text, reading any
+  column of the table is an error; `sum(B2:B9)` works for such cells.
 - `if-error` and `try` catch errors: `if-error(sum(B2:B9), 0)`.
 - Without any numbers, `sum` is 0 and `product` is 1. `min`, `max`, `average`, `median`,
   `average-if`, `large` and `small` raise an error, and so do `stdev` and `variance` for
