@@ -17,7 +17,10 @@ struct EngineWorkbookTests {
     var data: [String: Data] = [:]
 
     func data(ofAsset name: String) throws -> Data {
-      return try #require(self.data[name])
+      guard let data = self.data[name] else {
+        throw CocoaError(.fileNoSuchFile)
+      }
+      return data
     }
   }
 
