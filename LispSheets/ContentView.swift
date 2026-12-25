@@ -3,6 +3,7 @@
 //  LispSheets
 //
 
+import LispKitCS
 import SwiftUI
 
 ///
@@ -12,7 +13,7 @@ import SwiftUI
 struct ContentView: View {
   @State private var model: WorkbookModel? = nil
   @State private var source = "(map (lambda (x) (* x x)) '(1 2 3))"
-  @State private var loadError: String? = nil
+  @State private var runError: String? = nil
 
   var body: some View {
     NavigationStack {
@@ -37,13 +38,13 @@ struct ContentView: View {
             .disabled(self.model?.isStopping == true)
           }
         }
-        if let error = self.loadError ?? self.model?.evaluation?.error {
+        if let error = self.runError ?? self.model?.loadError ?? self.model?.evaluation?.error {
           Section("Error") {
             Text(error)
               .foregroundStyle(.red)
           }
         }
-        if let output = self.model?.console, !output.isEmpty {
+        if let output = self.model?.output, !output.isEmpty {
           Section("Output") {
             Text(output)
               .font(.body.monospaced())
@@ -64,12 +65,8 @@ struct ContentView: View {
       guard self.model == nil else {
         return
       }
-      do {
-        self.model = WorkbookModel(engine: try SchemeEngine())
-        self.evaluate()
-      } catch {
-        self.loadError = "\(error)"
-      }
+      self.model = WorkbookModel()
+      self.evaluate()
     }
   }
 
@@ -81,12 +78,13 @@ struct ContentView: View {
     guard let model = self.model else {
       return
     }
-    model.script = self.source
     Task {
       do {
-        try await model.runScript()
+        let initializer = model.workbook.initializer.id
+        try model.setSource(self.source, syntax: .lispkit, of: .program(initializer))
+        try await model.runPrograms()
       } catch {
-        self.loadError = error.localizedDescription
+        self.runError = error.localizedDescription
       }
     }
   }

@@ -8,7 +8,7 @@ import Foundation
 
 ///
 /// Remembers which code from files the user has agreed to run. Code is recognized by a
-/// fingerprint of its script and formulas, so changed code needs consent again, wherever the
+/// fingerprint of its programs and formulas, so changed code needs consent again, wherever the
 /// file is.
 ///
 final class CodeTrust {

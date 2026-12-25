@@ -20,7 +20,8 @@ struct SchemeEngineTests {
 
   @Test func capturesOutput() throws {
     let engine = try SchemeEngine()
-    #expect(engine.evaluate("(display \"hello\")").output == "hello")
+    _ = engine.evaluate("(display \"hello\")")
+    #expect(engine.console.output == "hello")
   }
 
   @Test func reportsErrors() throws {
@@ -32,11 +33,27 @@ struct SchemeEngineTests {
   @Test func formulasUseSchemeDefinitions() throws {
     let engine = try SchemeEngine()
     _ = engine.evaluate("(define (square x) (* x x))")
-    let sheet = try engine.workbook.addSheet(named: "Sheet1")
+    let workbook = try CSWorkbook(cs: engine.cs, env: engine.env)
+    let sheet = try workbook.addSheet(named: "Sheet1")
     try sheet.set("A1", to: "7")
     try sheet.set("A2", to: "=square(A1)")
     #expect(try sheet.text("A2") == "49")
     try sheet.set("A1", to: "8")
     #expect(try sheet.text("A2") == "64")
+  }
+
+  @Test func evaluatesBothSyntaxes() throws {
+    let engine = try SchemeEngine()
+    #expect(engine.evaluate("twice(x) := x * 2\ntwice(4)", syntax: .cs).value == "8")
+    #expect(engine.evaluate("(twice 5)").value == "10")
+  }
+
+  @Test func interpretersAreReleased() throws {
+    var engine: SchemeEngine? = try SchemeEngine()
+    _ = engine?.evaluate("(define (f x) (f x)) (define table (make-equal-hashtable))")
+    weak let context = engine?.context
+    #expect(context != nil)
+    engine = nil
+    #expect(context == nil)
   }
 }

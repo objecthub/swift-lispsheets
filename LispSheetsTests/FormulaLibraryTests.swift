@@ -21,11 +21,13 @@ import LispKitCS
 @MainActor
 struct FormulaLibraryTests {
   let engine: SchemeEngine
+  let workbook: CSWorkbook
   let sheet: CSGridSheet
 
   init() throws {
     self.engine = try SchemeEngine()
-    self.sheet = try self.engine.workbook.addSheet(named: "Data", csv: """
+    self.workbook = try CSWorkbook(cs: self.engine.cs, env: self.engine.env)
+    self.sheet = try self.workbook.addSheet(named: "Data", csv: """
       Item,Price,Qty,Sold,Due
       Pen,1.5,10,true,"=date(2026, 1, 31)"
       Book,12,2,false,"=date(2026, 3, 1)"
@@ -228,7 +230,7 @@ struct FormulaLibraryTests {
   /// Columns of tables have a single type, so they contain blanks, but no mix of numbers and
   /// text.
   @Test func tableColumns() throws {
-    let stock = try self.engine.workbook.addSheet(named: "Stock", csv: """
+    let stock = try self.workbook.addSheet(named: "Stock", csv: """
       Item,Qty
       Pen,10
       Book,2

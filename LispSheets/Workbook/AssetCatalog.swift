@@ -67,8 +67,9 @@ nonisolated struct AssetCatalog: Hashable, Sendable {
 }
 
 ///
-/// Provides the data of new and changed assets when a workbook is saved.
+/// Provides the data of assets, e.g. of new and changed assets when a workbook is saved, or of
+/// images that cells show. It can be called from any thread.
 ///
-nonisolated protocol AssetStore {
+nonisolated protocol AssetStore: Sendable {
   func data(ofAsset name: String) throws -> Data
 }

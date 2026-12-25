@@ -24,13 +24,19 @@ nonisolated final class EvaluationJob: @unchecked Sendable {
   /// The time between two attempts to abort the evaluation
   static let abortInterval: TimeInterval = 0.02
 
-  private let engine: SchemeEngine
   private let lock = NSLock()
+  private var engine: SchemeEngine?
   private var cancelled = false
   private var ended = false
 
-  init(engine: SchemeEngine) {
+  /// A job that creates its engine sets it later with `use`.
+  init(engine: SchemeEngine? = nil) {
     self.engine = engine
+  }
+
+  /// Sets the engine whose evaluations are aborted when the job is cancelled.
+  func use(_ engine: SchemeEngine) {
+    self.lock.withLock { self.engine = engine }
   }
 
   /// Was the job cancelled? The work checks this before each evaluation.
@@ -70,7 +76,7 @@ nonisolated final class EvaluationJob: @unchecked Sendable {
   private func abort() {
     let ended = self.lock.withLock {
       // Within the lock, so that no abort can reach the evaluation of a later job
-      if !self.ended, let evaluator = self.engine.context.evaluator, evaluator.isRunning() {
+      if !self.ended, let evaluator = self.engine?.context.evaluator, evaluator.isRunning() {
         evaluator.abort()
       }
       return self.ended
@@ -83,10 +89,13 @@ nonisolated final class EvaluationJob: @unchecked Sendable {
   }
 
   private func end() {
-    self.lock.withLock { self.ended = true }
+    let engine = self.lock.withLock {
+      self.ended = true
+      return self.engine
+    }
     // An abort at the very moment at which an evaluation ends can leave the request behind.
     // The next evaluation would then fail a precondition, so the request is removed.
-    if let evaluator = self.engine.context.evaluator,
+    if let evaluator = engine?.context.evaluator,
        evaluator.isAbortionRequested(), !evaluator.isRunning() {
       evaluator.machine.clean()
     }
