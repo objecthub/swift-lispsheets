@@ -15,19 +15,17 @@ import LispKitCS
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct WorkbookModelTests {
 
-  static let endless = "(let loop () (loop))"
+  nonisolated static let endless = "(let loop () (loop))"
 
-  private func position(_ name: String) throws -> WorkbookModel.Position {
-    let ref = try #require(CSReferenceName.parse(name))
-    return WorkbookModel.Position(column: try #require(ref.from.column),
-                                  row: try #require(ref.from.row))
+  private func position(_ name: String) throws -> CellPosition {
+    return try #require(CellPosition(name))
   }
 
   private func makeModel(_ cells: [(String, String)] = []) async throws -> WorkbookModel {
-    let model = WorkbookModel(engine: try SchemeEngine(), codeTrust: try self.makeTrust())
+    let model = WorkbookModel(codeTrust: try self.makeTrust())
     try await model.addSheet(named: "Sheet1")
     for (name, input) in cells {
-      try await model.setCell(input, at: self.position(name), sheet: 0)
+      try self.set(name, input, model)
     }
     return model
   }
@@ -36,12 +34,29 @@ struct WorkbookModelTests {
     return CodeTrust(defaults: try #require(UserDefaults(suiteName: "test." + UUID().uuidString)))
   }
 
+  private func set(_ name: String, _ input: String, _ model: WorkbookModel) throws {
+    try model.setCell(input, at: self.position(name), sheet: model.workbook.sheets[0].id)
+  }
+
+  private func run(_ source: String, _ model: WorkbookModel) async throws {
+    try model.setSource(source, syntax: .lispkit, of: .program(model.workbook.initializer.id))
+    try await model.runPrograms()
+  }
+
+  private func state(_ name: String, _ model: WorkbookModel) throws -> CellState? {
+    return model.state(of: try self.position(name), sheet: model.workbook.sheets[0].id)
+  }
+
   private func text(_ name: String, _ model: WorkbookModel) throws -> String? {
-    return model.sheets[0].cells[try self.position(name)]?.text
+    return try self.state(name, model)?.text
+  }
+
+  private func input(_ name: String, _ model: WorkbookModel) throws -> String? {
+    return model.workbook.sheets[0].cells[try self.position(name)]?.content?.input
   }
 
   private func status(_ name: String, _ model: WorkbookModel) throws -> WorkbookModel.Status {
-    return model.status(of: try self.position(name), sheet: 0)
+    return model.status(of: try self.position(name), sheet: model.workbook.sheets[0].id)
   }
 
   private func wait(until condition: () throws -> Bool) async throws {
@@ -89,172 +104,267 @@ struct WorkbookModelTests {
     #expect(engine.evaluate("(+ 1 2)").value == "3")
   }
 
-  // MARK: - Scripts and formulas
+  // MARK: - Programs and formulas
 
   @Test func computesFormulas() async throws {
     let model = try await self.makeModel([("A1", "7"), ("A2", "=square(A1)")])
-    model.script = "(define (square x) (* x x)) (display \"defined\")"
-    try await model.runScript()
+    try await self.run("(define (square x) (* x x)) (display \"defined\")", model)
     await model.waitUntilIdle()
     #expect(try self.text("A2", model) == "49")
-    #expect(model.console == "defined")
+    #expect(model.output == "defined")
     #expect(model.evaluation?.error == nil)
-    try await model.setCell("8", at: self.position("A1"), sheet: 0)
+    try self.set("A1", "8", model)
     await model.waitUntilIdle()
     #expect(try self.text("A2", model) == "64")
-    #expect(model.sheets[0].cells[try self.position("A2")]?.dependencies == ["Sheet1.A1"])
+    #expect(try self.state("A2", model)?.dependencies == ["Sheet1.A1"])
+    #expect(model.results(ofSheet: model.workbook.sheets[0].id).cells ==
+              [try self.position("A2"): .value("64")])
   }
 
   @Test func reportsErrors() async throws {
     let model = try await self.makeModel([("A1", "=1 / 0")])
     await model.waitUntilIdle()
-    #expect(model.sheets[0].cells[try self.position("A1")]?.error != nil)
-    await #expect(throws: (any Error).self) {
-      try await model.setCell("=1 +", at: self.position("A1"), sheet: 0)
+    #expect(try self.state("A1", model)?.error != nil)
+    #expect(throws: FormulaError.self) {
+      try self.set("A1", "=1 +", model)
     }
-    #expect(model.sheets[0].cells[try self.position("A1")]?.input == "=1 / 0")
+    #expect(try self.input("A1", model) == "=1 / 0")
+  }
+
+  @Test func removedDefinitionsDisappear() async throws {
+    let model = try await self.makeModel([("A1", "=x")])
+    try await self.run("(define x 1)", model)
+    await model.waitUntilIdle()
+    #expect(try self.text("A1", model) == "1" && !model.needsRun)
+    try model.setSource("", of: .program(model.workbook.initializer.id))
+    #expect(model.needsRun)
+    try await model.runPrograms()
+    await model.waitUntilIdle()
+    #expect(try self.state("A1", model)?.error != nil)
   }
 
   @Test func formulasFollowInsertedRows() async throws {
     let model = try await self.makeModel([("A1", "7"), ("A2", "=A1 + 1")])
-    try await model.apply(.insertRows(at: 0, count: 1), toSheet: 0)
+    try await model.apply(.insertRows(at: 0, count: 1), toSheet: model.workbook.sheets[0].id)
     await model.waitUntilIdle()
-    #expect(model.sheets[0].cells[try self.position("A1")] == nil)
-    #expect(model.sheets[0].cells[try self.position("A3")]?.input == "=A2 + 1")
+    #expect(try self.state("A1", model) == nil)
+    #expect(try self.input("A1", model) == nil)
+    #expect(try self.input("A3", model) == "=A2 + 1")
     #expect(try self.text("A3", model) == "8")
+    await #expect(throws: WorkbookModel.ModelError.invalidChange) {
+      try await model.apply(.deleteRows(at: -1, count: 1), toSheet: model.workbook.sheets[0].id)
+    }
   }
 
-  @Test func stopsScripts() async throws {
+  @Test func addedAndRemovedSheets() async throws {
+    let model = try await self.makeModel([("A1", "=New.A1")])
+    try await self.run("(define rate 3)", model)
+    await model.waitUntilIdle()
+    #expect(try self.state("A1", model)?.error != nil)
+    var sheet = WorkbookSheet(name: "New")
+    sheet.cells[try self.position("A1")] = Cell(.formula("twice(rate)", syntax: .cs))
+    sheet.initializer.syntax = .lispkit
+    sheet.initializer.source = "(define (twice x) (* 2 x)) 'done"
+    try await model.addSheet(sheet)
+    await model.waitUntilIdle()
+    #expect(model.outcome.sheets[sheet.id] == SchemeEngine.Evaluation(value: "done"))
+    #expect(try self.text("A1", model) == "6")
+    await #expect(throws: WorkbookModel.ModelError.duplicateSheetName("New")) {
+      try await model.addSheet(named: "New")
+    }
+    try await model.removeSheet(sheet.id)
+    await model.waitUntilIdle()
+    #expect(model.workbook.sheets.count == 1)
+    #expect(try self.state("A1", model)?.error != nil)
+  }
+
+  @Test func stylesStayWhenTheContentChanges() async throws {
+    var sheet = WorkbookSheet(name: "Data")
+    let a1 = try self.position("A1")
+    sheet.cells[a1] = Cell(.image(asset: "x.png"), style: CellStyle(bold: true))
+    let model = try await self.makeModel()
+    try await model.addSheet(sheet)
+    try model.setCell("5", at: a1, sheet: sheet.id)
+    #expect(model.workbook[sheet: sheet.id]?.cells[a1] ==
+              Cell(.datum("5"), style: CellStyle(bold: true)))
+    try model.setCell("", at: a1, sheet: sheet.id)
+    #expect(model.workbook[sheet: sheet.id]?.cells[a1] == Cell(style: CellStyle(bold: true)))
+    #expect(model.state(of: a1, sheet: sheet.id) == nil)
+    await model.waitUntilIdle()
+    #expect(model.state(of: a1, sheet: sheet.id) == nil)
+  }
+
+  @Test func damagedSheetsCannotBeChanged() async throws {
+    var workbook = Workbook()
+    let sheet = WorkbookSheet(name: "Data")
+    workbook.sheets = [sheet]
+    workbook.damagedParts = [.cells(sheet.id)]
+    let model = WorkbookModel(opening: workbook, codeTrust: try self.makeTrust())
+    #expect(throws: WorkbookModel.ModelError.damaged(.cells(sheet.id))) {
+      try self.set("A1", "1", model)
+    }
+    await #expect(throws: WorkbookModel.ModelError.damaged(.cells(sheet.id))) {
+      try await model.apply(.insertRows(at: 0, count: 1), toSheet: sheet.id)
+    }
+  }
+
+  @Test func stopsPrograms() async throws {
     let model = try await self.makeModel([("A1", "=1 + 1")])
-    model.script = "(display \"started\") " + WorkbookModelTests.endless
-    try await model.runScript()
-    #expect(model.activity == .runningScript)
-    // The output appears while the script runs
-    try await self.wait { model.console == "started" }
+    try await self.run("(display \"started\") " + WorkbookModelTests.endless, model)
+    #expect(model.activity == .runningPrograms)
+    // The output appears while the program runs
+    try await self.wait { model.output == "started" }
     model.stop()
     #expect(model.isStopping)
     await model.waitUntilIdle()
-    #expect(model.evaluation?.error == "The script was stopped.")
+    #expect(model.evaluation?.error == "The program was stopped.")
     #expect(try self.text("A1", model) == "2")
   }
 
-  @Test func changesWaitForScripts() async throws {
-    let model = try await self.makeModel()
-    model.script = WorkbookModelTests.endless
-    try await model.runScript()
-    let position = try self.position("A1")
+  /// The document can be edited while a program runs. Formulas are computed afterwards.
+  @Test func cellsCanBeEditedWhileProgramsRun() async throws {
+    let model = try await self.makeModel([("A1", "1"), ("A2", "=A1 + 1")])
+    try await self.run(WorkbookModelTests.endless, model)
+    try self.set("A1", "5", model)
+    try self.set("A3", "=A2 * 2", model)
+    #expect(try self.text("A1", model) == "5")
+    #expect(try self.input("A3", model) == "=A2 * 2")
+    let sheet = model.workbook.sheets[0].id
     let change = Task {
-      try await model.setCell("5", at: position, sheet: 0)
+      try await model.apply(.insertRows(at: 0, count: 1), toSheet: sheet)
     }
     try await Task.sleep(for: .milliseconds(100))
-    #expect(model.activity == .runningScript)
-    #expect(try self.text("A1", model) == nil)
+    #expect(model.activity == .runningPrograms)
+    #expect(try self.text("A1", model) == "5")
+    // This change comes before the rows are inserted, although it was made later
+    try self.set("B1", "9", model)
     model.stop()
     try await change.value
-    #expect(try self.text("A1", model) == "5")
+    await model.waitUntilIdle()
+    #expect(try self.text("B2", model) == "9")
+    #expect(try self.input("A4", model) == "=A3 * 2")
+    #expect(try self.text("A4", model) == "12")
   }
 
   @Test func stoppedFormulasAreSkipped() async throws {
-    let model = try await self.makeModel([("A1", "#=" + WorkbookModelTests.endless)])
+    let model = try await self.makeModel()
+    await model.waitUntilIdle()
+    try self.set("A1", "#=" + WorkbookModelTests.endless, model)
     #expect(model.activity == .calculating)
     // The change interrupts the endless formula, which is then computed again
-    try await model.setCell("=1 + 2", at: self.position("A2"), sheet: 0)
+    try self.set("A2", "=1 + 2", model)
     #expect(model.activity == .calculating)
     #expect(try self.status("A2", model) == .calculating)
-    try await Task.sleep(for: .milliseconds(100))
+    try await Task.sleep(for: .milliseconds(200))
     model.stop()
     await model.waitUntilIdle()
     #expect(try self.status("A1", model) == .stopped)
     #expect(try self.status("A2", model) == .notCalculated)
     // The next recalculation skips the stopped formula and reaches the other one
-    try await model.setCell("=A2 * 2", at: self.position("A3"), sheet: 0)
+    try self.set("A3", "=A2 * 2", model)
     await model.waitUntilIdle()
     #expect(try self.status("A1", model) == .stopped)
     #expect(try self.text("A2", model) == "3")
     #expect(try self.text("A3", model) == "6")
     // Changing the formula computes it
-    try await model.setCell("=4", at: self.position("A1"), sheet: 0)
+    try self.set("A1", "=4", model)
     await model.waitUntilIdle()
     #expect(try self.text("A1", model) == "4")
   }
 
   @Test func releasedModelsStopTheirJob() async throws {
-    let engine = try SchemeEngine()
-    var model: WorkbookModel? = WorkbookModel(engine: engine, codeTrust: try self.makeTrust())
-    weak var released = model
-    model?.script = WorkbookModelTests.endless
-    try await model?.runScript()
-    try await self.wait { engine.context.evaluator.isRunning() }
+    var model: WorkbookModel? = WorkbookModel(codeTrust: try self.makeTrust())
+    weak let released = model
+    if let model {
+      try await self.run("(display \"started\") " + WorkbookModelTests.endless, model)
+      try await self.wait { model.output == "started" }
+    }
+    // The running engine retains the console
+    weak let console = model?.console
     model = nil
-    try await self.wait { released == nil && !engine.context.evaluator.isRunning() }
+    try await self.wait { released == nil && console == nil }
   }
 
   // MARK: - Trust
 
-  private static let foreign = WorkbookModel.Contents(
-    sheets: [(name: "Data", csv: "1,=A1 + 1\n")],
-    script: "(display \"ran\")")
+  private func makeForeign() throws -> Workbook {
+    var workbook = Workbook()
+    workbook.initializer.syntax = .lispkit
+    workbook.initializer.source = "(display \"ran\")"
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.cells[try self.position("A1")] = Cell(.datum("1"))
+    sheet.cells[try self.position("B1")] = Cell(.formula("A1 + 1", syntax: .cs))
+    workbook.sheets = [sheet]
+    return workbook
+  }
 
   @Test func codeFromFilesNeedsTrust() async throws {
-    let model = try WorkbookModel(engine: try SchemeEngine(),
-                                  opening: WorkbookModelTests.foreign,
-                                  codeTrust: try self.makeTrust())
-    #expect(!model.isTrusted && model.activity == .idle)
-    #expect(model.code == ["(display \"ran\")", "Data.B1: =A1 + 1"])
+    let workbook = try self.makeForeign()
+    let results = SheetResults(cells: [try self.position("B1"): .value("2")])
+    let model = WorkbookModel(opening: workbook, results: [workbook.sheets[0].id: results],
+                              codeTrust: try self.makeTrust())
+    #expect(!model.isTrusted)
+    #expect(model.code == ["Workbook: (display \"ran\")", "Data.B1: =A1 + 1"])
     #expect(try self.text("A1", model) == "1")
+    #expect(try self.text("B1", model) == "2")
     #expect(try self.status("B1", model) == .needsTrust)
+    await model.waitUntilIdle()
+    #expect(try self.text("B1", model) == "2")
     await #expect(throws: WorkbookModel.ModelError.notTrusted) {
-      try await model.runScript()
+      try await model.runPrograms()
     }
     await #expect(throws: WorkbookModel.ModelError.notTrusted) {
       try await model.recalculate()
     }
     // Changes are possible, but compute nothing
-    try await model.setCell("5", at: self.position("A1"), sheet: 0)
+    try self.set("A1", "5", model)
     #expect(model.activity == .idle)
     #expect(try self.status("B1", model) == .needsTrust)
-    #expect(model.console == "")
+    #expect(model.output == "" && model.evaluation == nil)
     model.trust()
     await model.waitUntilIdle()
-    #expect(model.console == "ran")
+    #expect(model.output == "ran")
     #expect(try self.text("B1", model) == "6")
   }
 
   @Test func trustIsRememberedForTheSameCode() async throws {
     let trust = try self.makeTrust()
-    func open(_ contents: WorkbookModel.Contents) throws -> WorkbookModel {
-      return try WorkbookModel(engine: try SchemeEngine(), opening: contents, codeTrust: trust)
+    func open(_ workbook: Workbook) -> WorkbookModel {
+      return WorkbookModel(opening: workbook, codeTrust: trust)
     }
-    let first = try open(WorkbookModelTests.foreign)
+    let foreign = try self.makeForeign()
+    let first = open(foreign)
     first.trust()
-    await first.waitUntilIdle()
-    let second = try open(WorkbookModelTests.foreign)
+    let second = open(foreign)
     #expect(second.isTrusted)
     await second.waitUntilIdle()
-    #expect(second.console == "ran")
-    var changed = WorkbookModelTests.foreign
-    changed.script += " (display \"more\")"
-    #expect(try !open(changed).isTrusted)
-    changed = WorkbookModelTests.foreign
-    changed.sheets[0].csv = "1,=A1 + 2\n"
-    #expect(try !open(changed).isTrusted)
+    #expect(second.output == "ran")
+    // Every kind of code needs consent
+    var changes: [Workbook] = Array(repeating: foreign, count: 5)
+    changes[0].initializer.source += " (display \"more\")"
+    changes[1].sheets[0].cells[try self.position("B1")] = Cell(.formula("A1 + 2", syntax: .cs))
+    changes[2].sheets[0].initializer.source = "1"
+    changes[3].programs = [WorkbookProgram(name: "Other", source: "1")]
+    changes[4].libraries = [WorkbookLibrary(source: "(define-library (a))")]
+    for changed in changes {
+      #expect(!open(changed).isTrusted)
+    }
     // Values are no code
-    changed.sheets[0].csv = "2,=A1 + 1\n"
-    let third = try open(changed)
+    var changed = foreign
+    changed.sheets[0].cells[try self.position("A1")] = Cell(.datum("2"))
+    let third = open(changed)
     #expect(third.isTrusted)
     // The user's own changes are remembered when the workbook is saved
-    third.script = "(display \"mine\")"
-    changed.script = third.script
-    #expect(try !open(changed).isTrusted)
+    try third.setSource("(display \"mine\")", of: .program(third.workbook.initializer.id))
+    #expect(!open(third.workbook).isTrusted)
     third.rememberTrust()
-    #expect(try open(changed).isTrusted)
+    #expect(open(third.workbook).isTrusted)
   }
 
   @Test func workbooksWithoutCodeNeedNoTrust() throws {
-    let contents = WorkbookModel.Contents(sheets: [(name: "Data", csv: "1,2\n")])
-    let model = try WorkbookModel(engine: try SchemeEngine(), opening: contents,
-                                  codeTrust: try self.makeTrust())
-    #expect(model.isTrusted)
+    var workbook = Workbook()
+    workbook.sheets = [WorkbookSheet(name: "Data")]
+    #expect(WorkbookModel(opening: workbook, codeTrust: try self.makeTrust()).isTrusted)
   }
 }
 

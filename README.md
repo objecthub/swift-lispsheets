@@ -37,9 +37,10 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 ## Structure
 
 - `LispSheets`: the app, one target for all platforms. `SchemeEngine.swift` holds the
-  interpreter and the workbook of sheets; `WorkbookModel.swift` is what the interface uses.
+  interpreter, `EngineWorkbook.swift` and `EngineSheet.swift` the workbook as the interpreter
+  sees it; `WorkbookModel.swift` is what the interface uses.
 - `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
-  (`WorkbookBundle`). The app does not use them yet.
+  (`WorkbookBundle`). The app cannot open and save documents yet.
 - `LispSheetsTests`: the tests
 - `Scripts/bootstrap.sh`: builds the dependencies into `Carthage/Build`, which is not under
   version control
@@ -48,18 +49,25 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 
 ## Evaluation
 
-- **In the background.** `WorkbookModel` runs scripts and formulas as an `EvaluationJob`, on a
+- **Document and engine.** `WorkbookModel.workbook` is the content of the document. The engine
+  has its own copy of the cells (`EngineSheet`), which follows the document.
+- **Programs.** Each workbook has one interpreter, with one environment for the workbook and one
+  per sheet. The initializer of the workbook runs first. Its definitions are copied to the
+  environments of the sheets, whose initializers run next. Other programs of the workbook run
+  when they are loaded, e.g. with `(load "Rates")`. `WorkbookModel.runPrograms()` starts with a
+  new interpreter, so nothing remains of old definitions.
+- **In the background.** `WorkbookModel` runs programs and formulas as an `EvaluationJob`, on a
   thread of its own with a large stack, one job at a time. Meanwhile, the interface shows
-  copies of the cells (`WorkbookModel.sheets`). A change of a cell interrupts a
-  recalculation, which then continues, but waits for the end of a script. Only starting the
-  interpreter and loading sheets still happen on the main thread.
-- **Stopping.** `WorkbookModel.stop()` stops the running script or recalculation. The formula
-  that was being computed is not computed again until it is changed, the script runs, or
-  `recalculate()` is called. A primitive procedure that is busy ends first.
-- **Trust.** Formulas can call the same procedures as scripts, e.g. `delete-file`. In a
-  workbook from a file (`WorkbookModel(engine:opening:codeTrust:)`), nothing runs until
+  copies of the results (`WorkbookModel.states`), and cells can still be edited. Changes
+  interrupt a recalculation, which then continues. Inserting rows, adding sheets, and the like
+  wait for the end of a program.
+- **Stopping.** `WorkbookModel.stop()` stops the running programs or the recalculation. The
+  formula that was being computed is not computed again until it is changed, the programs run,
+  or `recalculate()` is called. A primitive procedure that is busy ends first.
+- **Trust.** Formulas can call the same procedures as programs, e.g. `delete-file`. In a
+  workbook from a file (`WorkbookModel(opening:results:assets:codeTrust:)`), nothing runs until
   `trust()` is called with the user's consent. `CodeTrust` remembers the consent for exactly
-  this script and these formulas. It does not cover other files that a script loads.
+  these programs, libraries and formulas. It does not cover other files that a program loads.
 
 ## License
 

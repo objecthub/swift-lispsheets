@@ -1,0 +1,89 @@
+//
+//  SheetChange.swift
+//  LispSheets
+//
+
+import Foundation
+import LispKitCS
+
+///
+/// Inserting and deleting rows and columns
+///
+nonisolated extension WorkbookSheet {
+
+  /// Moves the cells, sizes, styles and tables of the sheet. The formulas are not changed
+  /// here, since finding their references needs the interpreter. A table disappears together
+  /// with the row of its column names.
+  mutating func apply(_ change: CSSheetChange) {
+    self.cells = change.moved(self.cells)
+    if change.affectsRows {
+      self.layout.rowHeights = change.moved(self.layout.rowHeights)
+      self.layout.frozenRows = change.adjusted(count: self.layout.frozenRows)
+      self.styles.rows = change.moved(self.styles.rows)
+    } else {
+      self.layout.columnWidths = change.moved(self.layout.columnWidths)
+      self.layout.frozenColumns = change.adjusted(count: self.layout.frozenColumns)
+      self.styles.columns = change.moved(self.styles.columns)
+    }
+    self.tables = self.tables.compactMap { table in
+      guard case .region(let area) = table.source else {
+        return table
+      }
+      if change.affectsRows && change.adjusted(area.rows.lowerBound) == nil {
+        return nil
+      }
+      guard let moved = CSArea(columns: area.columns, rows: area.rows).adjusted(for: change) else {
+        return nil
+      }
+      var table = table
+      table.source = .region(CellArea(columns: moved.columns, rows: moved.rows))
+      return table
+    }
+  }
+}
+
+nonisolated extension CSSheetChange {
+
+  /// Can the change be applied to a sheet?
+  var isValid: Bool {
+    return self.index >= 0 && self.count >= 1 &&
+      (self.affectsRows || self.index <= CellPosition.maxColumn)
+  }
+
+  /// Returns the new position of a cell, or nil if the cell is deleted.
+  func adjusted(_ pos: CellPosition) -> CellPosition? {
+    return self.adjusted(column: pos.column, row: pos.row).map {
+      CellPosition(column: $0.column, row: $0.row)
+    }
+  }
+
+  /// Moves values that belong to cells.
+  func moved<T>(_ values: [CellPosition: T]) -> [CellPosition: T] {
+    var moved: [CellPosition: T] = [:]
+    for (pos, value) in values {
+      if let new = self.adjusted(pos) {
+        moved[new] = value
+      }
+    }
+    return moved
+  }
+
+  /// Moves values that belong to the changed rows or columns.
+  func moved<T>(_ values: [Int: T]) -> [Int: T] {
+    var moved: [Int: T] = [:]
+    for (index, value) in values {
+      if let new = self.adjusted(index) {
+        moved[new] = value
+      }
+    }
+    return moved
+  }
+
+  /// Returns the new number of the first `count` rows or columns, e.g. of the frozen ones.
+  func adjusted(count: Int) -> Int {
+    if self.isInsertion {
+      return self.index < count ? count + self.count : count
+    }
+    return count - max(0, min(count, self.index + self.count) - self.index)
+  }
+}

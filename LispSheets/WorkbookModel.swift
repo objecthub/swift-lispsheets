@@ -5,37 +5,29 @@
 
 import Foundation
 import Observation
-import LispKit
 import LispKitCS
 
 ///
-/// The state of a workbook for the interface. Scripts and formulas are evaluated on a thread
-/// of their own, one job at a time, so the interface stays responsive.
+/// The state of a workbook for the interface: the content of the document, and what its cells
+/// show. Programs and formulas are evaluated on a thread of their own, one job at a time, so
+/// the interface stays responsive.
 ///
-/// While a job runs, the engine belongs to it: the model does not touch the engine's sheets,
-/// and the interface shows the copies in `sheets`. Changes wait until the engine is free. They
-/// interrupt a recalculation, which continues afterwards, but not a script, whose effects
-/// cannot be repeated.
+/// The document changes first, and the engine follows. While a job runs, the engine belongs to
+/// it. Cells can still be edited; the engine gets the changes when it is free. They interrupt
+/// a recalculation, which continues afterwards, but not a program, whose effects cannot be
+/// repeated. Changes that need the engine, e.g. inserting rows, wait until it is free.
 ///
-/// Formulas can call the same procedures as scripts, e.g. `delete-file`. Neither runs in a
+/// Formulas can call the same procedures as programs, e.g. `delete-file`. Neither runs in a
 /// workbook that comes from a file until the user trusts its code (see `isTrusted`).
 ///
 @Observable
 final class WorkbookModel {
 
-  typealias Position = CSGridSheet.Position
-
-  /// The content of a workbook, independent of how it is stored
-  struct Contents {
-    /// The names of the sheets and their cells as CSV text, with formulas as `=…` or `#=…`
-    var sheets: [(name: String, csv: String)] = []
-    /// The script, a Scheme program whose definitions the formulas can use
-    var script = ""
-  }
-
   nonisolated enum Activity {
     case idle
-    case runningScript
+    /// The engine is being created
+    case loading
+    case runningPrograms
     case calculating
   }
 
@@ -44,8 +36,8 @@ final class WorkbookModel {
     case current
     /// The formula is going to be computed
     case calculating
-    /// The user stopped the formula. It is computed again when it is changed, when the script
-    /// runs, or with `recalculate`.
+    /// The user stopped the formula. It is computed again when it is changed, when the programs
+    /// run, or with `recalculate`.
     case stopped
     /// The recalculation was stopped before it reached the formula
     case notCalculated
@@ -53,31 +45,52 @@ final class WorkbookModel {
     case needsTrust
   }
 
-  nonisolated enum ModelError: LocalizedError {
+  nonisolated enum ModelError: LocalizedError, Equatable {
     case notTrusted
+    case notLoaded
+    case unknownSheet
+    case invalidSheetName(String)
+    case duplicateSheetName(String)
+    case invalidChange
+    case damaged(WorkbookBundle.Part)
 
     var errorDescription: String? {
-      return "The code of this workbook does not run until you trust it."
+      switch self {
+        case .notTrusted:
+          return "The code of this workbook does not run until you trust it."
+        case .notLoaded:
+          return "The interpreter could not be started."
+        case .unknownSheet:
+          return "The sheet does not exist any more."
+        case .invalidSheetName(let name):
+          return "“\(name)” cannot be the name of a sheet."
+        case .duplicateSheetName(let name):
+          return "The workbook already has a sheet “\(name)”."
+        case .invalidChange:
+          return "These rows or columns cannot be changed."
+        case .damaged(let part):
+          return "The \(part.title) is damaged and cannot be changed."
+      }
     }
   }
 
-  /// A copy of a sheet
-  struct Sheet {
-    let name: String
-    fileprivate(set) var cells: [Position: CellState] = [:]
-  }
+  /// The content of the document
+  private(set) var workbook: Workbook
 
-  /// The sheets
-  private(set) var sheets: [Sheet] = []
+  /// What the cells with content show
+  private(set) var states: [SheetID: [CellPosition: CellState]] = [:]
 
-  /// The script
-  var script: String
+  /// What programs and formulas printed since the programs were started
+  private(set) var output = ""
 
-  /// What scripts and formulas printed since the script was started
-  private(set) var console = ""
+  /// The outcome of the last run of the programs
+  private(set) var outcome = EngineWorkbook.Outcome()
 
-  /// The outcome of the last run of the script
-  private(set) var evaluation: SchemeEngine.Evaluation? = nil
+  /// Did the code of programs or libraries change since they ran?
+  private(set) var needsRun = false
+
+  /// The reason why the interpreter could not be started
+  private(set) var loadError: String? = nil
 
   /// What is being evaluated
   private(set) var activity: Activity = .idle
@@ -85,18 +98,25 @@ final class WorkbookModel {
   /// Did the user cancel the activity, which has not ended yet?
   private(set) var isStopping = false
 
-  /// May the script and the formulas run? False for a workbook from a file with code that the
-  /// user has not trusted yet.
+  /// May programs and formulas run? False for a workbook from a file with code that the user
+  /// has not trusted yet.
   private(set) var isTrusted: Bool
 
-  /// Formulas that the user stopped, by identity
-  private var stopped: [ObjectIdentifier: CSFormula] = [:]
+  /// Formulas that the user stopped
+  private var stopped: [SheetID: Set<CellPosition>] = [:]
 
-  @ObservationIgnored private let engine: SchemeEngine
+  /// The console of the running or last job. It is released together with the engine.
+  @ObservationIgnored private(set) var console = Console()
+
+  @ObservationIgnored private var engine: EngineWorkbook? = nil
+  @ObservationIgnored private let assets: (any AssetStore)?
   @ObservationIgnored private let codeTrust: CodeTrust
 
   /// The running job
   @ObservationIgnored private var job: EvaluationJob? = nil
+
+  /// Cells that changed in the document but not yet in the engine
+  @ObservationIgnored private var edited: [SheetID: Set<CellPosition>] = [:]
 
   /// Actions waiting for the engine, in the order in which they were requested
   @ObservationIgnored private var waiting: [() -> Void] = []
@@ -105,36 +125,41 @@ final class WorkbookModel {
   /// Do pending formulas need to be computed once the engine is free?
   @ObservationIgnored private var needsRecalculation = false
 
-  /// Was the recalculation cancelled for a waiting action rather than by the user?
+  /// Was the recalculation cancelled for a change rather than by the user?
   @ObservationIgnored private var isInterrupted = false
 
   @ObservationIgnored private var idleContinuations: [CheckedContinuation<Void, Never>] = []
 
   /// Creates an empty workbook. Its code is written by the user, so it is trusted.
-  init(engine: SchemeEngine, codeTrust: CodeTrust = CodeTrust()) {
-    self.engine = engine
+  init(assets: (any AssetStore)? = nil, codeTrust: CodeTrust = CodeTrust()) {
+    self.workbook = Workbook()
+    self.assets = assets
     self.codeTrust = codeTrust
-    self.script = ""
     self.isTrusted = true
+    self.load()
   }
 
   /// Opens a workbook that comes from a file. If it has no code, or code that the user trusted
-  /// before, its script runs and its formulas are computed. Otherwise, nothing runs until
-  /// `trust` is called.
-  init(engine: SchemeEngine, opening contents: Contents, codeTrust: CodeTrust) throws {
-    self.engine = engine
+  /// before, its initializers run and its formulas are computed. Otherwise, nothing runs until
+  /// `trust` is called. Until then, the formulas show the `results` from the last time.
+  init(opening workbook: Workbook,
+       results: [SheetID: SheetResults] = [:],
+       assets: (any AssetStore)? = nil,
+       codeTrust: CodeTrust = CodeTrust()) {
+    self.workbook = workbook
+    self.assets = assets
     self.codeTrust = codeTrust
-    self.script = contents.script
     self.isTrusted = false
-    // Loading compiles formulas, but evaluates nothing
-    for (name, csv) in contents.sheets {
-      try self.load(name: name, csv: csv)
+    for sheet in workbook.sheets {
+      self.states[sheet.id] = sheet.cells.reduce(into: [:]) { states, cell in
+        states[cell.key] = cell.value.content.map {
+          WorkbookModel.preliminaryState(of: $0, result: results[sheet.id]?.cells[cell.key])
+        }
+      }
     }
     let code = self.code
-    if code.isEmpty || codeTrust.isTrusted(CodeTrust.fingerprint(of: code)) {
-      self.isTrusted = true
-      self.runLoadedCode()
-    }
+    self.isTrusted = code.isEmpty || codeTrust.isTrusted(CodeTrust.fingerprint(of: code))
+    self.load()
   }
 
   deinit {
@@ -143,33 +168,51 @@ final class WorkbookModel {
 
   // MARK: - Trust
 
-  /// The code of the workbook: the script and the formulas with their positions, for a review
-  /// by the user and for recognizing the code again. Empty if there is no code.
+  /// The code of the workbook for a review by the user and for recognizing the code again:
+  /// programs, libraries, assets with programs, and the formulas with their positions. Empty
+  /// if there is no code.
   var code: [String] {
     var code: [String] = []
-    if !self.script.allSatisfy(\.isWhitespace) {
-      code.append(self.script)
+    func add(_ title: String, _ source: String) {
+      if !source.allSatisfy(\.isWhitespace) {
+        code.append("\(title): \(source)")
+      }
     }
-    for sheet in self.sheets {
-      let formulas = sheet.cells.filter { $0.value.formula != nil }
-      for (pos, cell) in formulas.sorted(by: { ($0.key.row, $0.key.column) <
-                                               ($1.key.row, $1.key.column) }) {
-        code.append("\(sheet.name).\(CSReferenceName.cell(column: pos.column, row: pos.row)): " +
-                    cell.input)
+    add("Workbook", self.workbook.initializer.source)
+    for program in self.workbook.programs {
+      add("Program \(program.name)", program.source)
+    }
+    for library in self.workbook.libraries {
+      add("Library", library.source)
+    }
+    for asset in self.workbook.assets.entries
+        where EngineWorkbook.syntax(ofAsset: asset.name) != nil {
+      let data = try? self.assets?.data(ofAsset: asset.name)
+      add("Asset \(asset.name)", data.map { String(decoding: $0, as: UTF8.self) } ?? "?")
+    }
+    for sheet in self.workbook.sheets {
+      add("Sheet \(sheet.name)", sheet.initializer.source)
+    }
+    for sheet in self.workbook.sheets {
+      for (pos, cell) in sheet.cells.sorted(by: { $0.key < $1.key }) {
+        if case .formula = cell.content, let input = cell.content?.input {
+          code.append("\(sheet.name).\(pos): \(input)")
+        }
       }
     }
     return code
   }
 
   /// Call this only when the user agreed to run the code of the workbook. The consent is
-  /// remembered for exactly this code. It does not cover files that the script loads.
+  /// remembered for exactly this code. It does not cover other files that the code loads.
   func trust() {
     guard !self.isTrusted else {
       return
     }
     self.isTrusted = true
     self.rememberTrust()
-    self.runLoadedCode()
+    self.waiting.append { self.load() }
+    self.runWaitingActions()
   }
 
   /// To be called after the workbook was saved, so that a trusted workbook with changed code
@@ -181,109 +224,246 @@ final class WorkbookModel {
     }
   }
 
-  private func runLoadedCode() {
-    if self.script.allSatisfy(\.isWhitespace) {
-      self.needsRecalculation = true
-    } else {
-      self.waiting.append { self.startScript() }
-    }
-    self.runWaitingActions()
-  }
-
   // MARK: - Cells
 
-  func status(of pos: Position, sheet index: Int) -> Status {
-    guard let cell = self.sheets[index].cells[pos], cell.isPending else {
+  func state(of pos: CellPosition, sheet id: SheetID) -> CellState? {
+    return self.states[id]?[pos]
+  }
+
+  func status(of pos: CellPosition, sheet id: SheetID) -> Status {
+    guard let state = self.state(of: pos, sheet: id), state.isPending else {
       return .current
     }
     if !self.isTrusted {
       return .needsTrust
-    } else if let formula = cell.formula, self.stopped[ObjectIdentifier(formula)] != nil {
+    } else if self.stopped[id]?.contains(pos) ?? false {
       return .stopped
     }
     return self.activity == .idle || self.isStopping ? .notCalculated : .calculating
   }
 
-  /// Adds a sheet with the content of the CSV text `csv`.
-  func addSheet(named name: String, csv: String = "") async throws {
-    try await self.change {
-      try self.load(name: name, csv: csv)
+  /// Sets a cell to `input`, as if it was typed (see `CellContent.init(input:)`). Throws a
+  /// `FormulaError` for a formula with a syntax error, which leaves the cell unchanged. The
+  /// document changes at once; dependent formulas are computed later.
+  func setCell(_ input: String, at pos: CellPosition, sheet id: SheetID) throws {
+    let content = self.workbook[sheet: id]?.cells[pos]?.content
+    // Contents that cannot be typed must not get lost when the user leaves a cell unchanged
+    if let content, content.input == input {
+      return
     }
+    try self.setContent(try CellContent(input: input), at: pos, sheet: id)
   }
 
-  /// Sets a cell to `input`, as if it was typed. Throws syntax errors of formulas, which leave
-  /// the cell unchanged. Returns when the cell is set; dependent formulas are computed later.
-  func setCell(_ input: String, at pos: Position, sheet index: Int) async throws {
-    try await self.change {
-      try self.engine.workbook.sheets[index].set(input: input, column: pos.column, row: pos.row)
-      self.refresh(adding: pos, to: index)
+  func setContent(_ content: CellContent?, at pos: CellPosition, sheet id: SheetID) throws {
+    let index = try self.index(of: id)
+    try self.checkUndamaged(.cells(id))
+    var cell = self.workbook.sheets[index].cells[pos] ?? Cell()
+    cell.content = content
+    self.workbook.sheets[index].cells[pos] = cell.isEmpty ? nil : cell
+    var state = content.map { WorkbookModel.preliminaryState(of: $0) }
+    if state?.isPending ?? false {
+      state?.text = self.state(of: pos, sheet: id)?.text ?? ""
     }
+    self.states[id, default: [:]][pos] = state
+    self.stopped[id]?.remove(pos)
+    self.edited[id, default: []].insert(pos)
+    self.interruptRecalculation()
+    self.runWaitingActions()
   }
 
-  /// Inserts or deletes rows or columns. Formulas follow the moved cells.
-  func apply(_ change: CSSheetChange, toSheet index: Int) async throws {
-    try await self.change {
-      try self.engine.workbook.sheets[index].apply(change)
-      var moved: [Position: CellState] = [:]
-      for (pos, cell) in self.sheets[index].cells {
-        if let new = change.adjusted(column: pos.column, row: pos.row) {
-          moved[Position(column: new.column, row: new.row)] = cell
+  /// Inserts or deletes rows or columns. Formulas follow the moved cells. Returns when the
+  /// document has changed.
+  func apply(_ change: CSSheetChange, toSheet id: SheetID) async throws {
+    guard change.isValid else {
+      throw ModelError.invalidChange
+    }
+    try await self.whenFree {
+      let index = try self.index(of: id)
+      for sheet in self.workbook.sheets {
+        try self.checkUndamaged(.cells(sheet.id))
+      }
+      try self.checkUndamaged(.sheetInfo(id))
+      try self.checkUndamaged(.tables(id))
+      guard let engine = self.engine else {
+        throw ModelError.notLoaded
+      }
+      self.workbook.sheets[index].apply(change)
+      for (id, sources) in engine.apply(change, toSheet: id) {
+        let index = try self.index(of: id)
+        for (pos, source) in sources {
+          if case .formula(_, let syntax) = self.workbook.sheets[index].cells[pos]?.content {
+            self.workbook.sheets[index].cells[pos]?.content = .formula(source, syntax: syntax)
+          }
         }
       }
-      self.sheets[index].cells = moved
+      self.states[id] = change.moved(self.states[id] ?? [:])
+      self.stopped[id] = Set((self.stopped[id] ?? []).compactMap { change.adjusted($0) })
       self.refresh()
+      self.needsRecalculation = true
     }
   }
 
-  private func load(name: String, csv: String) throws {
-    let sheet = try self.engine.workbook.addSheet(named: name)
-    var state = Sheet(name: name)
-    defer {
-      self.sheets.append(state)
+  private func index(of id: SheetID) throws -> Int {
+    guard let index = self.workbook.sheets.firstIndex(where: { $0.id == id }) else {
+      throw ModelError.unknownSheet
     }
-    try sheet.load(csv: csv)
-    if let area = sheet.usedArea {
-      for row in area.rows {
-        for column in area.columns {
-          let pos = Position(column: column, row: row)
-          state.cells[pos] = CellState.current(at: pos, of: sheet, previous: nil)
+    return index
+  }
+
+  private func checkUndamaged(_ part: WorkbookBundle.Part) throws {
+    if self.workbook.damagedParts.contains(part) {
+      throw ModelError.damaged(part)
+    }
+  }
+
+  /// What a cell shows until the engine has read it
+  private static func preliminaryState(of content: CellContent,
+                                       result: SheetResults.Result? = nil) -> CellState {
+    switch content {
+      case .text(let text):
+        return CellState(text: String(text.prefix(CellState.maxLength)))
+      case .datum(let datum):
+        return CellState(text: String((content.input ?? datum).prefix(CellState.maxLength)))
+      case .date(let date):
+        return CellState(text: date.text)
+      case .image(let asset):
+        return CellState(text: asset)
+      case .serialized:
+        return CellState()
+      case .formula:
+        switch result {
+          case .none:
+            return CellState(isPending: true)
+          case .value(let text):
+            return CellState(text: text, isPending: true)
+          case .error(let message):
+            return CellState(error: message, isPending: true)
         }
+    }
+  }
+
+  // MARK: - Sheets
+
+  /// Adds an empty sheet and returns its identifier.
+  @discardableResult
+  func addSheet(named name: String) async throws -> SheetID {
+    let sheet = WorkbookSheet(name: name)
+    try await self.addSheet(sheet)
+    return sheet.id
+  }
+
+  /// Adds a sheet. If the workbook is trusted, the initializer of the sheet then runs. Returns
+  /// when the document has changed.
+  func addSheet(_ sheet: WorkbookSheet) async throws {
+    try await self.whenFree {
+      guard !sheet.name.allSatisfy(\.isWhitespace) else {
+        throw ModelError.invalidSheetName(sheet.name)
+      }
+      guard !self.workbook.sheets.contains(where: { $0.name == sheet.name }) else {
+        throw ModelError.duplicateSheetName(sheet.name)
+      }
+      guard let engine = self.engine else {
+        throw ModelError.notLoaded
+      }
+      try engine.addSheet(sheet)
+      self.workbook.sheets.append(sheet)
+      // Formulas may have failed because there was no sheet of this name
+      engine.invalidateFormulas()
+      self.refresh()
+      self.needsRecalculation = true
+      if engine.hasRun {
+        self.runInitializer(ofSheet: sheet.id, engine)
       }
     }
   }
 
-  /// Updates the copies of the cells from the sheets of the engine, which must be free.
-  private func refresh(adding added: Position? = nil, to index: Int? = nil) {
-    var formulas: Set<ObjectIdentifier> = []
-    for (i, sheet) in self.engine.workbook.sheets.enumerated() {
-      let old = self.sheets[i].cells
-      var positions = Set(old.keys)
-      if let added, i == index {
-        positions.insert(added)
-      }
-      var cells: [Position: CellState] = [:]
-      for pos in positions {
-        let cell = CellState.current(at: pos, of: sheet, previous: old[pos])
-        cells[pos] = cell
-        if let formula = cell?.formula {
-          formulas.insert(ObjectIdentifier(formula))
-        }
-      }
-      self.sheets[i].cells = cells
+  /// Removes a sheet. Formulas that refer to it fail.
+  func removeSheet(_ id: SheetID) async throws {
+    try await self.whenFree {
+      let index = try self.index(of: id)
+      self.workbook.sheets.remove(at: index)
+      self.workbook.damagedParts.subtract(WorkbookBundle.Part.all(ofSheet: id))
+      self.states[id] = nil
+      self.stopped[id] = nil
+      self.outcome.sheets[id] = nil
+      self.engine?.removeSheet(id)
+      self.engine?.invalidateFormulas()
+      self.refresh()
+      self.needsRecalculation = true
     }
-    self.stopped = self.stopped.filter { formulas.contains($0.key) }
+  }
+
+  // MARK: - Programs
+
+  /// Changes the source of a program, a library or the initializer of a sheet. It takes effect
+  /// when the programs run the next time.
+  func setSource(_ source: String,
+                 syntax: CSSyntax? = nil,
+                 of part: WorkbookBundle.Part) throws {
+    try self.checkUndamaged(part)
+    func set(_ program: inout WorkbookProgram) {
+      program.source = source
+      program.syntax = syntax ?? program.syntax
+    }
+    switch part {
+      case .program(self.workbook.initializer.id):
+        set(&self.workbook.initializer)
+      case .program(let id):
+        if let index = self.workbook.programs.firstIndex(where: { $0.id == id }) {
+          set(&self.workbook.programs[index])
+        }
+      case .library(let id):
+        if let index = self.workbook.libraries.firstIndex(where: { $0.id == id }) {
+          self.workbook.libraries[index].source = source
+        }
+      case .sheetInitializer(let id):
+        // Its syntax is part of the description of the sheet
+        try self.checkUndamaged(.sheetInfo(id))
+        set(&self.workbook.sheets[try self.index(of: id)].initializer)
+      default:
+        preconditionFailure("the \(part.title) is not code")
+    }
+    self.needsRun = true
+  }
+
+  func addProgram(_ program: WorkbookProgram) {
+    self.workbook.programs.append(program)
+    self.needsRun = true
+  }
+
+  func addLibrary(_ library: WorkbookLibrary) {
+    self.workbook.libraries.append(library)
+    self.needsRun = true
+  }
+
+  func removeProgram(_ id: ProgramID) {
+    self.workbook.programs.removeAll { $0.id == id }
+    self.workbook.damagedParts.remove(.program(id))
+    self.needsRun = true
+  }
+
+  func removeLibrary(_ id: LibraryID) {
+    self.workbook.libraries.removeAll { $0.id == id }
+    self.workbook.damagedParts.remove(.library(id))
+    self.needsRun = true
   }
 
   // MARK: - Evaluation
 
-  /// Runs the script and then computes all formulas, since definitions are no dependencies.
-  /// Returns when the script has been started. Throws if the workbook is not trusted.
-  func runScript() async throws {
+  /// The outcome of the initializer of the workbook; nil if it is empty or has not run
+  var evaluation: SchemeEngine.Evaluation? {
+    return self.outcome.initializer
+  }
+
+  /// Runs the initializers of the workbook and its sheets in a new interpreter and then
+  /// computes all formulas. Returns when the run has been started. Throws if the workbook is
+  /// not trusted.
+  func runPrograms() async throws {
     guard self.isTrusted else {
       throw ModelError.notTrusted
     }
     try await self.whenFree {
-      self.startScript()
+      self.load()
     }
   }
 
@@ -293,14 +473,15 @@ final class WorkbookModel {
     guard self.isTrusted else {
       throw ModelError.notTrusted
     }
-    try await self.change {
+    try await self.whenFree {
       self.stopped = [:]
-      self.engine.workbook.invalidateFormulas()
+      self.engine?.invalidateFormulas()
       self.refresh()
+      self.needsRecalculation = true
     }
   }
 
-  /// Stops the script or the recalculation. After a script, the formulas are still computed.
+  /// Stops the programs or the recalculation. After programs, the formulas are still computed.
   func stop() {
     guard let job = self.job else {
       return
@@ -319,13 +500,15 @@ final class WorkbookModel {
     }
   }
 
-  /// Performs a change of the sheets when the engine is free, and then computes the pending
-  /// formulas.
-  private func change(_ change: @escaping () throws -> Void) async throws {
-    try await self.whenFree {
-      try change()
-      self.needsRecalculation = true
+  /// The results of the formulas of a sheet, to be cached in the document
+  func results(ofSheet id: SheetID) -> SheetResults {
+    var results = SheetResults()
+    for (pos, cell) in self.workbook[sheet: id]?.cells ?? [:] {
+      if case .formula = cell.content, let state = self.state(of: pos, sheet: id) {
+        results.cells[pos] = state.error.map { .error($0) } ?? .value(state.text)
+      }
     }
+    return results
   }
 
   /// Performs `action` when the engine is free: right away, or after the running job.
@@ -334,11 +517,15 @@ final class WorkbookModel {
       self.waiting.append {
         continuation.resume(with: Result { try action() })
       }
-      if self.activity == .calculating, let job = self.job {
-        self.isInterrupted = true
-        job.cancel()
-      }
+      self.interruptRecalculation()
       self.runWaitingActions()
+    }
+  }
+
+  private func interruptRecalculation() {
+    if self.activity == .calculating, let job = self.job {
+      self.isInterrupted = true
+      job.cancel()
     }
   }
 
@@ -347,6 +534,7 @@ final class WorkbookModel {
       return
     }
     self.isRunningActions = true
+    self.updateEngine()
     while self.activity == .idle && !self.waiting.isEmpty {
       self.waiting.removeFirst()()
     }
@@ -362,46 +550,96 @@ final class WorkbookModel {
     }
   }
 
-  private func startScript() {
-    self.stopped = [:]
-    self.engine.workbook.invalidateFormulas()
+  /// Transfers edited cells to the engine if it is free.
+  private func updateEngine() {
+    guard self.activity == .idle, let engine = self.engine, !self.edited.isEmpty else {
+      return
+    }
+    let edited = self.edited
+    self.edited = [:]
+    for (id, positions) in edited {
+      if let sheet = engine.sheet(id) {
+        let cells = self.workbook[sheet: id]?.cells ?? [:]
+        for pos in positions {
+          sheet.set(cells[pos]?.content, at: pos)
+        }
+      }
+    }
+    engine.invalidate(edited)
     self.refresh()
-    self.evaluation = nil
-    let run = ScriptRun(engine: self.engine, source: self.script)
-    self.start(.runningScript, work: { run.run($0) }, update: { _ in }, completion: { model in
-      model.evaluation = run.evaluation
-      // Formulas that the script read were computed while it was still defining procedures
-      model.engine.workbook.invalidateFormulas()
+    self.needsRecalculation = true
+  }
+
+  /// Updates the states of changed cells from the engine, which must be free.
+  private func refresh() {
+    for sheet in self.engine?.sheets ?? [] {
+      var states = self.states[sheet.id] ?? [:]
+      for pos in sheet.takeChanges() {
+        states[pos] = sheet.state(at: pos, previous: states[pos])
+      }
+      self.states[sheet.id] = states
+    }
+  }
+
+  /// Creates the engine and, if the workbook is trusted, runs the initializers.
+  private func load() {
+    let console = Console()
+    let load = Load(self.workbook, assets: self.assets, console: console, runs: self.isTrusted)
+    // The new engine gets the current content of the document
+    self.edited = [:]
+    self.engine = nil
+    self.console = console
+    self.stopped = [:]
+    self.outcome = EngineWorkbook.Outcome()
+    self.needsRun = false
+    self.loadError = nil
+    self.start(self.isTrusted ? .runningPrograms : .loading, work: { load.run($0) },
+               update: { _ in }, completion: { model in
+      model.engine = load.engine
+      model.loadError = load.error
+      model.outcome = load.outcome
+      model.refresh()
+      model.needsRecalculation = true
+    })
+  }
+
+  private func runInitializer(ofSheet id: SheetID, _ engine: EngineWorkbook) {
+    guard let sheet = engine.sheet(id) else {
+      return
+    }
+    let run = InitializerRun(engine: engine, sheet: sheet)
+    self.start(.runningPrograms, work: { run.run($0) }, update: { _ in }, completion: { model in
+      model.outcome.sheets[id] = run.evaluation
+      engine.invalidateFormulas()
       model.refresh()
       model.needsRecalculation = true
     })
   }
 
   private func startRecalculation() {
-    guard self.isTrusted else {
+    guard self.isTrusted, let engine = self.engine else {
       return
     }
-    var targets: [Recalculation.Target] = []
-    for (i, sheet) in self.engine.workbook.sheets.enumerated() {
-      let pending = self.sheets[i].cells.filter { (_, cell) in
-        cell.isPending && cell.formula.map { self.stopped[ObjectIdentifier($0)] == nil } ?? false
-      }
-      targets.append(contentsOf: pending.keys
-        .sorted { ($0.row, $0.column) < ($1.row, $1.column) }
-        .map { Recalculation.Target(sheetIndex: i, sheet: sheet, position: $0) })
+    let targets = engine.sheets.flatMap { sheet in
+      sheet.pendingCells
+        .filter { !(self.stopped[sheet.id]?.contains($0) ?? false) }
+        .map { Recalculation.Target(sheet: sheet, position: $0) }
     }
     guard !targets.isEmpty else {
       return
     }
     let recalculation = Recalculation(targets: targets)
     self.start(.calculating, work: { recalculation.run($0) }, update: { model in
-      for (target, cell) in recalculation.takeResults() {
-        model.sheets[target.sheetIndex].cells[target.position] = cell
+      for (target, state) in recalculation.takeResults() {
+        // The cell may have been edited meanwhile
+        if !(model.edited[target.sheet.id]?.contains(target.position) ?? false) {
+          model.states[target.sheet.id]?[target.position] = state
+        }
       }
     }, completion: { model in
       if model.isStopping {
-        if let formula = recalculation.interrupted {
-          model.stopped[ObjectIdentifier(formula)] = formula
+        if let target = recalculation.interrupted {
+          model.stopped[target.sheet.id, default: []].insert(target.position)
         }
       } else if model.isInterrupted {
         model.needsRecalculation = true
@@ -415,7 +653,7 @@ final class WorkbookModel {
                      work: @escaping @Sendable (EvaluationJob) -> Void,
                      update: @escaping (WorkbookModel) -> Void,
                      completion: @escaping (WorkbookModel) -> Void) {
-    let job = EvaluationJob(engine: self.engine)
+    let job = EvaluationJob(engine: self.engine?.engine)
     self.job = job
     self.activity = activity
     // The tasks do not retain the model while the job runs, so that closing a workbook
@@ -427,7 +665,7 @@ final class WorkbookModel {
           return
         }
         update(self)
-        self.updateConsole()
+        self.updateOutput()
       }
     }
     Task { [weak self] in
@@ -437,7 +675,7 @@ final class WorkbookModel {
         return
       }
       update(self)
-      self.updateConsole()
+      self.updateOutput()
       completion(self)
       self.job = nil
       self.activity = .idle
@@ -447,41 +685,66 @@ final class WorkbookModel {
     }
   }
 
-  private func updateConsole() {
-    let output = self.engine.output
-    if output != self.console {
-      self.console = output
+  private func updateOutput() {
+    let output = self.console.output
+    if output != self.output {
+      self.output = output
     }
   }
 }
 
 ///
-/// A run of a script, the work of an `EvaluationJob`
+/// Creates the engine of a workbook and runs its programs, the work of an `EvaluationJob`. Read
+/// the results only after the job has ended.
 ///
-nonisolated private final class ScriptRun: @unchecked Sendable {
-  private let engine: SchemeEngine
-  private let source: String
+nonisolated private final class Load: @unchecked Sendable {
+  private let workbook: Workbook
+  private let assets: (any AssetStore)?
+  private let console: Console
+  private let runs: Bool
+
+  private(set) var engine: EngineWorkbook? = nil
+  private(set) var outcome = EngineWorkbook.Outcome()
+  private(set) var error: String? = nil
+
+  init(_ workbook: Workbook, assets: (any AssetStore)?, console: Console, runs: Bool) {
+    self.workbook = workbook
+    self.assets = assets
+    self.console = console
+    self.runs = runs
+  }
+
+  func run(_ job: EvaluationJob) {
+    do {
+      let engine = try EngineWorkbook(self.workbook, assets: self.assets, console: self.console)
+      self.engine = engine
+      // Only now, since loading the libraries of LispKit must not be aborted
+      job.use(engine.engine)
+      if self.runs {
+        self.outcome = engine.run(job)
+      }
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+}
+
+///
+/// Runs the initializer of a sheet, the work of an `EvaluationJob`
+///
+nonisolated private final class InitializerRun: @unchecked Sendable {
+  private let engine: EngineWorkbook
+  private let sheet: EngineSheet
 
   /// The outcome; read it only after the job has ended
   private(set) var evaluation: SchemeEngine.Evaluation? = nil
 
-  init(engine: SchemeEngine, source: String) {
+  init(engine: EngineWorkbook, sheet: EngineSheet) {
     self.engine = engine
-    self.source = source
+    self.sheet = sheet
   }
 
   func run(_ job: EvaluationJob) {
-    let stopped = "The script was stopped."
-    guard !job.isCancelled else {
-      self.evaluation = SchemeEngine.Evaluation(output: "", value: nil, error: stopped)
-      return
-    }
-    let evaluation = self.engine.evaluate(self.source)
-    if evaluation.error != nil && job.isCancelled {
-      self.evaluation = SchemeEngine.Evaluation(output: evaluation.output, value: nil,
-                                                error: stopped)
-    } else {
-      self.evaluation = evaluation
-    }
+    self.evaluation = self.engine.runInitializer(of: self.sheet, job)
   }
 }
