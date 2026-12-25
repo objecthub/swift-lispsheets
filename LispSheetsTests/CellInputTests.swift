@@ -5,6 +5,7 @@
 
 import Foundation
 import Testing
+import LispKit
 import LispKitCS
 @testable import LispSheets
 

@@ -125,7 +125,7 @@ struct WorkbookModelTests {
     let model = try await self.makeModel([("A1", "=1 / 0")])
     await model.waitUntilIdle()
     #expect(try self.state("A1", model)?.error != nil)
-    #expect(throws: FormulaError.self) {
+    #expect(throws: InputError.self) {
       try self.set("A1", "=1 +", model)
     }
     #expect(try self.input("A1", model) == "=1 / 0")

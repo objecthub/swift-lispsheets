@@ -262,7 +262,7 @@ struct EngineWorkbookTests {
     let (engine, _) = try self.run(self.makeWorkbook(sheet))
     #expect(try self.text(engine, 0, "A2") == "9")
     #expect(try self.text(engine, 0, "A3") == "1")
-    #expect(try self.text(engine, 0, "A1") == "#(1)")
+    #expect(try self.text(engine, 0, "A1") == "#[1]")
     #expect(sheet.cells[a1] == Cell(.value(try CellValue(copying: vector))))
   }
 
