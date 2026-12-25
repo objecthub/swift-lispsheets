@@ -189,7 +189,7 @@ struct EngineWorkbookTests {
   }
 
   @Test func workbooksCanReplaceSRFIs() throws {
-    var workbook = try self.makeWorkbook(initializer: "(import (srfi 1)) (first '(1 2))")
+    var workbook = self.makeWorkbook(initializer: "(import (srfi 1)) (first '(1 2))")
     workbook.libraries = [WorkbookLibrary(source: """
       (define-library (srfi 1) (export first) (import (lispkit base))
         (begin (define (first x) 'own)))

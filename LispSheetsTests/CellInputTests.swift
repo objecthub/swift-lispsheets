@@ -12,7 +12,7 @@ import LispKitCS
 @MainActor
 struct CellInputTests {
 
-  private static let inputs: [(String, CellContent)] = [
+  nonisolated private static let inputs: [(String, CellContent)] = [
     ("Hello", .text("Hello")), (" 1", .text(" 1")), ("inf", .text("inf")), ("1/3", .text("1/3")),
     ("42", .datum("42")), ("-1", .datum("-1")), ("3.5", .datum("3.5")), ("3.0", .datum("3.0")),
     ("true", .datum("#t")), ("false", .datum("#f")), ("'42", .text("42")), ("'=x", .text("=x")),
