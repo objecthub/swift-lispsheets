@@ -41,3 +41,7 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - `LispSheetsTests`: the tests
 - `Scripts/bootstrap.sh`: builds the dependencies into `Carthage/Build`, which is not under
   version control
+
+## License
+
+LispSheets is available under the [Apache License 2.0](LICENSE).
