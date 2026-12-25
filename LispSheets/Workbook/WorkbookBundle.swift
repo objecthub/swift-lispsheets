@@ -296,11 +296,11 @@ nonisolated struct WorkbookBundle {
         // Files of the system such as `.DS_Store`
         continue
       }
-      if AssetCatalog.isValid(name) && catalog[name] == nil {
-        let size = self.files[path]?.fileAttributes[FileAttributeKey.size.rawValue]
-        catalog.set(AssetCatalog.Entry(name: name, size: (size as? NSNumber)?.intValue))
+      let original = Path.withoutCollisionMarks(name)
+      if original == name && AssetCatalog.isValid(name) && catalog[name] == nil {
+        catalog.set(AssetCatalog.Entry(name: name, size: self.size(at: path)))
       } else {
-        problems.append(BundleProblem(part: .asset(name), kind: .unusableName))
+        problems.append(BundleProblem(part: .asset(original), kind: .unusableName))
       }
     }
     for path in self.links.sorted() where path.hasPrefix(Path.assets) {
@@ -308,6 +308,13 @@ nonisolated struct WorkbookBundle {
                                     kind: .symbolicLink))
     }
     return (catalog, problems)
+  }
+
+  private func size(at path: String) -> Int? {
+    let wrapper = self.files[path]
+    let size = wrapper?.fileAttributes[FileAttributeKey.size.rawValue] as? NSNumber
+    // Only files that were read from a disk have attributes
+    return size?.intValue ?? wrapper?.regularFileContents?.count
   }
 
   private func data(at path: String) throws -> Data {
@@ -338,6 +345,12 @@ nonisolated struct WorkbookBundle {
     copy.updateManifest(for: workbook, &parts)
     let isAvailable = { (part: Part) in !workbook.damagedParts.contains(part) }
     var cells: Set<SheetID> = []
+    // Removed assets make room for new ones
+    for case .asset(let name) in parts where workbook.assets[name] == nil {
+      if let path = copy.path(of: .asset(name)) {
+        copy.files[path] = nil
+      }
+    }
     for part in parts where isAvailable(part) {
       switch part {
         case .manifest, .results:
@@ -419,7 +432,7 @@ nonisolated struct WorkbookBundle {
   /// The bundle as a folder. Files that did not change have the same wrapper as before.
   var root: FileWrapper {
     let root = Folder()
-    for (path, wrapper) in self.files {
+    for (path, wrapper) in self.files.sorted(by: { $0.key < $1.key }) {
       root.add(wrapper, path: path.split(separator: "/")[...])
     }
     return root.wrapper
@@ -467,12 +480,9 @@ nonisolated struct WorkbookBundle {
                                     store: (any AssetStore)?) throws {
     let oldPath = self.path(of: .asset(name))
     guard let entry = workbook.assets[name] else {
-      if let oldPath {
-        self.files[oldPath] = nil
-      }
       return
     }
-    guard AssetCatalog.isValid(entry.name) else {
+    guard AssetCatalog.isValid(entry.name), !self.isBlocked(entry.name) else {
       throw BundleError.invalidAssetName(entry.name)
     }
     guard let store else {
@@ -485,6 +495,15 @@ nonisolated struct WorkbookBundle {
       self.files[oldPath] = nil
     }
     self.write(data, to: path)
+  }
+
+  /// Is there a file where the asset `name` needs a folder, or a folder where it needs a file?
+  private func isBlocked(_ name: String) -> Bool {
+    let key = AssetCatalog.key(Path.assets + name)
+    return self.files.keys.contains {
+      let other = AssetCatalog.key($0)
+      return key.hasPrefix(other + "/") || other.hasPrefix(key + "/")
+    }
   }
 
   private mutating func write(_ json: JSONValue?, to path: String) {
@@ -513,6 +532,18 @@ nonisolated struct WorkbookBundle {
     static let cells = "cells.jsonl"
     static let styles = "styles.json"
     static let tables = "tables.json"
+
+    /// When two names in a folder differ only in case, `FileWrapper` puts a mark such as
+    /// `1__#$!@%!#__` in front of one of them.
+    static func withoutCollisionMarks(_ path: String) -> String {
+      return path.split(separator: "/", omittingEmptySubsequences: false).map { name in
+        guard let mark = name.range(of: "__#$!@%!#__"),
+              name[..<mark.lowerBound].allSatisfy(\.isNumber) else {
+          return String(name)
+        }
+        return String(name[mark.upperBound...])
+      }.joined(separator: "/")
+    }
 
     static func program(_ id: ProgramID, _ syntax: CSSyntax) -> String {
       return "programs/\(id)." + self.fileExtension(syntax)
@@ -642,11 +673,12 @@ nonisolated extension WorkbookBundle.Part {
 }
 
 ///
-/// Collects files to build a tree of file wrappers
+/// Collects files to build a tree of file wrappers. Folders whose names differ only in case
+/// are the same folder.
 ///
 nonisolated private final class Folder {
   private var files: [String: FileWrapper] = [:]
-  private var folders: [String: Folder] = [:]
+  private var folders: [String: (name: String, folder: Folder)] = [:]
 
   func add(_ wrapper: FileWrapper, path: ArraySlice<Substring>) {
     guard let name = path.first.map({ String($0) }) else {
@@ -655,14 +687,17 @@ nonisolated private final class Folder {
     if path.count == 1 {
       self.files[name] = wrapper
     } else {
-      let folder = self.folders[name] ?? Folder()
-      self.folders[name] = folder
-      folder.add(wrapper, path: path.dropFirst())
+      let entry = self.folders[AssetCatalog.key(name)] ?? (name, Folder())
+      self.folders[AssetCatalog.key(name)] = entry
+      entry.folder.add(wrapper, path: path.dropFirst())
     }
   }
 
   var wrapper: FileWrapper {
-    return FileWrapper(directoryWithFileWrappers: self.files.merging(
-      self.folders.mapValues(\.wrapper), uniquingKeysWith: { file, _ in file }))
+    var wrappers = self.files
+    for (name, folder) in self.folders.values {
+      wrappers[name] = folder.wrapper
+    }
+    return FileWrapper(directoryWithFileWrappers: wrappers)
   }
 }

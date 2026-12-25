@@ -314,6 +314,33 @@ struct WorkbookBundleTests {
     #expect(try self.text(.asset("orders.csv"), bundle) == "x")
   }
 
+  @Test func foldersOfAssetsIgnoreCase() throws {
+    var workbook = try self.makeWorkbook()
+    var bundle = try self.makeBundle(workbook)
+    workbook.assets.set(AssetCatalog.Entry(name: "images/Icon.png"))
+    let assets = Assets(data: ["images/Icon.png": Data([1]), "Images": Data(),
+                               "orders.csv/a": Data()])
+    try bundle.update([.asset("images/Icon.png")], from: workbook, assets: assets)
+    let paths = self.files(bundle.root).keys.filter { $0.hasPrefix("assets/") }
+    #expect(Set(paths) == ["assets/Orders.csv", "assets/Images/Logo.png",
+                           "assets/Images/Icon.png"])
+    let (read, problems) = try WorkbookBundle(bundle.root).workbook()
+    #expect(problems.isEmpty)
+    #expect(read.assets["images/icon.png"]?.size == 1)
+    // A name cannot be used for a file and for a folder
+    for name in ["Images", "orders.csv/a"] {
+      workbook.assets.set(AssetCatalog.Entry(name: name))
+      #expect(throws: WorkbookBundle.BundleError.invalidAssetName(name)) {
+        try bundle.update([.asset(name)], from: workbook, assets: assets)
+      }
+    }
+    // Unless the old asset is removed at the same time
+    workbook.assets.remove("Orders.csv")
+    try bundle.update([.asset("Orders.csv"), .asset("orders.csv/a")], from: workbook,
+                      assets: assets)
+    #expect(try bundle.data(of: .asset("orders.csv/a")).isEmpty)
+  }
+
   @Test func failedUpdateChangesNothing() throws {
     var workbook = try self.makeWorkbook()
     var bundle = try self.makeBundle(workbook)
@@ -481,10 +508,14 @@ struct WorkbookBundleTests {
     let link = FileWrapper(symbolicLinkWithDestinationURL: URL(fileURLWithPath: "/etc/passwd"))
     bundle = try WorkbookBundle(self.replacing(["assets", "link"], with: link, in: bundle.root))
     let (read, problems) = try bundle.workbook()
-    #expect(read.assets.entries.map(\.name) == ["A.csv"])
+    // Either of the files with equal names can be the one that is used
+    let used = try #require(read.assets.entries.first).name
+    #expect(read.assets.entries.count == 1)
+    #expect(["A.csv", "a.csv"].contains(used))
     #expect(Set(problems) == [
       WorkbookBundle.BundleProblem(part: .asset("a:b"), kind: .unusableName),
-      WorkbookBundle.BundleProblem(part: .asset("a.csv"), kind: .unusableName),
+      WorkbookBundle.BundleProblem(part: .asset(used == "A.csv" ? "a.csv" : "A.csv"),
+                                   kind: .unusableName),
       WorkbookBundle.BundleProblem(part: .asset("link"), kind: .symbolicLink)
     ])
     #expect(self.files(bundle.root)["assets/link"] == nil)
