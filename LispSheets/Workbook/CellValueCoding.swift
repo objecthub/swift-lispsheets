@@ -10,117 +10,364 @@ import NumberKit
 import SwiftProtobuf
 
 //
-// The representation of cell values in documents. Hash tables and JSON objects have no order, so
-// their members are sorted: unchanged values give the same bytes.
+// The representation of cell values in documents. A value refers to its vectors and hash tables by
+// their index in a list of objects, so they can contain themselves, and an object that occurs
+// twice is still one object after reading the document.
+//
+// Hash tables and JSON objects have no order, so their members are sorted: unchanged values give
+// the same bytes.
 //
 
 nonisolated extension CellValue {
 
   /// Throws a `FormatError` for a value of a kind that this version of the app does not know.
-  init(_ message: ProtoValue) throws {
-    try self.init(copying: message.makeExpr())
+  init(_ message: ProtoValue, objects: [ProtoObject]) throws {
+    let decoder = ValueDecoder()
+    defer {
+      decoder.clean()
+    }
+    let expr = try decoder.decode(message, objects)
+    try self.init(copying: expr, immutableTables: decoder.immutableTables)
   }
 
-  var message: ProtoValue {
-    return self.withExpr { ProtoValue($0) }
-  }
-}
-
-nonisolated extension ProtoValue {
-
-  private init(kind: OneOf_Kind) {
-    self.init()
-    self.kind = kind
+  init(_ message: ProtoLiteral) throws {
+    try self.init(message.value, objects: message.objects)
   }
 
-  /// The value if it is an integer
-  fileprivate var bigInt: BigInt? {
-    switch self.kind {
-      case .integer(let number):
-        return BigInt(number)
-      case .bigInteger(let digits):
-        return BigInt(digits, radix: 10)
-      default:
-        return nil
+  /// The value together with its objects
+  var message: ProtoLiteral {
+    return self.withExpr { expr, sharedAtoms in
+      var encoder = ValueEncoder(sharedAtoms: sharedAtoms)
+      return encoder.encode(expr)
     }
   }
 
-  /// `expr` comes from a `CellValue`, so it consists of the expressions that these allow.
-  fileprivate init(_ expr: Expr) {
+  /// Equal values have the same bytes.
+  var encoded: Data {
+    return self.message.data
+  }
+}
+
+// MARK: - Encoding
+
+nonisolated extension ProtoValue {
+
+  fileprivate init(kind: OneOf_Kind) {
+    self.init()
+    self.kind = kind
+  }
+}
+
+///
+/// Encodes an expression of a `CellValue`, which consists of the expressions that these allow.
+///
+nonisolated private struct ValueEncoder {
+
+  /// A container whose content has not been encoded yet
+  private enum Pending {
+    case collection(Collection)
+    case table(HashTable)
+  }
+
+  /// Strings, bytevectors and uninterned symbols that are stored as objects
+  private let sharedAtoms: Set<ObjectIdentifier>
+
+  /// Hash tables whose keys are being sorted
+  private let sortedTables: Set<ObjectIdentifier>
+
+  /// The objects and their index
+  private var objects: [ProtoObject] = []
+  private var indexes: [ObjectIdentifier: UInt32] = [:]
+
+  /// The containers in the order of their index
+  private var pending: [(index: Int, container: Pending)] = []
+
+  init(sharedAtoms: Set<ObjectIdentifier>, sortedTables: Set<ObjectIdentifier> = []) {
+    self.sharedAtoms = sharedAtoms
+    self.sortedTables = sortedTables
+  }
+
+  mutating func encode(_ expr: Expr) -> ProtoLiteral {
+    var message = ProtoLiteral()
+    message.value = self.value(expr)
+    var next = 0
+    while next < self.pending.count {
+      let (index, container) = self.pending[next]
+      switch container {
+        case .collection(let collection):
+          self.objects[index].vector = self.vector(collection)
+        case .table(let table):
+          self.objects[index].hashTable = self.hashTable(table)
+      }
+      next += 1
+    }
+    message.objects = self.objects
+    return message
+  }
+
+  private mutating func value(_ expr: Expr) -> ProtoValue {
     switch expr {
       case .null:
-        self.init(kind: .constant(.emptyList))
+        return ProtoValue(kind: .constant(.emptyList))
       case .void:
-        self.init(kind: .constant(.void))
+        return ProtoValue(kind: .constant(.void))
       case .eof:
-        self.init(kind: .constant(.endOfFile))
+        return ProtoValue(kind: .constant(.endOfFile))
       case .true:
-        self.init(kind: .boolean(true))
+        return ProtoValue(kind: .boolean(true))
       case .false:
-        self.init(kind: .boolean(false))
+        return ProtoValue(kind: .boolean(false))
       case .fixnum(let number):
-        self.init(kind: .integer(number))
+        return ProtoValue(kind: .integer(number))
       case .bignum(let number):
-        self.init(kind: .bigInteger(number.description))
+        return ProtoValue(kind: .bigInteger(number.description))
       case .rational(let numerator, let denominator):
-        self.init(kind: .fraction(.with {
-          $0.numerator = ProtoValue(numerator)
-          $0.denominator = ProtoValue(denominator)
-        }))
+        var fraction = ProtoFraction()
+        fraction.numerator = self.value(numerator)
+        fraction.denominator = self.value(denominator)
+        return ProtoValue(kind: .fraction(fraction))
       case .flonum(let number):
-        self.init(kind: .real(number))
+        return ProtoValue(kind: .real(number))
       case .complex(let number):
-        self.init(kind: .complex(.with {
+        return ProtoValue(kind: .complex(.with {
           $0.real = number.value.re
           $0.imaginary = number.value.im
         }))
       case .char(let char):
-        self.init(kind: .character(UInt32(char)))
+        return ProtoValue(kind: .character(UInt32(char)))
       case .string(let string):
-        self.init(kind: .string(string as String))
+        return self.object(string) { $0.string = string as String } ??
+          ProtoValue(kind: .string(string as String))
       case .symbol(let symbol):
-        self.init(kind: symbol.isInterned ? .symbol(symbol.identifier)
-                                          : .uninternedSymbol(symbol.identifier))
+        guard !symbol.isInterned else {
+          return ProtoValue(kind: .symbol(symbol.identifier))
+        }
+        return self.object(symbol) { $0.uninternedSymbol = symbol.identifier } ??
+          ProtoValue(kind: .uninternedSymbol(symbol.identifier))
       case .bytes(let bytes):
-        self.init(kind: .bytevector(Data(bytes.value)))
+        return self.object(bytes) { $0.bytevector = Data(bytes.value) } ??
+          ProtoValue(kind: .bytevector(Data(bytes.value)))
       case .pair:
-        self.init(kind: .list(ProtoList(expr)))
+        return ProtoValue(kind: .list(self.list(expr)))
       case .array(let elements), .vector(let elements):
-        self.init(kind: .vector(.with {
-          switch elements.kind {
-            case .array:
-              $0.kind = .array
-            case .immutableVector:
-              $0.kind = .immutable
-            default:
-              $0.kind = .mutable
-          }
-          $0.elements = elements.exprs.map { ProtoValue($0) }
-        }))
+        return self.object(elements, .collection(elements))
       case .table(let table):
-        self.init(kind: .hashTable(ProtoHashTable(table)))
+        return self.object(table, .table(table))
       case .values(let values):
-        self.init(kind: .multipleValues(ProtoValue(values)))
+        return ProtoValue(kind: .multipleValues(self.value(values)))
       case .tagged(let tag, let value):
-        self.init(kind: .tagged(.with {
-          $0.tag = ProtoValue(tag)
-          $0.value = ProtoValue(value)
-        }))
+        var tagged = ProtoTagged()
+        tagged.tag = self.value(tag)
+        tagged.value = self.value(value)
+        return ProtoValue(kind: .tagged(tagged))
       case .object(let object):
         if let json = object as? JSON {
-          self.init(kind: .json(ProtoJson(json)))
+          return ProtoValue(kind: .json(ProtoJson(json)))
         } else if let dateTime = object as? NativeDateTime, let date = CellDate(dateTime.value) {
-          self.init(kind: .dateTime(date.text))
-        } else {
-          self.init(kind: .constant(.undefined))
+          return ProtoValue(kind: .dateTime(date.text))
         }
+        return ProtoValue(kind: .constant(.undefined))
       default:
-        self.init(kind: .constant(.undefined))
+        return ProtoValue(kind: .constant(.undefined))
     }
   }
 
-  fileprivate func makeExpr() throws -> Expr {
-    switch self.kind {
+  /// Returns a reference to a string, bytevector or symbol, or nil if it needs no identity.
+  private mutating func object(_ atom: AnyObject,
+                               _ fill: (inout ProtoObject) -> Void) -> ProtoValue? {
+    let id = ObjectIdentifier(atom)
+    guard self.sharedAtoms.contains(id) else {
+      return nil
+    }
+    if let index = self.indexes[id] {
+      return ProtoValue(kind: .object(index))
+    }
+    let index = self.addObject(id)
+    fill(&self.objects[Int(index)])
+    return ProtoValue(kind: .object(index))
+  }
+
+  private mutating func object(_ container: ManagedObject, _ pending: Pending) -> ProtoValue {
+    let id = ObjectIdentifier(container)
+    if let index = self.indexes[id] {
+      return ProtoValue(kind: .object(index))
+    }
+    let index = self.addObject(id)
+    self.pending.append((Int(index), pending))
+    return ProtoValue(kind: .object(index))
+  }
+
+  private mutating func addObject(_ id: ObjectIdentifier) -> UInt32 {
+    let index = UInt32(self.objects.count)
+    self.indexes[id] = index
+    self.objects.append(ProtoObject())
+    return index
+  }
+
+  private mutating func list(_ expr: Expr) -> ProtoList {
+    var list = ProtoList()
+    var rest = expr
+    while case .pair(let first, let next) = rest {
+      list.elements.append(self.value(first))
+      rest = next
+    }
+    if case .null = rest {
+      return list
+    }
+    list.tail = self.value(rest)
+    return list
+  }
+
+  private mutating func vector(_ collection: Collection) -> ProtoVector {
+    var vector = ProtoVector()
+    switch collection.kind {
+      case .array:
+        vector.kind = .array
+      case .immutableVector:
+        vector.kind = .immutable
+      default:
+        vector.kind = .mutable
+    }
+    for expr in collection.exprs {
+      vector.elements.append(self.value(expr))
+    }
+    return vector
+  }
+
+  private mutating func hashTable(_ table: HashTable) -> ProtoHashTable {
+    var message = ProtoHashTable()
+    switch table.equiv {
+      case .eq:
+        message.equivalence = .eq
+      case .eqv:
+        message.equivalence = .eqv
+      default:
+        message.equivalence = .equal
+    }
+    message.isImmutable = !table.mutable
+    for (key, value) in self.sorted(table) {
+      var entry = ProtoHashTable.Entry()
+      entry.key = self.value(key)
+      entry.value = self.value(value)
+      message.entries.append(entry)
+    }
+    return message
+  }
+
+  /// Returns the entries in the order of their encoded keys. Tables for `eq?` can have several
+  /// keys that look the same; the values decide about their order.
+  private func sorted(_ table: HashTable) -> [(Expr, Expr)] {
+    let id = ObjectIdentifier(table)
+    guard !self.sortedTables.contains(id) else {
+      // The table is part of one of its own keys
+      return []
+    }
+    let sortedTables = self.sortedTables.union([id])
+    func encode(_ expr: Expr) -> Data {
+      var encoder = ValueEncoder(sharedAtoms: self.sharedAtoms, sortedTables: sortedTables)
+      return encoder.encode(expr).data
+    }
+    var entries = table.mappings.map { (order: encode($0.0), entry: $0) }
+    if Set(entries.map(\.order)).count < entries.count {
+      entries = entries.map { ($0.order + encode($0.entry.1), $0.entry) }
+    }
+    return entries.sorted { $0.order.lexicographicallyPrecedes($1.order) }.map(\.entry)
+  }
+}
+
+// MARK: - Decoding
+
+///
+/// Creates expressions, which `CellValue` copies. Hash tables are always mutable, since they
+/// are filled after all objects have been created.
+///
+nonisolated private final class ValueDecoder {
+
+  /// The hash tables that should be immutable
+  private(set) var immutableTables: Set<ObjectIdentifier> = []
+
+  private var objects: [Expr] = []
+
+  func decode(_ message: ProtoValue, _ objects: [ProtoObject]) throws -> Expr {
+    for object in objects {
+      self.objects.append(try self.makeObject(object))
+    }
+    for (object, message) in zip(self.objects, objects) {
+      switch object {
+        case .vector(let collection), .array(let collection):
+          for element in message.vector.elements {
+            collection.exprs.append(try self.makeExpr(element))
+          }
+        case .table(let table):
+          for entry in message.hashTable.entries {
+            table.add(key: try self.makeExpr(entry.key), mapsTo: try self.makeExpr(entry.value))
+          }
+        default:
+          break
+      }
+    }
+    return try self.makeExpr(message)
+  }
+
+  /// Removes the content of all containers, since those that contain themselves are not freed
+  /// otherwise.
+  func clean() {
+    for object in self.objects {
+      switch object {
+        case .vector(let collection), .array(let collection):
+          collection.clean()
+        case .table(let table):
+          table.clean()
+        default:
+          break
+      }
+    }
+  }
+
+  /// Creates an object. Vectors and hash tables are still empty.
+  private func makeObject(_ message: ProtoObject) throws -> Expr {
+    switch message.kind {
+      case .string(let string):
+        return .makeString(string)
+      case .bytevector(let data):
+        return .bytes(ByteVector([UInt8](data)))
+      case .uninternedSymbol(let name):
+        return .symbol(Symbol(uninterned: name))
+      case .vector(let vector):
+        switch vector.kind {
+          case .mutable:
+            return .vector(Collection(kind: .vector, exprs: []))
+          case .immutable:
+            return .vector(Collection(kind: .immutableVector, exprs: []))
+          case .array:
+            return .array(Collection(kind: .array, exprs: []))
+          case .UNRECOGNIZED:
+            throw FormatError("a vector has an unknown kind")
+        }
+      case .hashTable(let message):
+        let equiv: HashTable.Equivalence
+        switch message.equivalence {
+          case .equal:
+            equiv = .equal
+          case .eqv:
+            equiv = .eqv
+          case .eq:
+            equiv = .eq
+          case .UNRECOGNIZED:
+            throw FormatError("a hash table has an unknown kind")
+        }
+        let table = HashTable(equiv: equiv)
+        if message.isImmutable {
+          self.immutableTables.insert(ObjectIdentifier(table))
+        }
+        return .table(table)
+      case nil:
+        throw FormatError("an object has an unknown kind")
+    }
+  }
+
+  private func makeExpr(_ message: ProtoValue) throws -> Expr {
+    switch message.kind {
       case .constant(let constant):
         switch constant {
           case .emptyList:
@@ -144,7 +391,7 @@ nonisolated extension ProtoValue {
         }
         return .makeNumber(number)
       case .fraction(let fraction):
-        return try fraction.makeExpr()
+        return try self.makeExpr(fraction)
       case .real(let number):
         return .makeNumber(number)
       case .complex(let number):
@@ -163,15 +410,16 @@ nonisolated extension ProtoValue {
       case .bytevector(let data):
         return .bytes(ByteVector([UInt8](data)))
       case .list(let list):
-        var expr = list.hasTail ? try list.tail.makeExpr() : .null
+        var expr = list.hasTail ? try self.makeExpr(list.tail) : .null
         for element in list.elements.reversed() {
-          expr = .pair(try element.makeExpr(), expr)
+          expr = .pair(try self.makeExpr(element), expr)
         }
         return expr
-      case .vector(let vector):
-        return try vector.makeExpr()
-      case .hashTable(let table):
-        return .table(try table.makeTable())
+      case .object(let index):
+        guard index < self.objects.count else {
+          throw FormatError("an object is missing")
+        }
+        return self.objects[Int(index)]
       case .dateTime(let text):
         guard let dateTime = CellDate(text: text)?.dateTime else {
           throw FormatError("“\(text)” is not a date")
@@ -180,20 +428,17 @@ nonisolated extension ProtoValue {
       case .json(let json):
         return .object(try json.makeJSON())
       case .multipleValues(let values):
-        return .values(try values.makeExpr())
+        return .values(try self.makeExpr(values))
       case .tagged(let tagged):
-        return .tagged(try tagged.tag.makeExpr(), try tagged.value.makeExpr())
+        return .tagged(try self.makeExpr(tagged.tag), try self.makeExpr(tagged.value))
       case nil:
         throw FormatError("a value has an unknown kind")
     }
   }
-}
 
-nonisolated extension ProtoFraction {
-
-  fileprivate func makeExpr() throws -> Expr {
-    guard let numerator = self.numerator.bigInt, let denominator = self.denominator.bigInt,
-          denominator > 1 else {
+  private func makeExpr(_ fraction: ProtoFraction) throws -> Expr {
+    guard let numerator = self.makeInteger(fraction.numerator),
+          let denominator = self.makeInteger(fraction.denominator), denominator > 1 else {
       throw FormatError("a fraction is not valid")
     }
     // LispKit uses the same type for both parts
@@ -202,81 +447,20 @@ nonisolated extension ProtoFraction {
     }
     return .rational(.bignum(numerator), .bignum(denominator))
   }
-}
 
-nonisolated extension ProtoList {
-
-  fileprivate init(_ expr: Expr) {
-    self.init()
-    var rest = expr
-    while case .pair(let first, let next) = rest {
-      self.elements.append(ProtoValue(first))
-      rest = next
-    }
-    if case .null = rest {
-      return
-    }
-    self.tail = ProtoValue(rest)
-  }
-}
-
-nonisolated extension ProtoVector {
-
-  fileprivate func makeExpr() throws -> Expr {
-    let exprs = Exprs(try self.elements.map { try $0.makeExpr() })
-    switch self.kind {
-      case .mutable:
-        return .vector(Collection(kind: .vector, exprs: exprs))
-      case .immutable:
-        return .vector(Collection(kind: .immutableVector, exprs: exprs))
-      case .array:
-        return .array(Collection(kind: .array, exprs: exprs))
-      case .UNRECOGNIZED:
-        throw FormatError("a vector has an unknown kind")
-    }
-  }
-}
-
-nonisolated extension ProtoHashTable {
-
-  fileprivate init(_ table: HashTable) {
-    self.init()
-    switch table.equiv {
-      case .eq:
-        self.equivalence = .eq
-      case .eqv:
-        self.equivalence = .eqv
+  private func makeInteger(_ message: ProtoValue) -> BigInt? {
+    switch message.kind {
+      case .integer(let number):
+        return BigInt(number)
+      case .bigInteger(let digits):
+        return BigInt(digits, radix: 10)
       default:
-        self.equivalence = .equal
+        return nil
     }
-    self.isImmutable = !table.mutable
-    let entries = table.mappings.map { key, value in
-      Entry.with {
-        $0.key = ProtoValue(key)
-        $0.value = ProtoValue(value)
-      }
-    }
-    self.entries = entries.map { (bytes: $0.key.data, entry: $0) }
-      .sorted { $0.bytes.lexicographicallyPrecedes($1.bytes) }
-      .map(\.entry)
-  }
-
-  fileprivate func makeTable() throws -> HashTable {
-    let equiv: HashTable.Equivalence
-    switch self.equivalence {
-      case .equal:
-        equiv = .equal
-      case .eqv:
-        equiv = .eqv
-      case .eq:
-        equiv = .eq
-      case .UNRECOGNIZED:
-        throw FormatError("a hash table has an unknown kind")
-    }
-    let entries = try self.entries.map { (try $0.key.makeExpr(), try $0.value.makeExpr()) }
-    return HashTable(entries: entries, isMutable: !self.isImmutable, equiv: equiv)
   }
 }
+
+// MARK: - JSON
 
 nonisolated extension ProtoJson {
 

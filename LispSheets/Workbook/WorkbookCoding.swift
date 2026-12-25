@@ -573,12 +573,13 @@ nonisolated extension Cell {
     }
     switch message.content {
       case .value(let value):
-        if let value = try? CellValue(value) {
+        if let value = try? CellValue(value, objects: message.objects) {
           self.content = .value(value, input: message.hasInput ? message.input : nil)
           self.unknown = UnknownFields(rest)
         } else {
           var rest = rest
           rest.value = value
+          rest.objects = message.objects
           if message.hasInput {
             rest.input = message.input
           }
@@ -599,7 +600,9 @@ nonisolated extension Cell {
     var message = self.unknown.message(ProtoCell.self)
     switch self.content {
       case .value(let value, let input):
-        message.value = value.message
+        let literal = value.message
+        message.value = literal.value
+        message.objects = literal.objects
         if let input {
           message.input = input
         }

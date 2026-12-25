@@ -266,6 +266,28 @@ struct EngineWorkbookTests {
     #expect(sheet.cells[a1] == Cell(.value(try CellValue(copying: vector))))
   }
 
+  @Test func formulasSeeTheStructureOfValues() throws {
+    var sheet = try self.makeSheet("Data", [
+      "A2": "@=(let ((v A1)) (eq? v (vector-ref v 0)))",
+      "A3": "@=(let ((v A1)) (vector-set! v 1 7) (vector-ref (vector-ref v 0) 1))",
+      "A4": "@=(vector-ref A1 1)"
+    ])
+    let vector = Collection(kind: .vector, exprs: [.null, .makeNumber(1)])
+    vector.exprs[0] = .vector(vector)
+    sheet.cells[try self.position("A1")] = Cell(.value(try CellValue(copying: .vector(vector))))
+    vector.exprs = []
+    let (engine, _) = try self.run(self.makeWorkbook(sheet))
+    #expect(try self.text(engine, 0, "A2") == "#t")
+    #expect(try self.text(engine, 0, "A3") == "7")
+    #expect(try self.text(engine, 0, "A4") == "1")
+    #expect(try self.text(engine, 0, "A1") == "#[#<cycle>, 1]")
+    for _ in 0..<3 {
+      _ = engine.engine.evaluate("(import (lispkit debug)) (gc)")
+    }
+    engine.invalidateFormulas()
+    #expect(try self.text(engine, 0, "A3") == "7")
+  }
+
   @Test func changesInvalidateDependentFormulas() throws {
     let (engine, _) = try self.run(self.makeWorkbook(
       self.makeSheet("Data", ["A1": "1", "A2": "2", "B1": "=A1 + 1", "B2": "=sum(A*)", "B3": "=7"]),

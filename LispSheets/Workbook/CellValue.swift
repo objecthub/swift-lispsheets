@@ -13,8 +13,10 @@ import LispKitCS
 /// belongs to no interpreter, so it can be used on any thread. `expr(in:)` returns a new copy
 /// for code that wants to work with it.
 ///
-/// A cell can hold the values that LispKit can serialize, with two exceptions: a value that
-/// contains itself has no end, and bitsets cannot be created outside of LispKit.
+/// A cell can hold the values that LispKit can serialize, except for bitsets, which cannot be
+/// created outside of LispKit. A copy has the same structure as the original: vectors and hash
+/// tables can contain themselves, and an object to which a value refers twice is one object in
+/// the copy, too.
 ///
 nonisolated struct CellValue: Hashable, @unchecked Sendable {
 
@@ -29,14 +31,15 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
         case .unsupported(let type):
           return "A cell cannot hold a value of type \(type). Use a formula to compute it."
         case .tooDeep:
-          return "A cell cannot hold a value that contains itself or is nested too deeply."
+          return "A cell cannot hold lists that are nested so deeply."
         case .tooLarge:
           return "The value is too large for a cell."
       }
     }
   }
 
-  /// How deeply values can be nested. The elements of a list are on the same level.
+  /// How deeply lists can be nested. The elements of a list are on the same level. Each vector
+  /// and hash table starts again at 0, so there is no limit for these.
   static let maxDepth = 100
 
   /// The highest number of values in a value
@@ -48,45 +51,88 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
   /// Must not leave this type, since code could change it
   private let expr: Expr
 
-  /// The hash value of LispKit depends on the order of the entries of hash tables, so it is
-  /// used only for simple values.
-  func hash(into hasher: inout Hasher) {
-    switch self.expr {
-      case .pair, .array, .vector, .table, .values, .tagged, .object:
-        hasher.combine(0)
-      default:
-        hasher.combine(self.expr)
-    }
-  }
+  /// The objects in `expr`; nil if there are no vectors, no hash tables and no shared objects
+  private let objects: ValueObjects?
 
   /// Copies `expr`. Throws a `ValueError` if a cell cannot hold it.
   init(copying expr: Expr) throws {
-    var copier = Copier(symbols: CellValue.symbols)
-    self.expr = try copier.copy(expr, depth: 0)
+    try self.init(copying: expr, immutableTables: [])
+  }
+
+  /// Copies `expr`. The copies of `immutableTables` are immutable, even if these are mutable.
+  init(copying expr: Expr, immutableTables: Set<ObjectIdentifier>) throws {
+    var copier = Copier(symbols: CellValue.symbols, immutableTables: immutableTables)
+    let result = Result { try copier.copy(expr) }
+    // If copying failed, this frees the containers that were created
+    self.objects = copier.objects
+    self.expr = try result.get()
   }
 
   init(_ string: String) {
     self.expr = .makeString(string)
+    self.objects = nil
   }
 
   init(_ number: Int) {
     self.expr = .makeNumber(number)
+    self.objects = nil
   }
 
-  /// Returns a copy with the symbols of `context`.
+  /// Returns a copy for code that runs in `context`.
   func expr(in context: Context) -> Expr {
-    return self.expr(symbols: context.symbols)
-  }
-
-  private func expr(symbols: SymbolTable) -> Expr {
-    var copier = Copier(symbols: symbols)
+    var copier = Copier(symbols: context.symbols)
     // A copy of a stored value cannot fail
-    return (try? copier.copy(self.expr, depth: 0)) ?? .undef
+    guard let expr = try? copier.copy(self.expr) else {
+      return .undef
+    }
+    if let objects = copier.objects {
+      // The garbage collector of the interpreter frees objects that contain themselves
+      objects.isOwner = false
+      if objects.hasSharedContainers {
+        for container in objects.containers {
+          context.objects.manage(container)
+        }
+      }
+    }
+    return expr
   }
 
-  /// Calls `body` with the stored expression, which must neither be changed nor kept.
-  func withExpr<T>(_ body: (Expr) throws -> T) rethrows -> T {
-    return try body(self.expr)
+  /// Calls `body` with the stored expression and the strings, bytevectors and symbols to which
+  /// it refers more than once. The expression must neither be changed nor kept.
+  func withExpr<T>(_ body: (Expr, Set<ObjectIdentifier>) throws -> T) rethrows -> T {
+    return try withExtendedLifetime(self.objects) {
+      try body(self.expr, self.objects?.sharedAtoms ?? [])
+    }
+  }
+
+  // MARK: - Comparing
+
+  /// Two values are equal if they have the same structure. In contrast to `equal?`, it matters
+  /// whether two places refer to the same object.
+  static func == (left: CellValue, right: CellValue) -> Bool {
+    switch (left.expr, right.expr) {
+      case (.string(let left), .string(let right)):
+        return left == right
+      case (.fixnum(let left), .fixnum(let right)):
+        return left == right
+      default:
+        if let objects = left.objects, objects === right.objects {
+          return true
+        }
+        return left.encoded == right.encoded
+    }
+  }
+
+  /// Compound values have the same hash value, since the order of hash tables is not defined.
+  func hash(into hasher: inout Hasher) {
+    switch self.expr {
+      case .string(let string):
+        hasher.combine(string as String)
+      case .fixnum(let number):
+        hasher.combine(number)
+      default:
+        hasher.combine(0)
+    }
   }
 
   // MARK: - Properties
@@ -134,7 +180,54 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
 
   /// The value as LispKit writes it. Not every value can be read back from it.
   var literal: String {
-    return self.expr.description
+    guard let objects = self.objects else {
+      return self.expr.description
+    }
+    // LispKit needs more of the stack for each level
+    guard objects.nesting <= CellValue.maxDepth else {
+      return "#<\(self.expr.type.description)>"
+    }
+    return self.expr.toString(shared: objects.hasSharedContainers)
+  }
+}
+
+///
+/// The objects in a copy of an expression
+///
+nonisolated private final class ValueObjects: @unchecked Sendable {
+
+  /// The vectors, arrays and hash tables
+  let containers: [ManagedObject]
+
+  /// The strings, bytevectors and uninterned symbols to which the expression refers more than
+  /// once
+  let sharedAtoms: Set<ObjectIdentifier>
+
+  /// Does the expression refer to a container more than once? This is the case for all
+  /// containers that contain themselves.
+  let hasSharedContainers: Bool
+
+  /// How deeply the expression is nested at most
+  let nesting: Int
+
+  /// Is this object responsible for freeing the containers?
+  var isOwner = true
+
+  init(containers: [ManagedObject], sharedAtoms: Set<ObjectIdentifier>, hasSharedContainers: Bool,
+       nesting: Int) {
+    self.containers = containers
+    self.sharedAtoms = sharedAtoms
+    self.hasSharedContainers = hasSharedContainers
+    self.nesting = nesting
+  }
+
+  /// Containers that contain themselves are not freed as long as they have content.
+  deinit {
+    if self.isOwner {
+      for container in self.containers {
+        container.clean()
+      }
+    }
   }
 }
 
@@ -143,14 +236,71 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
 /// shared between the original and the copy.
 ///
 nonisolated private struct Copier {
-  let symbols: SymbolTable
-  private var count = 0
 
-  init(symbols: SymbolTable) {
-    self.symbols = symbols
+  /// A container whose content has not been copied yet
+  private enum Pending {
+    case collection(Collection, copy: Collection, level: Int)
+    case table(HashTable, copy: HashTable, level: Int)
   }
 
-  mutating func copy(_ expr: Expr, depth: Int) throws -> Expr {
+  private let symbols: SymbolTable
+  private let immutableTables: Set<ObjectIdentifier>
+  private var count = 0
+
+  /// The copies of all objects that have an identity
+  private var copies: [ObjectIdentifier: Expr] = [:]
+  private var pending: [Pending] = []
+  private var containers: [ManagedObject] = []
+  private var tables: [HashTable] = []
+  private var sharedAtoms: Set<ObjectIdentifier> = []
+  private var hasSharedContainers = false
+
+  /// The level of the container whose content is copied
+  private var level = 0
+  private var nesting = 0
+
+  init(symbols: SymbolTable, immutableTables: Set<ObjectIdentifier> = []) {
+    self.symbols = symbols
+    self.immutableTables = immutableTables
+  }
+
+  /// The objects of the copy, or nil if there are none that matter
+  var objects: ValueObjects? {
+    guard !self.containers.isEmpty || !self.sharedAtoms.isEmpty else {
+      return nil
+    }
+    // With shared containers, there can be longer paths than the one that was taken
+    let nesting = self.nesting + (self.hasSharedContainers ? self.containers.count : 0)
+    return ValueObjects(containers: self.containers, sharedAtoms: self.sharedAtoms,
+                        hasSharedContainers: self.hasSharedContainers, nesting: nesting)
+  }
+
+  mutating func copy(_ expr: Expr) throws -> Expr {
+    let copy = try self.copy(expr, depth: 0)
+    // Containers are created empty and filled here, so they can refer to each other
+    while let next = self.pending.popLast() {
+      switch next {
+        case .collection(let collection, let copy, let level):
+          self.level = level
+          for expr in collection.exprs {
+            copy.exprs.append(try self.copy(expr, depth: 0))
+          }
+        case .table(let table, let copy, let level):
+          self.level = level
+          for (key, value) in table.mappings {
+            copy.add(key: try self.copy(key, depth: 0), mapsTo: try self.copy(value, depth: 0))
+          }
+      }
+    }
+    // When the entries were added, their keys may have been incomplete
+    for table in self.tables {
+      table.rehash(HashTable.capacity(for: table.count))
+    }
+    return copy
+  }
+
+  /// Copies an expression without the content of new containers.
+  private mutating func copy(_ expr: Expr, depth: Int) throws -> Expr {
     guard depth <= CellValue.maxDepth else {
       throw CellValue.ValueError.tooDeep
     }
@@ -163,29 +313,39 @@ nonisolated private struct Copier {
            .complex, .char:
         return expr
       case .symbol(let symbol):
-        let name = symbol.rawIdentifier
-        return .symbol(symbol.root.isInterned ? self.symbols.intern(name)
-                                              : Symbol(uninterned: name))
+        let root = symbol.root
+        guard !root.isInterned else {
+          return .symbol(self.symbols.intern(root.identifier))
+        }
+        return self.copy(atom: root) { .symbol(Symbol(uninterned: root.identifier)) }
       case .string(let string):
-        return .string(NSMutableString(string: string))
+        return self.copy(atom: string) { .string(NSMutableString(string: string)) }
       case .bytes(let bytes):
-        return .bytes(ByteVector(bytes.value))
+        return self.copy(atom: bytes) { .bytes(ByteVector(bytes.value)) }
       case .pair:
         return try self.copy(list: expr, depth: depth)
       case .array(let elements), .vector(let elements):
+        if let copy = self.copy(ofContainer: elements) {
+          return copy
+        }
         switch elements.kind {
           case .array, .vector, .immutableVector:
             break
           default:
             throw CellValue.ValueError.unsupported(expr.type.description)
         }
-        let copy = Collection(kind: elements.kind, exprs: try self.copy(elements.exprs, depth))
+        let collection = Collection(kind: elements.kind, exprs: [])
+        let copy: Expr
         if case .array = expr {
-          return .array(copy)
+          copy = .array(collection)
+        } else {
+          copy = .vector(collection)
         }
-        return .vector(copy)
+        self.add(collection, copy, of: elements, depth: depth)
+        self.pending.append(.collection(elements, copy: collection, level: self.level + depth + 1))
+        return copy
       case .table(let table):
-        return .table(try self.copy(table, depth: depth))
+        return try self.copy(ofContainer: table) ?? self.copy(table, depth: depth)
       case .values(let values):
         return .values(try self.copy(values, depth: depth + 1))
       case .tagged(let tag, let value):
@@ -203,6 +363,66 @@ nonisolated private struct Copier {
       default:
         throw CellValue.ValueError.unsupported(expr.type.description)
     }
+  }
+
+  /// Returns the copy of a string, bytevector or uninterned symbol.
+  private mutating func copy(atom: AnyObject, _ make: () -> Expr) -> Expr {
+    let id = ObjectIdentifier(atom)
+    if let copy = self.copies[id] {
+      switch copy {
+        case .string(let string):
+          self.sharedAtoms.insert(ObjectIdentifier(string))
+        case .bytes(let bytes):
+          self.sharedAtoms.insert(ObjectIdentifier(bytes))
+        case .symbol(let symbol):
+          self.sharedAtoms.insert(ObjectIdentifier(symbol))
+        default:
+          break
+      }
+      return copy
+    }
+    let copy = make()
+    self.copies[id] = copy
+    return copy
+  }
+
+  private mutating func copy(ofContainer container: ManagedObject) -> Expr? {
+    guard let copy = self.copies[ObjectIdentifier(container)] else {
+      return nil
+    }
+    self.hasSharedContainers = true
+    return copy
+  }
+
+  private mutating func add(_ container: ManagedObject,
+                            _ copy: Expr,
+                            of original: ManagedObject,
+                            depth: Int) {
+    self.copies[ObjectIdentifier(original)] = copy
+    self.containers.append(container)
+    self.nesting = max(self.nesting, self.level + depth + 1)
+  }
+
+  private mutating func copy(_ table: HashTable, depth: Int) throws -> Expr {
+    if case .custom = table.equiv {
+      throw CellValue.ValueError.unsupported("hashtable with custom procedures")
+    }
+    let isMutable = table.mutable && !self.immutableTables.contains(ObjectIdentifier(table))
+    var copy = HashTable(capacity: HashTable.capacity(for: table.count), equiv: table.equiv)
+    if isMutable {
+      self.pending.append(.table(table, copy: copy, level: self.level + depth + 1))
+    } else {
+      // An immutable table gets its entries when it is created. It can only contain itself
+      // indirectly, inside of another container, whose content is copied later.
+      for (key, value) in table.mappings {
+        copy.add(key: try self.copy(key, depth: depth + 1),
+                 mapsTo: try self.copy(value, depth: depth + 1))
+      }
+      copy = HashTable(copy: copy, mutable: false)
+    }
+    self.add(copy, .table(copy), of: table, depth: depth)
+    self.tables.append(copy)
+    return .table(copy)
   }
 
   /// Checks the limits for a JSON value, which cannot change and is not copied.
@@ -228,14 +448,6 @@ nonisolated private struct Copier {
     }
   }
 
-  private mutating func copy(_ exprs: Exprs, _ depth: Int) throws -> Exprs {
-    var copies: Exprs = []
-    for expr in exprs {
-      copies.append(try self.copy(expr, depth: depth + 1))
-    }
-    return copies
-  }
-
   /// Lists can be long, so this does not call itself for the rest of the list.
   private mutating func copy(list: Expr, depth: Int) throws -> Expr {
     var elements: [Expr] = []
@@ -250,28 +462,13 @@ nonisolated private struct Copier {
     }
     return copy
   }
-
-  private mutating func copy(_ table: HashTable, depth: Int) throws -> HashTable {
-    if case .custom = table.equiv {
-      throw CellValue.ValueError.unsupported("hashtable with custom procedures")
-    }
-    var entries: [(Expr, Expr)] = []
-    for (key, value) in table.mappings {
-      entries.append((try self.copy(key, depth: depth + 1), try self.copy(value, depth: depth + 1)))
-    }
-    return HashTable(entries: entries, isMutable: table.mutable, equiv: table.equiv)
-  }
 }
 
 nonisolated extension HashTable {
 
-  /// Creates a table with entries whose keys are different.
-  convenience init(entries: [(Expr, Expr)], isMutable: Bool, equiv: Equivalence) {
-    let table = HashTable(capacity: max(127, entries.count * 4 / 3), equiv: equiv)
-    for (key, value) in entries {
-      table.add(key: key, mapsTo: value)
-    }
-    self.init(copy: table, mutable: isMutable)
+  /// The number of buckets for `count` entries, with which adding them does not rehash
+  fileprivate static func capacity(for count: Int) -> Int {
+    return max(127, count * 2 + 1)
   }
 }
 

@@ -220,7 +220,7 @@ struct WorkbookCodingTests {
     #expect(sheet.message.rows[0].cells[0].value == cells[0].value)
     #expect(!sheet.message.rows[0].cells[0].hasStyle)
     sheet.cells[a1]?.content = .value(CellValue(1))
-    #expect(sheet.message.rows[0].cells[0].value == CellValue(1).message)
+    #expect(sheet.message.rows[0].cells[0].value == CellValue(1).message.value)
   }
 
   @Test func invalidSheets() throws {

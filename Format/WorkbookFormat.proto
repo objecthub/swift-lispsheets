@@ -8,7 +8,7 @@
 //
 // - Never change the number, type or meaning of a field. Reserve the numbers of removed fields.
 // - Older versions of the app keep new fields when they save a document, except for new fields
-//   of ColumnWidth, RowHeight, ColumnStyle, RowStyle, Row and the messages inside a Value.
+//   of ColumnWidth, RowHeight, ColumnStyle, RowStyle, Row and the messages inside a Value or an Object.
 // - A change that older versions must not ignore needs a higher Workbook.minimum_reader.
 //
 
@@ -113,6 +113,8 @@ message Cell {
   }
   // What the user typed, if it differs from the standard form of the value
   optional string input = 5;
+  // The objects to which the value refers
+  repeated Object objects = 6;
 }
 
 message Code {
@@ -120,7 +122,9 @@ message Code {
   Syntax syntax = 2;
 }
 
-// A LispKit value
+// A LispKit value. Vectors and hash tables are always stored as objects, because they can contain
+// themselves. Strings, bytevectors and uninterned symbols are objects only if the value refers to
+// them more than once.
 message Value {
   enum Constant {
     CONSTANT_EMPTY_LIST = 0;
@@ -145,15 +149,32 @@ message Value {
     string uninterned_symbol = 11;
     bytes bytevector = 12;
     List list = 13;
-    Vector vector = 14;
-    HashTable hash_table = 15;
+    // An index into the list of objects next to the value
+    uint32 object = 14;
     // ISO 8601, with the identifier of the time zone in brackets (RFC 9557)
-    string date_time = 16;
-    Json json = 17;
+    string date_time = 15;
+    Json json = 16;
     // Multiple values, as a list
-    Value multiple_values = 18;
-    Tagged tagged = 19;
+    Value multiple_values = 17;
+    Tagged tagged = 18;
   }
+}
+
+// An object with an identity: all places that refer to it see its changes
+message Object {
+  oneof kind {
+    string string = 1;
+    bytes bytevector = 2;
+    string uninterned_symbol = 3;
+    Vector vector = 4;
+    HashTable hash_table = 5;
+  }
+}
+
+// A value together with its objects
+message Literal {
+  Value value = 1;
+  repeated Object objects = 2;
 }
 
 message Fraction {
@@ -337,7 +358,7 @@ message TableSource {
   message SQLiteQuery {
     string asset = 1;
     string query = 2;
-    repeated Value parameters = 3;
+    repeated Literal parameters = 3;
   }
 
   oneof kind {

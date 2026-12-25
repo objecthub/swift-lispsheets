@@ -165,12 +165,13 @@ can be any LispKit value, even a procedure, and stay in the interpreter; the gri
 **Copies.** A value is copied when it is stored in a cell and again when code reads it. The stored
 copy never changes, so the grid, saving and programs can use it from different threads. Values that
 cannot change, such as numbers, are not copied. Symbols are looked up again in the context that
-reads them.
+reads them. A copy has the same structure as the original: a vector or hash table can contain itself,
+and an object to which a value refers twice is one object in the copy, too.
 
 **Values that can be stored.** A cell can hold the values that LispKit can serialize: numbers,
 booleans, characters, strings, symbols, bytevectors, lists, vectors, hash tables, date-times and
-JSON values, in any combination. Bitsets follow once LispKit lets Swift code create them. A value
-that contains itself is rejected.
+JSON values, in any combination. Bitsets follow once LispKit lets Swift code create them. Lists can be
+nested 100 levels deep; there is no such limit for vectors and hash tables.
 
 **Typed input.** The app keeps the text the user typed if it differs from the standard form, so
 `1.50` or `@"x y z"` is still there when the cell is edited again. The text is dropped when a
@@ -455,6 +456,7 @@ message Cell {
     Code formula = 4;                // source and syntax
   }
   optional string input = 5;         // what the user typed, if it differs
+  repeated Object objects = 6;       // the objects to which the value refers
 }
 
 message Value {
@@ -465,12 +467,28 @@ message Value {
     string string = 9;
     string symbol = 10;
     List list = 13;
-    HashTable hash_table = 15;
-    string date_time = 16;           // ISO 8601 with time zone
-    // ... one field for each kind of LispKit value
+    uint32 object = 14;              // an index into objects
+    string date_time = 15;           // ISO 8601 with time zone
+    // ... one field for each other kind of LispKit value
+  }
+}
+
+message Object {
+  oneof kind {
+    string string = 1;
+    bytes bytevector = 2;
+    string uninterned_symbol = 3;
+    Vector vector = 4;               // its elements are values, so they can refer to objects
+    HashTable hash_table = 5;
   }
 }
 ```
+
+**Objects.** As in LispKit's own serialization, vectors and hash tables are not written inside of the
+values that contain them, but into a list, and values refer to them by index. This way, they can
+contain themselves, and shared objects stay shared. Strings, bytevectors and uninterned symbols are
+written into the list only if the value refers to them more than once, so most cells have no list.
+Two cells never share an object.
 
 The Swift code for reading and writing is generated from the schema and checked in, so building the
 app does not need the generator. It uses Apple's
