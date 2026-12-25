@@ -18,7 +18,7 @@
 //
 // - Never change the number, type or meaning of a field. Reserve the numbers of removed fields.
 // - Older versions of the app keep new fields when they save a document, except for new fields
-//   of ColumnWidth, RowHeight, ColumnStyle, RowStyle, Row and the messages inside a Value.
+//   of ColumnWidth, RowHeight, ColumnStyle, RowStyle, Row and the messages inside a Value or an Object.
 // - A change that older versions must not ignore needs a higher Workbook.minimum_reader.
 
 #if canImport(FoundationEssentials)
@@ -395,6 +395,9 @@ nonisolated struct ProtoCell: Sendable {
   /// Clears the value of `input`. Subsequent reads from it will return its default value.
   mutating func clearInput() {self._input = nil}
 
+  /// The objects to which the value refers
+  var objects: [ProtoObject] = []
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   nonisolated enum OneOf_Content: Equatable, Sendable {
@@ -423,7 +426,9 @@ nonisolated struct ProtoCode: Sendable {
   init() {}
 }
 
-/// A LispKit value
+/// A LispKit value. Vectors and hash tables are always stored as objects, because they can contain
+/// themselves. Strings, bytevectors and uninterned symbols are objects only if the value refers to
+/// them more than once.
 nonisolated struct ProtoValue: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -540,20 +545,13 @@ nonisolated struct ProtoValue: @unchecked Sendable {
     set {_uniqueStorage()._kind = .list(newValue)}
   }
 
-  var vector: ProtoVector {
+  /// An index into the list of objects next to the value
+  var object: UInt32 {
     get {
-      if case .vector(let v)? = _storage._kind {return v}
-      return ProtoVector()
+      if case .object(let v)? = _storage._kind {return v}
+      return 0
     }
-    set {_uniqueStorage()._kind = .vector(newValue)}
-  }
-
-  var hashTable: ProtoHashTable {
-    get {
-      if case .hashTable(let v)? = _storage._kind {return v}
-      return ProtoHashTable()
-    }
-    set {_uniqueStorage()._kind = .hashTable(newValue)}
+    set {_uniqueStorage()._kind = .object(newValue)}
   }
 
   /// ISO 8601, with the identifier of the time zone in brackets (RFC 9557)
@@ -608,8 +606,8 @@ nonisolated struct ProtoValue: @unchecked Sendable {
     case uninternedSymbol(String)
     case bytevector(Data)
     case list(ProtoList)
-    case vector(ProtoVector)
-    case hashTable(ProtoHashTable)
+    /// An index into the list of objects next to the value
+    case object(UInt32)
     /// ISO 8601, with the identifier of the time zone in brackets (RFC 9557)
     case dateTime(String)
     case json(ProtoJson)
@@ -664,6 +662,92 @@ nonisolated struct ProtoValue: @unchecked Sendable {
   init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// An object with an identity: all places that refer to it see its changes
+nonisolated struct ProtoObject: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var kind: ProtoObject.OneOf_Kind? = nil
+
+  var string: String {
+    get {
+      if case .string(let v)? = kind {return v}
+      return String()
+    }
+    set {kind = .string(newValue)}
+  }
+
+  var bytevector: Data {
+    get {
+      if case .bytevector(let v)? = kind {return v}
+      return Data()
+    }
+    set {kind = .bytevector(newValue)}
+  }
+
+  var uninternedSymbol: String {
+    get {
+      if case .uninternedSymbol(let v)? = kind {return v}
+      return String()
+    }
+    set {kind = .uninternedSymbol(newValue)}
+  }
+
+  var vector: ProtoVector {
+    get {
+      if case .vector(let v)? = kind {return v}
+      return ProtoVector()
+    }
+    set {kind = .vector(newValue)}
+  }
+
+  var hashTable: ProtoHashTable {
+    get {
+      if case .hashTable(let v)? = kind {return v}
+      return ProtoHashTable()
+    }
+    set {kind = .hashTable(newValue)}
+  }
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  nonisolated enum OneOf_Kind: Equatable, Sendable {
+    case string(String)
+    case bytevector(Data)
+    case uninternedSymbol(String)
+    case vector(ProtoVector)
+    case hashTable(ProtoHashTable)
+
+  }
+
+  init() {}
+}
+
+/// A value together with its objects
+nonisolated struct ProtoLiteral: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var value: ProtoValue {
+    get {_value ?? ProtoValue()}
+    set {_value = newValue}
+  }
+  /// Returns true if `value` has been explicitly set.
+  var hasValue: Bool {self._value != nil}
+  /// Clears the value of `value`. Subsequent reads from it will return its default value.
+  mutating func clearValue() {self._value = nil}
+
+  var objects: [ProtoObject] = []
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
+
+  fileprivate var _value: ProtoValue? = nil
 }
 
 nonisolated struct ProtoFraction: @unchecked Sendable {
@@ -1664,7 +1748,7 @@ nonisolated struct ProtoTableSource: Sendable {
 
     var query: String = String()
 
-    var parameters: [ProtoValue] = []
+    var parameters: [ProtoLiteral] = []
 
     var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2171,7 +2255,7 @@ nonisolated extension ProtoRow: SwiftProtobuf.Message, SwiftProtobuf._MessageImp
 
 nonisolated extension ProtoCell: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Cell"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}column\0\u{1}style\0\u{1}value\0\u{1}formula\0\u{1}input\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}column\0\u{1}style\0\u{1}value\0\u{1}formula\0\u{1}input\0\u{1}objects\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2208,6 +2292,7 @@ nonisolated extension ProtoCell: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
         }
       }()
       case 5: try { try decoder.decodeSingularStringField(value: &self._input) }()
+      case 6: try { try decoder.decodeRepeatedMessageField(value: &self.objects) }()
       default: break
       }
     }
@@ -2238,6 +2323,9 @@ nonisolated extension ProtoCell: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     try { if let v = self._input {
       try visitor.visitSingularStringField(value: v, fieldNumber: 5)
     } }()
+    if !self.objects.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.objects, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2246,6 +2334,7 @@ nonisolated extension ProtoCell: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     if lhs._style != rhs._style {return false}
     if lhs.content != rhs.content {return false}
     if lhs._input != rhs._input {return false}
+    if lhs.objects != rhs.objects {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -2288,7 +2377,7 @@ nonisolated extension ProtoCode: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
 
 nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Value"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}constant\0\u{1}boolean\0\u{1}integer\0\u{3}big_integer\0\u{1}fraction\0\u{1}real\0\u{1}complex\0\u{1}character\0\u{1}string\0\u{1}symbol\0\u{3}uninterned_symbol\0\u{1}bytevector\0\u{1}list\0\u{1}vector\0\u{3}hash_table\0\u{3}date_time\0\u{1}json\0\u{3}multiple_values\0\u{1}tagged\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}constant\0\u{1}boolean\0\u{1}integer\0\u{3}big_integer\0\u{1}fraction\0\u{1}real\0\u{1}complex\0\u{1}character\0\u{1}string\0\u{1}symbol\0\u{3}uninterned_symbol\0\u{1}bytevector\0\u{1}list\0\u{1}object\0\u{3}date_time\0\u{1}json\0\u{3}multiple_values\0\u{1}tagged\0")
 
   fileprivate class _StorageClass {
     var _kind: ProtoValue.OneOf_Kind?
@@ -2441,32 +2530,14 @@ nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageI
           }
         }()
         case 14: try {
-          var v: ProtoVector?
-          var hadOneofValue = false
-          if let current = _storage._kind {
-            hadOneofValue = true
-            if case .vector(let m) = current {v = m; _storage._kind = nil}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
+          var v: UInt32?
+          try decoder.decodeSingularUInt32Field(value: &v)
           if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._kind = .vector(v)
+            if _storage._kind != nil {try decoder.handleConflictingOneOf()}
+            _storage._kind = .object(v)
           }
         }()
         case 15: try {
-          var v: ProtoHashTable?
-          var hadOneofValue = false
-          if let current = _storage._kind {
-            hadOneofValue = true
-            if case .hashTable(let m) = current {v = m; _storage._kind = nil}
-          }
-          try decoder.decodeSingularMessageField(value: &v)
-          if let v = v {
-            if hadOneofValue {try decoder.handleConflictingOneOf()}
-            _storage._kind = .hashTable(v)
-          }
-        }()
-        case 16: try {
           var v: String?
           try decoder.decodeSingularStringField(value: &v)
           if let v = v {
@@ -2474,7 +2545,7 @@ nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageI
             _storage._kind = .dateTime(v)
           }
         }()
-        case 17: try {
+        case 16: try {
           var v: ProtoJson?
           var hadOneofValue = false
           if let current = _storage._kind {
@@ -2487,7 +2558,7 @@ nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageI
             _storage._kind = .json(v)
           }
         }()
-        case 18: try {
+        case 17: try {
           var v: ProtoValue?
           var hadOneofValue = false
           if let current = _storage._kind {
@@ -2500,7 +2571,7 @@ nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageI
             _storage._kind = .multipleValues(v)
           }
         }()
-        case 19: try {
+        case 18: try {
           var v: ProtoTagged?
           var hadOneofValue = false
           if let current = _storage._kind {
@@ -2578,29 +2649,25 @@ nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         guard case .list(let v)? = _storage._kind else { preconditionFailure() }
         try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
       }()
-      case .vector?: try {
-        guard case .vector(let v)? = _storage._kind else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 14)
-      }()
-      case .hashTable?: try {
-        guard case .hashTable(let v)? = _storage._kind else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 15)
+      case .object?: try {
+        guard case .object(let v)? = _storage._kind else { preconditionFailure() }
+        try visitor.visitSingularUInt32Field(value: v, fieldNumber: 14)
       }()
       case .dateTime?: try {
         guard case .dateTime(let v)? = _storage._kind else { preconditionFailure() }
-        try visitor.visitSingularStringField(value: v, fieldNumber: 16)
+        try visitor.visitSingularStringField(value: v, fieldNumber: 15)
       }()
       case .json?: try {
         guard case .json(let v)? = _storage._kind else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 16)
       }()
       case .multipleValues?: try {
         guard case .multipleValues(let v)? = _storage._kind else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 17)
       }()
       case .tagged?: try {
         guard case .tagged(let v)? = _storage._kind else { preconditionFailure() }
-        try visitor.visitSingularMessageField(value: v, fieldNumber: 19)
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 18)
       }()
       case nil: break
       }
@@ -2625,6 +2692,148 @@ nonisolated extension ProtoValue: SwiftProtobuf.Message, SwiftProtobuf._MessageI
 
 nonisolated extension ProtoValue.Constant: SwiftProtobuf._ProtoNameProviding {
   static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0CONSTANT_EMPTY_LIST\0\u{1}CONSTANT_VOID\0\u{1}CONSTANT_UNDEFINED\0\u{1}CONSTANT_END_OF_FILE\0")
+}
+
+nonisolated extension ProtoObject: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".Object"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}string\0\u{1}bytevector\0\u{3}uninterned_symbol\0\u{1}vector\0\u{3}hash_table\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.kind != nil {try decoder.handleConflictingOneOf()}
+          self.kind = .string(v)
+        }
+      }()
+      case 2: try {
+        var v: Data?
+        try decoder.decodeSingularBytesField(value: &v)
+        if let v = v {
+          if self.kind != nil {try decoder.handleConflictingOneOf()}
+          self.kind = .bytevector(v)
+        }
+      }()
+      case 3: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.kind != nil {try decoder.handleConflictingOneOf()}
+          self.kind = .uninternedSymbol(v)
+        }
+      }()
+      case 4: try {
+        var v: ProtoVector?
+        var hadOneofValue = false
+        if let current = self.kind {
+          hadOneofValue = true
+          if case .vector(let m) = current {v = m; self.kind = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.kind = .vector(v)
+        }
+      }()
+      case 5: try {
+        var v: ProtoHashTable?
+        var hadOneofValue = false
+        if let current = self.kind {
+          hadOneofValue = true
+          if case .hashTable(let m) = current {v = m; self.kind = nil}
+        }
+        try decoder.decodeSingularMessageField(value: &v)
+        if let v = v {
+          if hadOneofValue {try decoder.handleConflictingOneOf()}
+          self.kind = .hashTable(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.kind {
+    case .string?: try {
+      guard case .string(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 1)
+    }()
+    case .bytevector?: try {
+      guard case .bytevector(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularBytesField(value: v, fieldNumber: 2)
+    }()
+    case .uninternedSymbol?: try {
+      guard case .uninternedSymbol(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    }()
+    case .vector?: try {
+      guard case .vector(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    }()
+    case .hashTable?: try {
+      guard case .hashTable(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoObject, rhs: ProtoObject) -> Bool {
+    if lhs.kind != rhs.kind {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoLiteral: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".Literal"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}value\0\u{1}objects\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._value) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.objects) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._value {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if !self.objects.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.objects, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoLiteral, rhs: ProtoLiteral) -> Bool {
+    if lhs._value != rhs._value {return false}
+    if lhs.objects != rhs.objects {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
 }
 
 nonisolated extension ProtoFraction: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
