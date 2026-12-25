@@ -50,6 +50,12 @@ nonisolated extension CSSheetChange {
       (self.affectsRows || self.index <= CellPosition.maxColumn)
   }
 
+  /// What the change is called in the menu for undo
+  var actionName: String {
+    return (self.isInsertion ? "Insert " : "Delete ") +
+      (self.affectsRows ? "Row" : "Column") + (self.count == 1 ? "" : "s")
+  }
+
   /// Returns the new position of a cell, or nil if the cell is deleted.
   func adjusted(_ pos: CellPosition) -> CellPosition? {
     return self.adjusted(column: pos.column, row: pos.row).map {

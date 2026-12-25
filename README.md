@@ -4,12 +4,13 @@ A spreadsheet app for macOS, iOS and iPadOS that combines a Scheme interpreter, 
 [LispKit](https://github.com/objecthub/swift-lispkit), with programmable spreadsheets, based
 on [LispKitCS](https://github.com/objecthub/swift-lispkit-cs).
 
-The app is at its very beginning: it starts the interpreter and evaluates Scheme expressions.
+The app is at its beginning: it opens, edits and saves workbooks with sheets, formulas and
+programs. Tables, number formats and programs that write into sheets are still missing.
 
 ## Requirements
 
 - Xcode 27.3 or later (the project uses the `project.xcproj` format)
-- macOS 26, iOS 26 or iPadOS 26
+- macOS 27, iOS 27 or iPadOS 27
 - [Carthage](https://github.com/Carthage/Carthage)
 
 ## Building
@@ -38,14 +39,28 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 
 - `LispSheets`: the app, one target for all platforms. `SchemeEngine.swift` holds the
   interpreter, `EngineWorkbook.swift` and `EngineSheet.swift` the workbook as the interpreter
-  sees it; `WorkbookModel.swift` is what the interface uses.
+  sees it; `WorkbookModel.swift` is what the interface uses. `WorkbookDocument.swift` and
+  `WorkbookFiles.swift` connect it with the document system.
+- `LispSheets/Interface`: the views
 - `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
-  (`WorkbookBundle`). The app cannot open and save documents yet.
+  (`WorkbookBundle`)
+- `Config/Info.plist`: declares the file type; Xcode adds the other entries
 - `LispSheetsTests`: the tests
 - `Scripts/bootstrap.sh`: builds the dependencies into `Carthage/Build`, which is not under
   version control
 - `Documentation/Formula.md`: the spreadsheet functions that formulas can call.
   `LispSheets/Formula.sld` defines them, and `FormulaLibrary.swift` registers them.
+
+## Documents
+
+- **Saving.** SwiftUI saves automatically after changes, which it learns from the undo manager.
+  So every change of `WorkbookModel.workbook` registers an undo action (`change`,
+  `replaceCells`). `WorkbookFiles` remembers the workbook that was read or written last and
+  encodes only the parts that differ. All other files are reused.
+- **Undo.** Undo changes the document at once, and the engine follows when it is free. Changes of
+  cells remember only these cells, all others the previous version of the workbook.
+- **Changes from outside.** When another app or device changes the file, `reload` replaces the
+  content. New code needs consent again.
 
 ## Evaluation
 
@@ -59,8 +74,8 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **In the background.** `WorkbookModel` runs programs and formulas as an `EvaluationJob`, on a
   thread of its own with a large stack, one job at a time. Meanwhile, the interface shows
   copies of the results (`WorkbookModel.states`), and cells can still be edited. Changes
-  interrupt a recalculation, which then continues. Inserting rows, adding sheets, and the like
-  wait for the end of a program.
+  interrupt a recalculation, which then continues. Inserting and deleting rows and
+  columns waits for the end of a program.
 - **Stopping.** `WorkbookModel.stop()` stops the running programs or the recalculation. The
   formula that was being computed is not computed again until it is changed, the programs run,
   or `recalculate()` is called. A primitive procedure that is busy ends first.
