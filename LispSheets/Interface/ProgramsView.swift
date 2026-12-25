@@ -38,6 +38,7 @@ final class ProgramDraft {
 struct ProgramsView: View {
   let model: WorkbookModel
   let draft: ProgramDraft
+  @FocusState.Binding var focus: WorkbookView.Field?
   let isEditable: Bool
   let close: () -> Void
 
@@ -102,7 +103,7 @@ struct ProgramsView: View {
         .disabled(!self.isEditable)
       }
       ProgramEditor(model: self.model, draft: self.draft, part: self.selected,
-                    isEditable: self.isEditable)
+                    focus: self.$focus, isEditable: self.isEditable)
         .id(self.selected)
       if self.model.needsRun {
         Label("Changes take effect when the programs run again.", systemImage: "info.circle")
@@ -231,6 +232,7 @@ private struct ProgramEditor: View {
   let model: WorkbookModel
   let draft: ProgramDraft
   let part: WorkbookBundle.Part
+  @FocusState.Binding var focus: WorkbookView.Field?
   let isEditable: Bool
 
   @State private var error: String? = nil
@@ -258,6 +260,7 @@ private struct ProgramEditor: View {
       // This keyboard types no typographic quotes
       .keyboardType(.asciiCapable)
       #endif
+      .focused(self.$focus, equals: .program)
       .disabled(!self.isEditable)
       .frame(minHeight: 120)
       .border(.separator)
