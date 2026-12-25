@@ -10,9 +10,8 @@ import SwiftUI
 /// interpreter runs on every platform.
 ///
 struct ContentView: View {
-  @State private var engine: SchemeEngine? = nil
+  @State private var model: WorkbookModel? = nil
   @State private var source = "(map (lambda (x) (* x x)) '(1 2 3))"
-  @State private var evaluation: SchemeEngine.Evaluation? = nil
   @State private var loadError: String? = nil
 
   var body: some View {
@@ -26,24 +25,31 @@ struct ContentView: View {
             .textInputAutocapitalization(.never)
             #endif
           Button("Evaluate") {
-            self.evaluation = self.engine?.evaluate(self.source)
+            self.evaluate()
           }
           .keyboardShortcut(.return, modifiers: .command)
-          .disabled(self.engine == nil)
+          .disabled(self.model == nil || self.isEvaluating)
+          if self.isEvaluating {
+            Button("Stop", role: .destructive) {
+              self.model?.stop()
+            }
+            .keyboardShortcut(".", modifiers: .command)
+            .disabled(self.model?.isStopping == true)
+          }
         }
-        if let error = self.loadError ?? self.evaluation?.error {
+        if let error = self.loadError ?? self.model?.evaluation?.error {
           Section("Error") {
             Text(error)
               .foregroundStyle(.red)
           }
         }
-        if let output = self.evaluation?.output, !output.isEmpty {
+        if let output = self.model?.console, !output.isEmpty {
           Section("Output") {
             Text(output)
               .font(.body.monospaced())
           }
         }
-        if let value = self.evaluation?.value {
+        if let value = self.model?.evaluation?.value {
           Section("Value") {
             Text(value)
               .font(.body.monospaced())
@@ -55,15 +61,32 @@ struct ContentView: View {
       .navigationTitle("LispSheets")
     }
     .task {
-      guard self.engine == nil else {
+      guard self.model == nil else {
         return
       }
       do {
-        let engine = try SchemeEngine()
-        self.engine = engine
-        self.evaluation = engine.evaluate(self.source)
+        self.model = WorkbookModel(engine: try SchemeEngine())
+        self.evaluate()
       } catch {
         self.loadError = "\(error)"
+      }
+    }
+  }
+
+  private var isEvaluating: Bool {
+    return self.model.map { $0.activity != .idle } ?? false
+  }
+
+  private func evaluate() {
+    guard let model = self.model else {
+      return
+    }
+    model.script = self.source
+    Task {
+      do {
+        try await model.runScript()
+      } catch {
+        self.loadError = error.localizedDescription
       }
     }
   }
