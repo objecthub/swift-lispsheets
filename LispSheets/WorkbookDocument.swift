@@ -1,0 +1,109 @@
+//
+//  WorkbookDocument.swift
+//  LispSheets
+//
+
+import Foundation
+import Observation
+import SwiftUI
+import UniformTypeIdentifiers
+
+nonisolated extension UTType {
+  /// A workbook document, a folder that is shown as a file (see `WorkbookBundle`)
+  static let lispSheetsWorkbook = UTType(exportedAs: "net.objecthub.lispsheets.workbook")
+}
+
+///
+/// Connects a workbook with the document system of SwiftUI, which opens, saves and autosaves
+/// it. The system learns from the undo manager that the workbook has changed.
+///
+@Observable
+final class WorkbookDocument: Document {
+
+  nonisolated static let readableContentTypes: [UTType] = [.lispSheetsWorkbook]
+
+  /// The workbook. Nil until the document was read, or until `start` is called for a new one.
+  private(set) var model: WorkbookModel? = nil
+
+  /// The parts of the document that could not be read
+  private(set) var problems: [WorkbookBundle.BundleProblem] = []
+
+  /// The content of a new document
+  @ObservationIgnored private let newWorkbook: Workbook
+  @ObservationIgnored private let codeTrust: CodeTrust
+  @ObservationIgnored private nonisolated let files = WorkbookFiles()
+
+  init(codeTrust: CodeTrust = CodeTrust()) {
+    var workbook = Workbook()
+    workbook.sheets = [WorkbookSheet(name: "Sheet1")]
+    self.newWorkbook = workbook
+    self.codeTrust = codeTrust
+  }
+
+  /// To be called when the document is shown. Creating the interpreter takes some time, so this
+  /// is not done for every new document object.
+  func start() {
+    if self.model == nil {
+      self.model = WorkbookModel(self.newWorkbook, assets: self.files, codeTrust: self.codeTrust)
+    }
+  }
+
+  // MARK: - Reading
+
+  nonisolated func reader(
+    configuration: sending ReadConfiguration
+  ) -> sending FileWrapperDocumentReader<WorkbookSnapshot> {
+    let files = self.files
+    return FileWrapperDocumentReader(configuration) { root in
+      try files.read(root)
+    }
+  }
+
+  /// Shows what was read, either after opening the document or because another app or device
+  /// has changed the file.
+  func apply(snapshot: sending WorkbookSnapshot,
+             previous: sending WorkbookSnapshot?) async throws {
+    self.show(snapshot)
+  }
+
+  func show(_ snapshot: WorkbookSnapshot) {
+    self.problems = snapshot.problems
+    guard let model = self.model else {
+      self.model = WorkbookModel(opening: snapshot.workbook, results: snapshot.results,
+                                 assets: self.files, codeTrust: self.codeTrust)
+      return
+    }
+    if model.workbook != snapshot.workbook {
+      model.reload(snapshot.workbook, results: snapshot.results)
+    }
+  }
+
+  // MARK: - Writing
+
+  nonisolated func writer(
+    configuration: sending WriteConfiguration
+  ) -> sending FileWrapperDocumentWriter<WorkbookSnapshot> {
+    let files = self.files
+    return FileWrapperDocumentWriter(configuration) { snapshot, previous in
+      try files.write(snapshot, previous: previous)
+    }
+  }
+
+  func snapshot(contentType: UTType) async throws -> sending WorkbookSnapshot {
+    return self.makeSnapshot()
+  }
+
+  /// While a program runs, this is the content before its changes.
+  func makeSnapshot() -> WorkbookSnapshot {
+    guard let model = self.model else {
+      return WorkbookSnapshot(workbook: self.newWorkbook)
+    }
+    model.rememberTrust()
+    var snapshot = WorkbookSnapshot(workbook: model.workbook)
+    for sheet in model.workbook.sheets {
+      let results = model.results(ofSheet: sheet.id)
+      snapshot.results[sheet.id] = results.cells.isEmpty ? nil : results
+    }
+    return snapshot
+  }
+}

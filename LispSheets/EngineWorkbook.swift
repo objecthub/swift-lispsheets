@@ -95,7 +95,8 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
 
   /// Adds a sheet and makes it available by name in all environments. Its initializer does not
   /// run yet.
-  func addSheet(_ sheet: WorkbookSheet) throws {
+  @discardableResult
+  func addSheet(_ sheet: WorkbookSheet) throws -> EngineSheet {
     let env = try self.engine.makeEnvironment()
     let new = EngineSheet(id: sheet.id, name: sheet.name, env: env, workbook: self)
     try self.defineLoad(in: env)
@@ -112,6 +113,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
         new.set(content, at: pos)
       }
     }
+    return new
   }
 
   /// Removes a sheet. Code that refers to it by name fails from now on.

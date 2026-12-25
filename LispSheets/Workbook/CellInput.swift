@@ -78,6 +78,23 @@ nonisolated extension CellContent {
     }
   }
 
+  /// Replaces typographic quotes in formulas, which the keyboard of iOS types by default.
+  static func straightened(_ input: String) -> String {
+    guard input.hasPrefix("=") || input.hasPrefix("#=") else {
+      return input
+    }
+    return String(input.map { char in
+      switch char {
+        case "“", "”", "„":
+          return "\""
+        case "‘", "’", "‚":
+          return "'"
+        default:
+          return char
+      }
+    })
+  }
+
   /// Is `text` read as text if it is typed?
   private static func isPlainText(_ text: String) -> Bool {
     if text.isEmpty || text.hasPrefix("'") || text.hasPrefix("=") || text.hasPrefix("#=") {

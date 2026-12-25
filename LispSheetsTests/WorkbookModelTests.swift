@@ -23,7 +23,7 @@ struct WorkbookModelTests {
 
   private func makeModel(_ cells: [(String, String)] = []) async throws -> WorkbookModel {
     let model = WorkbookModel(codeTrust: try self.makeTrust())
-    try await model.addSheet(named: "Sheet1")
+    try model.addSheet(named: "Sheet1")
     for (name, input) in cells {
       try self.set(name, input, model)
     }
@@ -165,14 +165,14 @@ struct WorkbookModelTests {
     sheet.cells[try self.position("A1")] = Cell(.formula("twice(rate)", syntax: .cs))
     sheet.initializer.syntax = .lispkit
     sheet.initializer.source = "(define (twice x) (* 2 x)) 'done"
-    try await model.addSheet(sheet)
+    try model.addSheet(sheet)
     await model.waitUntilIdle()
     #expect(model.outcome.sheets[sheet.id] == SchemeEngine.Evaluation(value: "done"))
     #expect(try self.text("A1", model) == "6")
-    await #expect(throws: WorkbookModel.ModelError.duplicateSheetName("New")) {
-      try await model.addSheet(named: "New")
+    #expect(throws: WorkbookModel.ModelError.duplicateSheetName("New")) {
+      try model.addSheet(named: "New")
     }
-    try await model.removeSheet(sheet.id)
+    try model.removeSheet(sheet.id)
     await model.waitUntilIdle()
     #expect(model.workbook.sheets.count == 1)
     #expect(try self.state("A1", model)?.error != nil)
@@ -183,7 +183,7 @@ struct WorkbookModelTests {
     let a1 = try self.position("A1")
     sheet.cells[a1] = Cell(.image(asset: "x.png"), style: CellStyle(bold: true))
     let model = try await self.makeModel()
-    try await model.addSheet(sheet)
+    try model.addSheet(sheet)
     try model.setCell("5", at: a1, sheet: sheet.id)
     #expect(model.workbook[sheet: sheet.id]?.cells[a1] ==
               Cell(.datum("5"), style: CellStyle(bold: true)))
@@ -285,7 +285,145 @@ struct WorkbookModelTests {
     try await self.wait { released == nil && console == nil }
   }
 
+  // MARK: - Undo
+
+  /// Performs `action` as one step of undo.
+  private func step(_ undoManager: UndoManager, _ action: () async throws -> Void) async throws {
+    undoManager.beginUndoGrouping()
+    try await action()
+    undoManager.endUndoGrouping()
+  }
+
+  private func makeUndoManager(_ model: WorkbookModel) -> UndoManager {
+    let undoManager = UndoManager()
+    undoManager.groupsByEvent = false
+    model.undoManager = undoManager
+    return undoManager
+  }
+
+  @Test func undoesChangesOfCells() async throws {
+    let model = try await self.makeModel([("A1", "7"), ("A2", "=A1 + 1")])
+    let undoManager = self.makeUndoManager(model)
+    let original = model.workbook
+    try await self.step(undoManager) {
+      try self.set("A1", "8", model)
+    }
+    try await self.step(undoManager) {
+      try self.set("A2", "", model)
+    }
+    // Entering the same content again is no change
+    try self.set("A1", "8", model)
+    #expect(undoManager.undoActionName == "Clear Cell")
+    undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(try self.text("A2", model) == "9")
+    undoManager.undo()
+    #expect(model.workbook == original)
+    #expect(!undoManager.canUndo)
+    await model.waitUntilIdle()
+    #expect(try self.text("A2", model) == "8")
+    undoManager.redo()
+    await model.waitUntilIdle()
+    #expect(try self.text("A2", model) == "9")
+    undoManager.redo()
+    #expect(try self.state("A2", model) == nil)
+  }
+
+  @Test func undoesDeletedRows() async throws {
+    let model = try await self.makeModel([("A1", "7"), ("A2", "=A1 + 1"), ("A3", "=A2 * 2")])
+    let undoManager = self.makeUndoManager(model)
+    let original = model.workbook
+    try await self.step(undoManager) {
+      try await model.apply(.deleteRows(at: 0, count: 1), toSheet: original.sheets[0].id)
+    }
+    await model.waitUntilIdle()
+    #expect(undoManager.undoActionName == "Delete Row")
+    #expect(try self.state("A1", model)?.error != nil)
+    let changed = model.workbook
+    undoManager.undo()
+    #expect(model.workbook == original)
+    await model.waitUntilIdle()
+    #expect(try self.text("A3", model) == "16")
+    undoManager.redo()
+    #expect(model.workbook == changed)
+    await model.waitUntilIdle()
+    #expect(try self.state("A1", model)?.error != nil)
+  }
+
+  @Test func undoesDeletedSheets() async throws {
+    let model = try await self.makeModel([("A1", "=New.A1")])
+    let undoManager = self.makeUndoManager(model)
+    var sheet = WorkbookSheet(name: "New")
+    sheet.cells[try self.position("A1")] = Cell(.formula("x + 1", syntax: .cs))
+    sheet.initializer.syntax = .lispkit
+    sheet.initializer.source = "(define x 1)"
+    try await self.step(undoManager) {
+      try model.addSheet(sheet)
+    }
+    let original = model.workbook
+    await model.waitUntilIdle()
+    #expect(try self.text("A1", model) == "2")
+    try await self.step(undoManager) {
+      try model.removeSheet(sheet.id)
+    }
+    await model.waitUntilIdle()
+    #expect(try self.state("A1", model)?.error != nil)
+    undoManager.undo()
+    #expect(model.workbook == original)
+    // The initializer of the sheet runs again
+    await model.waitUntilIdle()
+    #expect(try self.text("A1", model) == "2")
+    undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(model.workbook.sheets.count == 1)
+    #expect(model.states.count == 1)
+  }
+
+  /// Sheets and programs can be changed while a program runs.
+  @Test func undoWorksWhileProgramsRun() async throws {
+    let model = try await self.makeModel([("A1", "1"), ("A2", "=A1 + 1")])
+    try await self.run(WorkbookModelTests.endless, model)
+    let undoManager = self.makeUndoManager(model)
+    let original = model.workbook
+    try await self.step(undoManager) {
+      try self.set("A1", "5", model)
+      try model.removeSheet(original.sheets[0].id)
+      try model.setSource("", of: .program(original.initializer.id))
+    }
+    #expect(model.activity == .runningPrograms)
+    undoManager.undo()
+    #expect(model.workbook == original)
+    #expect(model.activity == .runningPrograms)
+    model.stop()
+    await model.waitUntilIdle()
+    #expect(try self.text("A2", model) == "2")
+  }
+
   // MARK: - Trust
+
+  @Test func reloadedCodeNeedsTrust() async throws {
+    let trust = try self.makeTrust()
+    let foreign = try self.makeForeign()
+    let model = WorkbookModel(opening: foreign, codeTrust: trust)
+    model.trust()
+    await model.waitUntilIdle()
+    // Other values, but the same code
+    var changed = foreign
+    changed.sheets[0].cells[try self.position("A1")] = Cell(.datum("5"))
+    model.reload(changed)
+    #expect(model.isTrusted)
+    await model.waitUntilIdle()
+    #expect(try self.text("B1", model) == "6")
+    changed.initializer.source = "(display \"other\")"
+    model.reload(changed, results: [
+      changed.sheets[0].id: SheetResults(cells: [try self.position("B1"): .value("6")]),
+    ])
+    #expect(!model.isTrusted)
+    await model.waitUntilIdle()
+    #expect(model.output == "")
+    #expect(try self.text("B1", model) == "6")
+    #expect(try self.status("B1", model) == .needsTrust)
+  }
 
   private func makeForeign() throws -> Workbook {
     var workbook = Workbook()

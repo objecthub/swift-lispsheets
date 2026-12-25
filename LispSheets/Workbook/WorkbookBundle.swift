@@ -645,6 +645,46 @@ nonisolated extension WorkbookBundle.Part {
     return parts
   }
 
+  /// The parts that differ between two versions of a workbook, without cached results. Sheets,
+  /// programs, libraries and assets that only `new` has are included. Removed assets are
+  /// included too; what else was removed is not listed.
+  static func changed(from old: Workbook, to new: Workbook) -> Set<WorkbookBundle.Part> {
+    var parts: Set<WorkbookBundle.Part> = [.manifest]
+    let oldPrograms = [old.initializer] + old.programs
+    for program in [new.initializer] + new.programs where !oldPrograms.contains(program) {
+      parts.insert(.program(program.id))
+    }
+    for library in new.libraries where !old.libraries.contains(library) {
+      parts.insert(.library(library.id))
+    }
+    for sheet in new.sheets {
+      guard let oldSheet = old[sheet: sheet.id] else {
+        parts.formUnion(self.all(ofSheet: sheet.id))
+        continue
+      }
+      if sheet.cells != oldSheet.cells {
+        parts.formUnion([.cells(sheet.id), .styles(sheet.id)])
+      }
+      if sheet.tables != oldSheet.tables {
+        parts.insert(.tables(sheet.id))
+      }
+      if sheet.initializer != oldSheet.initializer {
+        parts.insert(.sheetInitializer(sheet.id))
+      }
+      // Everything else is in the description of the sheet
+      parts.insert(.sheetInfo(sheet.id))
+    }
+    for entry in new.assets.entries where old.assets[entry.name] != entry {
+      parts.insert(.asset(entry.name))
+    }
+    for entry in old.assets.entries where new.assets[entry.name] == nil {
+      parts.insert(.asset(entry.name))
+    }
+    // A part that is no longer damaged is written again
+    parts.formUnion(old.damagedParts.subtracting(new.damagedParts))
+    return parts
+  }
+
   /// What the part is called in messages
   var title: String {
     switch self {
