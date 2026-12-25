@@ -1,14 +1,14 @@
-;;; LispSheets Functions
+;;; LispSheets Formula Library
 ;;;
-;;; Library `(lispsheets functions)` contains the spreadsheet functions that every formula
+;;; Library `(lispsheets formula)` contains the spreadsheet functions that every formula
 ;;; can call, in CS and in Scheme syntax: math, statistics, logic, text, dates and lookup.
-;;; `FunctionLibrary.swift` registers it. Documentation/Functions.md describes the functions
+;;; `FormulaLibrary.swift` registers it. Documentation/Formula.md describes the functions
 ;;; and how they treat blank cells, text and errors.
 ;;;
 ;;; A *collection* is a range, a list, a vector or a column of a table. Reading a range reads
 ;;; its cells, so an error in a cell is raised in the function that reads the range.
 
-(define-library (lispsheets functions)
+(define-library (lispsheets formula)
 
   (export ;; Math
           sum product min max round-to round-up round-down sum-if

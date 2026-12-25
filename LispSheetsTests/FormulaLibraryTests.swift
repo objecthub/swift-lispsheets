@@ -1,5 +1,5 @@
 //
-//  FunctionLibraryTests.swift
+//  FormulaLibraryTests.swift
 //  LispSheetsTests
 //
 
@@ -8,7 +8,7 @@ import LispKit
 import LispKitCS
 @testable import LispSheets
 
-/// Tests of the spreadsheet functions in `Functions.sld`. The formulas are evaluated in the
+/// Tests of the spreadsheet functions in `Formula.sld`. The formulas are evaluated in the
 /// cell `J1` of this sheet:
 ///
 ///     A        B      C      D       E
@@ -19,7 +19,7 @@ import LispKitCS
 ///     pen      n/a    4
 ///
 @MainActor
-struct FunctionLibraryTests {
+struct FormulaLibraryTests {
   let engine: SchemeEngine
   let sheet: CSGridSheet
 
@@ -266,7 +266,7 @@ struct FunctionLibraryTests {
     _ = self.engine.evaluate("(import (lispkit base))")
     #expect(try self.value("=min(B2:B5)").hasPrefix("error: "))
     #expect(try self.value("=sum(B2:B5)") == "43.5")
-    _ = self.engine.evaluate("(import (lispsheets functions))")
+    _ = self.engine.evaluate("(import (lispsheets formula))")
     #expect(try self.value("=min(B2:B5)") == "1.5")
   }
 
@@ -274,7 +274,7 @@ struct FunctionLibraryTests {
   @Test func hidesOnlyMinAndMax() throws {
     let cs = self.engine.cs
     let defaults = try #require(try cs.makeEnvironment().environment)
-    let functions = try cs.makeEnvironment(importing: [FunctionLibrary.name]).environment
+    let functions = try cs.makeEnvironment(importing: [FormulaLibrary.name]).environment
     let without = try #require(try cs.makeEnvironment(importing: []).environment)
     let names = try #require(functions).boundSymbols.filter { without.isUndefined($0) }
     #expect(names.count > 40)

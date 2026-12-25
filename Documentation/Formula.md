@@ -2,8 +2,8 @@
 
 Formulas can call the functions below without defining them in a script, both in CS syntax,
 `=sum(B2:B9)`, and in Scheme syntax, `#=(sum B2:B9)`. They belong to the Scheme library
-`(lispsheets functions)`, which is defined in
-[Functions.sld](../LispSheets/Functions.sld) and imported into the environment of every
+`(lispsheets formula)`, which is defined in
+[Formula.sld](../LispSheets/Formula.sld) and imported into the environment of every
 workbook.
 
 ## Blanks, text and errors
@@ -137,5 +137,5 @@ the function of the script.
 
 The library replaces `min` and `max` of `(lispkit base)`, which accept only numbers. The
 libraries that workbooks use by default need no import in a script. If a script imports
-`lispkit.base` anyway, it has to import `lispsheets.functions` after it, or `min` and `max`
+`lispkit.base` anyway, it has to import `lispsheets.formula` after it, or `min` and `max`
 no longer accept ranges.
