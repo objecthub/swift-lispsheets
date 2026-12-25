@@ -38,6 +38,8 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 
 - `LispSheets`: the app, one target for all platforms. `SchemeEngine.swift` holds the
   interpreter and the workbook of sheets; `WorkbookModel.swift` is what the interface uses.
+- `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
+  (`WorkbookBundle`). The app does not use them yet.
 - `LispSheetsTests`: the tests
 - `Scripts/bootstrap.sh`: builds the dependencies into `Carthage/Build`, which is not under
   version control
