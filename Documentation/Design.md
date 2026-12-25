@@ -485,15 +485,49 @@ message Object {
 }
 ```
 
-**Objects.** As in LispKit's own serialization, vectors and hash tables are not written inside of
-the values that contain them, but into a list, and values refer to them by index. This way, they can
-contain themselves, and shared objects stay shared. Strings, bytevectors, bitsets and uninterned
-symbols are written into the list only if the value refers to them more than once, so most cells
-have no list. Two cells never share an object.
-
 The Swift code for reading and writing is generated from the schema and checked in, so building the
 app does not need the generator. It uses Apple's
 [SwiftProtobuf](https://github.com/apple/swift-protobuf) package.
+
+### Serializing cell values
+
+A value and the objects to which it refers are stored in the same `Cell` message. Values refer to
+objects by their index in the list `objects`, so a vector or hash table can contain itself, and an
+object that occurs twice is still one object after reading the document.
+
+| Part of a value | Where it is stored |
+| --- | --- |
+| Numbers, booleans, characters, symbols, date-times, JSON values, lists | In the value itself, since they have no identity that has to be kept |
+| Vectors and hash tables | Always in the list of objects |
+| Strings, bytevectors, bitsets and uninterned symbols | In the value itself, or in the list of objects if the value refers to them more than once |
+
+A vector whose first element is 1 and whose second element is the vector itself is stored like this:
+
+```
+value   { object: 0 }
+objects { vector { elements { integer: 1 }  elements { object: 0 } } }
+```
+
+**Writing.** An object gets its index when the encoder reaches it for the first time. The content of
+vectors and hash tables is written later, when the index is already known, so a reference back to
+an object ends there and does not start an endless recursion. The entries of hash tables are sorted
+by their encoded keys, so equal values give the same bytes. Two cell values are compared by these
+bytes.
+
+**Reading** takes three steps:
+
+1. Create all objects. Vectors and hash tables are still empty.
+2. Fill the vectors and hash tables. All objects exist now, so every index can be resolved.
+3. Copy the result into the cell value. This checks the limits, computes the buckets of the hash
+   tables, since their keys are complete only now, and makes those tables immutable that were
+   immutable before.
+
+**Copying** a value for a cell or for a program works the same way: it creates the copy of a vector
+or hash table empty, remembers it, and fills it later. Two cells never share an object.
+
+**Difference from LispKit's `serialize`.** Both keep a list of objects. LispKit writes CBOR that only
+LispKit can read, and its structure follows LispKit's internal types. The app has its own schema, so
+documents stay readable when LispKit changes. It accepts the same types of values.
 
 ### Why not JSON
 
