@@ -53,7 +53,10 @@ final class SchemeEngine {
                                   includeDocumentPath: nil)
     try self.context.bootstrap()
     self.cs = try CSContext.shared(in: self.context)
-    self.env = try self.cs.makeEnvironment()
+    // Imported last, since the library extends `min` and `max` of `(lispkit base)`
+    try FunctionLibrary.register(in: self.context)
+    self.env = try self.cs.makeEnvironment(importing: CSContext.defaultLibraries +
+                                                      [FunctionLibrary.name])
     self.workbook = try CSWorkbook(cs: self.cs, env: self.env)
   }
 
