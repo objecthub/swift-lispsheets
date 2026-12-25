@@ -46,6 +46,10 @@ struct FormulaTextView: UIViewRepresentable {
     view.delegate = context.coordinator
     view.coordinator = context.coordinator
     view.backgroundColor = .clear
+    // 17 points is the size of the text style `body` at the default text size
+    view.font = UIFontMetrics(forTextStyle: .body)
+      .scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .regular))
+    view.adjustsFontForContentSizeCategory = true
     view.textContainerInset = UIEdgeInsets(top: 6, left: 4, bottom: 6, right: 4)
     view.autocorrectionType = .no
     view.autocapitalizationType = .none
@@ -60,11 +64,6 @@ struct FormulaTextView: UIViewRepresentable {
 
   func updateUIView(_ view: KeyTextView, context: Context) {
     context.coordinator.parent = self
-    let size = UIFont.preferredFont(forTextStyle: .body,
-                                    compatibleWith: view.traitCollection).pointSize
-    if view.font?.pointSize != size {
-      view.font = .monospacedSystemFont(ofSize: size, weight: .regular)
-    }
     // The document cannot be edited for a moment while it is saved, which must not take the
     // focus away
     view.isEditable = self.isEditable || self.isActive
