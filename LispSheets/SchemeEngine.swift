@@ -77,7 +77,10 @@ nonisolated final class SchemeEngine: @unchecked Sendable {
                                   includeDocumentPath: nil)
     try self.context.bootstrap()
     self.cs = try CSContext.shared(in: self.context)
-    self.env = try self.cs.makeEnvironment()
+    // Imported last, since the library extends `min` and `max` of `(lispkit base)`
+    try FormulaLibrary.register(in: self.context)
+    self.env = try self.cs.makeEnvironment(importing: CSContext.defaultLibraries +
+                                                      [FormulaLibrary.name])
     self.workbook = try CSWorkbook(cs: self.cs, env: self.env)
   }
 
