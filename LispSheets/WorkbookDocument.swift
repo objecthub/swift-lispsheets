@@ -28,6 +28,9 @@ final class WorkbookDocument: Document {
   /// The parts of the document that could not be read
   private(set) var problems: [WorkbookBundle.BundleProblem] = []
 
+  /// The reason why the file could not be read the last time
+  private(set) var failure: WorkbookBundle.BundleError? = nil
+
   /// The content of a new document
   @ObservationIgnored private let newWorkbook: Workbook
   @ObservationIgnored private let codeTrust: CodeTrust
@@ -43,7 +46,7 @@ final class WorkbookDocument: Document {
   /// To be called when the document is shown. Creating the interpreter takes some time, so this
   /// is not done for every new document object.
   func start() {
-    if self.model == nil {
+    if self.model == nil && self.failure == nil {
       self.model = WorkbookModel(self.newWorkbook, assets: self.files, codeTrust: self.codeTrust)
     }
   }
@@ -55,7 +58,7 @@ final class WorkbookDocument: Document {
   ) -> sending FileWrapperDocumentReader<WorkbookSnapshot> {
     let files = self.files
     return FileWrapperDocumentReader(configuration) { root in
-      try files.read(root)
+      try files.open(root)
     }
   }
 
@@ -66,7 +69,12 @@ final class WorkbookDocument: Document {
     self.show(snapshot)
   }
 
+  /// If the file cannot be read any more, an open workbook stays as it is.
   func show(_ snapshot: WorkbookSnapshot) {
+    self.failure = snapshot.failure
+    guard snapshot.failure == nil else {
+      return
+    }
     self.problems = snapshot.problems
     guard let model = self.model else {
       self.model = WorkbookModel(opening: snapshot.workbook, results: snapshot.results,
@@ -90,11 +98,19 @@ final class WorkbookDocument: Document {
   }
 
   func snapshot(contentType: UTType) async throws -> sending WorkbookSnapshot {
-    return self.makeSnapshot()
+    return try self.makeSnapshot()
   }
 
-  /// While a program runs, this is the content before its changes.
-  func makeSnapshot() -> WorkbookSnapshot {
+  /// While a program runs, this is the content before its changes. Throws if saving would
+  /// replace a file that could not be opened, or that a newer version of the app has written.
+  func makeSnapshot() throws -> WorkbookSnapshot {
+    if let failure = self.failure {
+      if self.model == nil {
+        throw failure
+      } else if case .newerFormat = failure {
+        throw failure
+      }
+    }
     guard let model = self.model else {
       return WorkbookSnapshot(workbook: self.newWorkbook)
     }

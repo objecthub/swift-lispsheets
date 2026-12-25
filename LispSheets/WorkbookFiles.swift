@@ -14,6 +14,8 @@ nonisolated struct WorkbookSnapshot: Hashable, Sendable {
   var results: [SheetID: SheetResults] = [:]
   /// What could not be read
   var problems: [WorkbookBundle.BundleProblem] = []
+  /// The reason why nothing could be read. The workbook is empty in this case.
+  var failure: WorkbookBundle.BundleError? = nil
 }
 
 ///
@@ -46,6 +48,16 @@ nonisolated final class WorkbookFiles: AssetStore, @unchecked Sendable {
 
   private let lock = NSLock()
   private var version: Version? = nil
+
+  /// Reads a document for the document system. Errors of the format are returned in the
+  /// snapshot, since the system does not show them to the user.
+  func open(_ root: FileWrapper) throws -> WorkbookSnapshot {
+    do {
+      return try self.read(root)
+    } catch let error as WorkbookBundle.BundleError {
+      return WorkbookSnapshot(workbook: Workbook(), failure: error)
+    }
+  }
 
   /// Reads a document.
   func read(_ root: FileWrapper) throws -> WorkbookSnapshot {

@@ -49,7 +49,7 @@ struct WorkbookDocumentTests {
     try model.setCell("5", at: self.a1, sheet: sheet)
     try model.setCell("=A1 + 1", at: self.b1, sheet: sheet)
     await model.waitUntilIdle()
-    let snapshot = document.makeSnapshot()
+    let snapshot = try document.makeSnapshot()
     let url = FileManager.default.temporaryDirectory
       .appending(path: UUID().uuidString + ".lispsheets")
     defer {
@@ -74,7 +74,7 @@ struct WorkbookDocumentTests {
   }
 
   @Test func savesNewDocumentsBeforeTheyAreShown() throws {
-    let snapshot = WorkbookDocument(codeTrust: try self.makeTrust()).makeSnapshot()
+    let snapshot = try WorkbookDocument(codeTrust: self.makeTrust()).makeSnapshot()
     let root = try WorkbookFiles().write(snapshot, previous: nil)
     #expect(try WorkbookFiles().read(root).workbook.sheets.map(\.name) == ["Sheet1"])
   }
@@ -149,5 +149,33 @@ struct WorkbookDocumentTests {
     // The damaged file is kept
     let root = try files.write(document.makeSnapshot(), previous: nil)
     #expect(try WorkbookBundle(root).data(of: .cells(sheet)) == Data("{".utf8))
+  }
+
+  /// The user sees the reason, and the file is not replaced.
+  @Test func unreadableDocumentsAreNotReplaced() throws {
+    let empty = FileWrapper(directoryWithFileWrappers: [:])
+    let document = WorkbookDocument(codeTrust: try self.makeTrust())
+    document.show(try WorkbookFiles().open(empty))
+    document.start()
+    #expect(document.model == nil && document.failure == .notAWorkbook)
+    #expect(throws: WorkbookBundle.BundleError.notAWorkbook) {
+      try document.makeSnapshot()
+    }
+  }
+
+  @Test func openWorkbooksStayWhenTheFileBecomesUnreadable() throws {
+    let document = WorkbookDocument(codeTrust: try self.makeTrust())
+    document.start()
+    let workbook = try #require(document.model).workbook
+    document.show(WorkbookSnapshot(workbook: Workbook(), failure: .damaged("x")))
+    #expect(document.model?.workbook == workbook)
+    #expect(try document.makeSnapshot().workbook == workbook)
+    let newer = WorkbookBundle.BundleError.newerFormat(version: 99, generator: nil)
+    document.show(WorkbookSnapshot(workbook: Workbook(), failure: newer))
+    #expect(throws: newer) {
+      try document.makeSnapshot()
+    }
+    document.show(WorkbookSnapshot(workbook: workbook))
+    #expect(document.failure == nil)
   }
 }

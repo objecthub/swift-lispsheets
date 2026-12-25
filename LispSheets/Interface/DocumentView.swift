@@ -14,10 +14,14 @@ struct DocumentView: View {
 
   var body: some View {
     if let model = self.document.model {
-      WorkbookView(model: model, problems: self.document.problems)
+      WorkbookView(model: model, problems: self.document.problems, failure: self.document.failure)
         .onChange(of: self.undoManager.map { ObjectIdentifier($0) }, initial: true) {
           model.undoManager = self.undoManager
         }
+    } else if let failure = self.document.failure {
+      ContentUnavailableView("The Workbook Cannot Be Opened",
+                             systemImage: "exclamationmark.triangle",
+                             description: Text(verbatim: failure.localizedDescription))
     } else {
       ProgressView()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -35,6 +39,7 @@ struct DocumentView: View {
 struct WorkbookView: View {
   let model: WorkbookModel
   let problems: [WorkbookBundle.BundleProblem]
+  var failure: WorkbookBundle.BundleError? = nil
 
   private enum Field {
     case grid
@@ -65,6 +70,7 @@ struct WorkbookView: View {
         self.formulaBar(sheet)
         Divider()
         self.grid(sheet)
+        self.message(sheet)
       } else {
         ContentUnavailableView("No Sheets", systemImage: "tablecells",
                                description: Text("Add a sheet to enter data."))
@@ -73,7 +79,9 @@ struct WorkbookView: View {
       self.tabs
     }
     .inspector(isPresented: self.$showsPrograms) {
-      ProgramsView(model: self.model, draft: self.programDraft, isEditable: self.isEditable)
+      ProgramsView(model: self.model, draft: self.programDraft, isEditable: self.isEditable) {
+        self.showsPrograms = false
+      }
         .inspectorColumnWidth(min: 280, ideal: 380, max: 700)
     }
     .toolbar {
@@ -150,6 +158,10 @@ struct WorkbookView: View {
       Banner("The interpreter could not be started: \(error)",
              systemImage: "exclamationmark.triangle") {}
     }
+    if let failure = self.failure {
+      Banner("The file was changed and can no longer be read. \(failure.localizedDescription)",
+             systemImage: "exclamationmark.triangle") {}
+    }
     if self.showsProblems && !self.problems.isEmpty {
       Banner("\(self.problems.map(\.description).joined(separator: "\n"))",
              systemImage: "exclamationmark.triangle") {
@@ -177,51 +189,59 @@ struct WorkbookView: View {
     let state = self.model.state(of: pos, sheet: sheet.id)
     // Images and values without a literal cannot be typed, but replaced
     let prompt = content != nil && content?.input == nil ? state?.text ?? "" : ""
-    return VStack(alignment: .leading, spacing: 4) {
-      HStack {
-        Text(verbatim: pos.description)
-          .font(.callout.monospaced())
-          .foregroundStyle(.secondary)
-          .frame(minWidth: 44, alignment: .leading)
-        TextField("Content", text: self.input(sheet), selection: self.$textSelection,
-                  prompt: Text(verbatim: prompt))
-          .labelsHidden()
-          .textFieldStyle(.roundedBorder)
-          .font(.body.monospaced())
-          .autocorrectionDisabled()
-          #if os(iOS)
-          .textInputAutocapitalization(.never)
-          #endif
-          .focused(self.$focus, equals: .formula)
-          .disabled(!self.isEditable)
-          .onChange(of: self.focus) {
-            // Otherwise, macOS selects the text, and the next key would replace the first one
-            if self.focus == .formula, let draft = self.draft {
-              self.textSelection = TextSelection(insertionPoint: draft.endIndex)
-            }
+    return HStack {
+      Text(verbatim: pos.description)
+        .font(.callout.monospaced())
+        .foregroundStyle(.secondary)
+        .frame(minWidth: 44, alignment: .leading)
+      TextField("Content", text: self.input(sheet), selection: self.$textSelection,
+                prompt: Text(verbatim: prompt))
+        .labelsHidden()
+        .textFieldStyle(.roundedBorder)
+        .font(.body.monospaced())
+        .autocorrectionDisabled()
+        #if os(iOS)
+        .textInputAutocapitalization(.never)
+        #endif
+        .focused(self.$focus, equals: .formula)
+        .disabled(!self.isEditable)
+        .onChange(of: self.focus) {
+          // Otherwise, macOS selects the text, and the next key would replace the first one
+          if self.focus == .formula, let draft = self.draft {
+            self.textSelection = TextSelection(insertionPoint: draft.endIndex)
           }
-          .onSubmit {
-            if self.commit() {
-              self.move(0, 1)
-              self.focus = .grid
-            }
-          }
-          .onKeyPress(.escape) {
-            self.draft = nil
-            self.inputError = nil
+        }
+        .onSubmit {
+          if self.commit() {
+            self.move(0, 1)
             self.focus = .grid
-            return .handled
           }
-      }
-      if let error = self.inputError ?? state?.error {
-        Text(verbatim: error)
-          .font(.caption)
-          .foregroundStyle(.red)
-          .lineLimit(3)
-          .textSelection(.enabled)
-      }
+        }
+        .onKeyPress(.escape) {
+          self.draft = nil
+          self.inputError = nil
+          self.focus = .grid
+          return .handled
+        }
     }
     .padding(8)
+  }
+
+  /// The error of the selected cell, or of what is typed into it. It is below the grid, so that
+  /// the cells do not move when it appears.
+  @ViewBuilder
+  private func message(_ sheet: WorkbookSheet) -> some View {
+    let state = self.model.state(of: self.selection(sheet), sheet: sheet.id)
+    if let error = self.inputError ?? state?.error {
+      Divider()
+      Text(verbatim: error)
+        .font(.caption)
+        .foregroundStyle(.red)
+        .lineLimit(3)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(8)
+    }
   }
 
   private func input(_ sheet: WorkbookSheet) -> Binding<String> {
@@ -456,6 +476,7 @@ private struct CodeReview: View {
         .padding()
       }
       .navigationTitle("Code in This Workbook")
+      .navigationBarBackButtonHidden()
       .toolbar {
         ToolbarItem(placement: .cancellationAction) {
           Button("Cancel") {

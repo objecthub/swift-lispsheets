@@ -39,13 +39,28 @@ struct ProgramsView: View {
   let model: WorkbookModel
   let draft: ProgramDraft
   let isEditable: Bool
+  let close: () -> Void
 
+  #if os(iOS)
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
   @State private var part: WorkbookBundle.Part? = nil
   @State private var namesProgram = false
   @State private var programName = ""
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
+      #if os(iOS)
+      // On an iPhone, the programs cover the workbook and its toolbar
+      if self.sizeClass == .compact {
+        HStack {
+          Text("Programs")
+            .font(.headline)
+          Spacer()
+          Button("Done", action: self.close)
+        }
+      }
+      #endif
       HStack {
         Picker("Program", selection: Binding { self.selected } set: { part in
           // The draft can only be left in a damaged program, which cannot be changed
@@ -57,6 +72,8 @@ struct ProgramsView: View {
           }
         }
         .labelsHidden()
+        .lineLimit(1)
+        .frame(maxWidth: .infinity, alignment: .leading)
         Menu("Add or Delete", systemImage: "ellipsis.circle") {
           Button("New Program…") {
             self.programName = ""

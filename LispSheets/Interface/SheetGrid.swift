@@ -52,6 +52,8 @@ struct SheetGrid: View {
         } action: { _, visible in
           self.visible = visible
         }
+        // It would extend into the safe area, but the headers do not
+        .clipped()
       }
     }
     .onChange(of: self.selection) {
@@ -215,7 +217,9 @@ private struct CellView: View {
 
   private var alignment: Alignment {
     let horizontal: HorizontalAlignment
-    switch self.style.align {
+    let text = self.state?.text ?? ""
+    let isPlaceholder = self.state?.error != nil || text.isEmpty
+    switch isPlaceholder ? .center : self.style.align {
       case .left:
         horizontal = .leading
       case .center:
