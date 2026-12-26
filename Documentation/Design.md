@@ -28,7 +28,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Buttons and a console for commands | Not implemented |
 | Change handlers, listing and removing commands | Implemented |
 | Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
-| Styles | Shown in the grid and written by programs; not editable in the app |
+| Styles | Shown in the grid and written by programs; for editing in the app, there is a [proposal](#editing-styles-in-the-app-proposal) |
 
 ### Decisions
 
@@ -224,6 +224,61 @@ sheet, column and row with the cell's own style; the later one wins.
 | `borders` | Color and width for each edge |
 
 An unknown font on another device falls back to the system font, but the name stays in the document.
+
+### Editing styles in the app (proposal)
+
+*This section is a proposal for discussion. Nothing of it is decided or implemented.*
+
+Today, the app shows styles, but only programs can change them. The app can also only select a
+single cell, and styles are mostly set for ranges. So this step has two parts: selecting ranges, and
+a panel for their style.
+
+**Selecting ranges**
+
+- **How.** On the Mac: drag, Shift-click or Shift with the arrow keys. On iPhone and iPad, where
+  dragging scrolls: drag the handles at two corners of the selection. A click on the name of a
+  column or row selects all of it, and a click on the corner between them selects the whole sheet. A
+  selection is always one rectangle.
+- **Active cell.** The cell where the selection starts is the active one. The formula bar shows it,
+  and typing changes only this cell.
+- **Clearing.** The Delete key clears all selected cells in one undo step. Change handlers are
+  called once, with all cells in their range.
+
+**Format panel**
+
+- **Where.** A third panel next to Tables and Programs, which the button Format shows. On the iPhone
+  it is a sheet, like the other two. ⌘B, ⌘I and ⌘U also work without the panel.
+- **Text.** Font, size, bold, italic, underline, strikethrough, color.
+- **Cell.** Background, horizontal and vertical alignment, wrapping, borders (all, outside, inside,
+  or single edges, with color and width).
+- **Value.** Automatic, number, percent, scientific, currency or date, with decimals, thousands
+  separators, currency and date pattern, and a preview with the active cell.
+- **What it shows.** How the selected cells look, including the defaults of their row, column, sheet
+  and workbook. If they differ in a property, it is shown as mixed.
+- **What it changes.** Only the property that the user touches. For cells, this is their own style;
+  for whole columns, rows or the whole sheet, it is the default style. Clear Format removes the
+  styles of the selection, so that the defaults apply again.
+- **Undo.** Each change is one step. Trying out colors in the color picker counts as one change.
+- **While a program runs.** The change is applied when the program has ended. Otherwise, the changes
+  of the program would have to be discarded.
+
+Not part of this step: conditional formats, named styles, copying a format, and editing the default
+style of the workbook.
+
+Open questions:
+
+1. **Two pull requests?** Suggestion: yes. The first one adds selecting and clearing ranges, the
+   second one the panel.
+2. **A column crosses a formatted row.** The style of a row wins over that of its column. If a row
+   is blue and the user then makes a column red, their common cell stays blue, which looks like an
+   error. Suggestion: the last change wins. The app also sets the property in the common cells, and
+   `range-style-update!` does the same.
+3. **Borders between two cells.** Both cells can have a border at their common edge, so removing one
+   may leave the other visible. Suggestion: removing a border also removes that of the neighbor at
+   this edge; setting one changes only the selected cells.
+4. **Column widths and row heights.** Users cannot change them either. Suggestion: add this to the
+   second pull request, by dragging the border between two names; a double click fits the size to
+   the content.
 
 ### Tables
 
