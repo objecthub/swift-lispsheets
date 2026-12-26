@@ -26,7 +26,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Editing the records of CSV and SQLite tables in the app | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Buttons and a console for commands | Not implemented |
-| Change handlers | Proposal, see [below](#change-handlers-proposal) |
+| Change handlers, listing and removing commands | Agreed, not implemented |
 | Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
 | Styles | Shown in the grid and written by programs; not editable in the app |
 
@@ -387,6 +387,9 @@ and call `populate` if the sheet has not been populated yet. It runs in these ca
 - **A sheet is duplicated.** The copy gets its own environment and runs its initializer. It takes
   over `isPopulated` from the original, so `populate` does not overwrite the copied cells.
 
+`populate` is a programmatic template for an empty sheet. So a sheet in which a cell has content is
+not populated, even if it never was before. Styles do not count. *(Agreed, not implemented yet.)*
+
 ### Loading tables
 
 LispKitCS asks a sheet for a table while a formula is being evaluated, and no code may run inside
@@ -472,9 +475,9 @@ sheet.
         (cell-style-update! #f "B2" '((color . "#C00000"))))))
 ```
 
-### Change handlers (proposal)
+### Change handlers
 
-*This section is a proposal for discussion. Nothing of it is decided or implemented.*
+*This section is agreed, but not implemented yet.*
 
 Formulas and tables already follow changed cells, but they cannot write. A change handler is a
 procedure that may write and that the app calls after the user has edited cells, for example to
@@ -505,7 +508,7 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 - **Changes by a handler.** If a handler adds or removes handlers, this takes effect with the next
   edit. If a command or handler fails, the handlers are as before.
 
-Proposed rules:
+Rules:
 
 - **What triggers it.** Only direct edits: the user types into cells of the range, clears them or,
   once the app has it, pastes into them. Changes by a program are not direct edits, even if the user
@@ -523,24 +526,21 @@ Proposed rules:
 - **Errors.** If a handler fails or is stopped, the writes of all handlers of this edit are
   discarded. The edit stays, and the app shows the error.
 - **Trust.** Handlers do not run in a workbook that is not trusted.
+- **Typing while a handler runs.** The app accepts further edits, shows them at once, and applies
+  them when the handler has ended. Then, they can trigger handlers, too.
+- **Indicator.** If a handler takes longer than a moment, the formula bar shows a progress
+  indicator. Stop ends the handler.
+- **Moved ranges.** The range is text in a program, so it does not follow when the user inserts or
+  deletes rows or columns, like all other references in programs. Whole columns avoid most problems.
+- **Old contents.** The handler does not get what the cells contained before the edit. This can be
+  added later as an optional third argument.
+- **New sheets.** A loop in the workbook's initializer does not reach sheets that the user adds
+  later. The user has to run the programs again.
 
-Open questions:
+### Managing commands
 
-1. **Typing while a handler runs.** Cells cannot be edited while a program writes. For handlers, this
-   would interrupt typing after each edit. Suggestion: the app accepts the next edits, and applies
-   them when the handler has ended.
-2. **Moved ranges.** The range is text in a program, so it does not follow when the user inserts or
-   deletes rows or columns. Suggestion: accept this, as for all other references in programs, and
-   recommend whole columns.
-3. **Old contents.** Should the handler also get what the cells contained before the edit?
-   Suggestion: not at first; it can be added as an optional third argument later.
-4. **New sheets.** A loop in the workbook's initializer does not reach sheets that the user adds
-   later, until the programs run again. Suggestion: accept this at first.
-
-### Managing commands (proposal)
-
-*This section is a proposal for discussion. Only `add-command!` without a sheet, called by an
-initializer, is implemented.*
+*This section is agreed, but only `add-command!` without a sheet, called by an initializer, is
+implemented yet.*
 
 Commands get procedures like those for change handlers. The name of a command is its identity, so
 adding a command with a name that exists replaces it.
