@@ -634,6 +634,9 @@ private struct BorderLayer: View {
     let area = first.union(last)
     Canvas { context, _ in
       context.translateBy(x: -area.minX, y: -area.minY)
+      // Lines with the same style are filled together, since a transparent color, such as the
+      // default one, would be darker where they overlap
+      var lines: [CellBorders.Edge: Path] = [:]
       for row in self.rows {
         for column in self.columns {
           let pos = CellPosition(column: column, row: row)
@@ -643,17 +646,30 @@ private struct BorderLayer: View {
             if side == .bottom || side == .right || side == .top && row == self.rows.lowerBound ||
                 side == .left && column == self.columns.lowerBound,
                let edge = self.sheet.border(side, at: pos, workbookStyle: self.workbookStyle) {
-              context.fill(Path(BorderLayer.line(side, of: frame, width: edge.width)),
-                           with: edge.color.map { .color(Color($0)) } ?? .color(.primary))
+              lines[edge, default: Path()].addRect(
+                BorderLayer.line(side, of: frame, width: edge.width))
             }
           }
         }
+      }
+      // The order must not depend on what is visible
+      for (edge, path) in lines.sorted(by: { BorderLayer.isBelow($0.key, $1.key) }) {
+        context.fill(path, with: edge.color.map { .color(Color($0)) } ?? .color(.primary))
       }
     }
     .frame(width: area.width, height: area.height)
     .offset(x: area.minX, y: area.minY)
     .allowsHitTesting(false)
     .accessibilityHidden(true)
+  }
+
+  /// Where lines cross, the wider one is on top.
+  private static func isBelow(_ edge: CellBorders.Edge, _ other: CellBorders.Edge) -> Bool {
+    func order(_ edge: CellBorders.Edge) -> (Double, UInt8, UInt8, UInt8, UInt8) {
+      let color = edge.color ?? StyleColor(red: 0, green: 0, blue: 0, alpha: 0)
+      return (edge.width, color.alpha, color.red, color.green, color.blue)
+    }
+    return order(edge) < order(other)
   }
 
   /// Returns the line at one side of a cell. It is longer than the cell, so that corners are
