@@ -476,8 +476,8 @@ struct WorkbookProceduresTests {
   }
 
   @Test func handlersRunAfterEdits() async throws {
-    let model = try await self.makeModel(try self.makeWorkbook(["B2": "1", "C2": "0", "D2": "=C2 + 1"],
-                                                               initializer: """
+    let model = try await self.makeModel(try self.makeWorkbook(
+      ["B2": "1", "C2": "0", "D2": "=C2 + 1"], initializer: """
       (add-change-handler! #f "B*" (lambda (sheet cells)
         (for-each (lambda (cell)
                     (cell-set! sheet (cell-id sheet 2 (cell-id-row cell)) (* 10 (cell-ref cell))))

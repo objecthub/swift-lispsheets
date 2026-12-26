@@ -449,8 +449,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `asset-read`; not implemented yet: `asset-path`, `asset-write!`, `asset-delete!` |
-| Commands | `add-command!` (a name for the menu and a procedure without arguments), `commands`, `remove-command!` |
-| Change handlers | `add-change-handler!`, `change-handlers`, `remove-change-handler!` |
+| Commands | `add-command!` (a name for the menu and a procedure without arguments); procedures for listing and removing commands, and for change handlers: see below |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
 they cannot create, change or delete table definitions.
