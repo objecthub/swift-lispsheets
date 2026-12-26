@@ -79,7 +79,15 @@ final class WorkbookModel {
   }
 
   /// The content of the document
-  private(set) var workbook: Workbook
+  private(set) var workbook: Workbook {
+    didSet {
+      self.lastInput = nil
+    }
+  }
+
+  /// The last result of `input(at:sheet:)`, until the workbook changes
+  @ObservationIgnored
+  private var lastInput: (pos: CellPosition, sheet: SheetID, text: String?)? = nil
 
   /// What the cells with content show
   private(set) var states: [SheetID: [CellPosition: CellState]] = [:]
@@ -362,13 +370,26 @@ final class WorkbookModel {
     return self.activity == .idle || self.isStopping ? .notCalculated : .calculating
   }
 
+  /// Returns the text for editing a cell, or nil if it is empty or cannot be edited as text (see
+  /// `CellContent.input`). The interface asks for the text of the selected cell again and again,
+  /// so it is kept. It is not part of the document, since it follows from the content.
+  func input(at pos: CellPosition, sheet id: SheetID) -> String? {
+    // This also makes views depend on the workbook if the text is known
+    let content = self.workbook[sheet: id]?.cells[pos]?.content
+    if let last = self.lastInput, last.pos == pos && last.sheet == id {
+      return last.text
+    }
+    let text = content?.input
+    self.lastInput = (pos, id, text)
+    return text
+  }
+
   /// Sets a cell to `input`, as if it was typed (see `CellContent.init(input:)`). Throws an
   /// `InputError` for a formula with a syntax error, which leaves the cell unchanged. The
   /// document changes at once; dependent formulas are computed later.
   func setCell(_ input: String, at pos: CellPosition, sheet id: SheetID) throws {
-    let content = self.workbook[sheet: id]?.cells[pos]?.content
-    // Contents that cannot be typed must not get lost when the user leaves a cell unchanged
-    if let content, content.input == input {
+    // The text that the user typed before must not get lost when a cell stays unchanged
+    if self.input(at: pos, sheet: id) == input {
       return
     }
     try self.setContent(try CellContent(input: input), at: pos, sheet: id)

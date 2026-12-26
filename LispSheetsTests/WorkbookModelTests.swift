@@ -301,6 +301,36 @@ struct WorkbookModelTests {
     return undoManager
   }
 
+  /// The text for editing a cell is kept, but must never be the one of another content.
+  @Test func inputsFollowTheWorkbook() async throws {
+    let model = try await self.makeModel([("A1", "1e5"), ("A2", "@(1 2)")])
+    let undoManager = self.makeUndoManager(model)
+    let (a1, a2) = (try self.position("A1"), try self.position("A2"))
+    let sheet = model.workbook.sheets[0].id
+    func inputs() -> [String?] {
+      // Asking twice returns the text that was kept
+      return [a1, a1, a2, a2].map { model.input(at: $0, sheet: sheet) }
+    }
+    #expect(inputs() == ["1e5", "1e5", "@(1 2)", "@(1 2)"])
+    try await self.step(undoManager) {
+      try model.setContent(.value(CellValue("1e5")), at: a2, sheet: sheet)
+    }
+    #expect(inputs() == ["1e5", "1e5", "'1e5", "'1e5"])
+    undoManager.undo()
+    #expect(inputs() == ["1e5", "1e5", "@(1 2)", "@(1 2)"])
+    try await self.step(undoManager) {
+      try await model.apply(.insertRows(at: 0, count: 1), toSheet: sheet)
+    }
+    #expect(inputs() == [nil, nil, "1e5", "1e5"])
+    try await self.step(undoManager) {
+      let other = try model.addSheet(named: "Other")
+      #expect(model.input(at: a2, sheet: sheet) == "1e5")
+      #expect(model.input(at: a2, sheet: other) == nil)
+    }
+    model.reload(Workbook())
+    #expect(model.input(at: a2, sheet: sheet) == nil)
+  }
+
   @Test func undoesChangesOfCells() async throws {
     let model = try await self.makeModel([("A1", "7"), ("A2", "=A1 + 1")])
     let undoManager = self.makeUndoManager(model)

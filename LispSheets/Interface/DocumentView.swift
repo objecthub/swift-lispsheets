@@ -69,6 +69,9 @@ struct WorkbookView: View {
     case program
   }
 
+  /// How much the formula bar shows of a value that cannot be edited as text
+  private static let maxPromptLength = 200
+
   let model: WorkbookModel
   let problems: [WorkbookBundle.BundleProblem]
   var failure: WorkbookBundle.BundleError? = nil
@@ -241,8 +244,9 @@ struct WorkbookView: View {
     let pos = self.selection(sheet)
     let content = sheet.cells[pos]?.content
     let state = self.model.state(of: pos, sheet: sheet.id)
-    // Values without a literal cannot be typed, but replaced
-    let prompt = content != nil && content?.input == nil ? state?.text ?? "" : ""
+    // Hash tables or long lists, for example, cannot be edited as text, but replaced
+    let isPrompt = content != nil && self.model.input(at: pos, sheet: sheet.id) == nil
+    let prompt = isPrompt ? String((state?.text ?? "").prefix(WorkbookView.maxPromptLength)) : ""
     return HStack {
       Text(verbatim: pos.description)
         .font(.callout.monospaced())
@@ -289,7 +293,7 @@ struct WorkbookView: View {
   /// The content of the cell, or what the user is typing
   private var input: String {
     return self.cellInput.draft ?? self.sheet.flatMap {
-      $0.cells[self.selection($0)]?.content?.input
+      self.model.input(at: self.selection($0), sheet: $0.id)
     } ?? ""
   }
 

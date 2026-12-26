@@ -118,19 +118,27 @@ nonisolated extension CellValue {
   }
 
   /// The standard form of the value: the text that gives it when it is typed. Nil for a value
-  /// that cannot be typed.
+  /// that cannot be typed, or whose literal is longer than `maxLiteralLength`.
   var input: String? {
     if let date = self.date {
       return date.text
+    }
+    let string = self.string
+    guard string != nil || !self.hasLongLiteral else {
+      return nil
     }
     let plain = self.text
     if let first = plain.first, !"'=@".contains(first),
        (try? CellValue(input: plain)) == self {
       return plain
-    } else if let string = self.string {
+    } else if let string {
       return "'" + string
     }
-    let literal = self.literal
+    // Only booleans have a text that is not their literal, but these were returned above
+    let literal = plain
+    guard literal.utf16.count <= CellValue.maxLiteralLength else {
+      return nil
+    }
     let input = (literal.hasPrefix("=") ? "@ " : "@") + literal
     return (try? CellValue(input: input)) == self ? input : nil
   }

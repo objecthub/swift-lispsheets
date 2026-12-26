@@ -68,6 +68,35 @@ struct CellInputTests {
     #expect(try CellContent(input: "") == nil)
   }
 
+  /// Long literals cannot be edited as text, because generating and parsing them takes long.
+  /// This does not apply to strings and to what the user typed.
+  @Test func longValues() throws {
+    func list(_ count: Int, _ element: Expr = .makeNumber(1)) throws -> CellValue {
+      return try CellValue(copying: (0..<count).reduce(Expr.null) { list, _ in
+        .pair(element, list)
+      })
+    }
+    // The literal of n digits has 2n + 1 characters, and `@` is not part of it
+    let count = CellValue.maxLiteralLength / 2
+    #expect(try list(count - 1).input?.count == 2 * count)
+    #expect(try list(count).input == nil)
+    #expect(try list(count - 1, .makeNumber(10)).input == nil)
+    #expect(try list(count / 4, .pair(.makeNumber(1), .null)).input?.count == count + 2)
+    #expect(try list(count, .pair(.makeNumber(1), .null)).input == nil)
+    #expect(try list(2, .makeString(String(repeating: "x", count: count))).input == nil)
+    #expect(try list(10_000).input == nil)
+    let string = String(repeating: "1 ", count: 10_000)
+    #expect(CellValue(string).input == string)
+    #expect(CellValue("=" + string).input == "'=" + string)
+    let typed = "@(" + String(repeating: "1 ", count: count) + ")"
+    #expect(try CellContent(input: typed)?.input == typed)
+    // A vector that contains itself
+    let vector = Collection(kind: .vector, exprs: [])
+    vector.exprs = [.vector(vector), .vector(vector)]
+    #expect(try CellValue(copying: .vector(vector)).hasLongLiteral)
+    vector.exprs = []
+  }
+
   @Test func dates() throws {
     let day = try CellValue(copying: .object(#require(
       CellDate(year: 2026, month: 12, day: 25).dateTime)))

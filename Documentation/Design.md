@@ -177,6 +177,14 @@ such limit for vectors and hash tables.
 `1.50` or `@"x y z"` is still there when the cell is edited again. The text is dropped when a
 program sets the cell.
 
+For all other cells, the document does not store a text for editing, since it follows from the value.
+The app generates it when a cell is selected, checks that typing it gives the same value, and keeps
+it until another cell is selected or the workbook changes. This includes a prefix where one is
+needed: the string `1e5` becomes `'1e5`, because `1e5` is a number. Some values cannot be edited as
+text, but only replaced: those without a literal, such as hash tables, and those whose literal is
+longer than 2,000 characters, such as a list with a thousand numbers. The formula bar then shows the
+beginning of the value. Strings and what the user typed can have any length.
+
 | Typed | Content of the cell |
 | --- | --- |
 | `x y z` | The string `x y z` |

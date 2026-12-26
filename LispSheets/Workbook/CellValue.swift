@@ -44,6 +44,10 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
   /// The highest number of values in a value
   static let maxCount = 1_000_000
 
+  /// The longest literal, in UTF-16 code units, that the user can edit as text. Generating and
+  /// parsing long lists takes too long. Strings and what the user typed can be longer.
+  static let maxLiteralLength = 2_000
+
   /// The symbols of all stored values. Every interpreter has symbols of its own.
   nonisolated(unsafe) static let symbols = SymbolTable()
 
@@ -175,6 +179,43 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
       default:
         return self.date?.displayText ?? self.literal
     }
+  }
+
+  /// Is the literal certainly longer than `maxLiteralLength`? This does not generate it, and
+  /// stops as soon as the answer is known, so it is fast for large values and for cycles, too.
+  var hasLongLiteral: Bool {
+    // The characters that are needed at least
+    var length = 0
+    var pending: [Expr] = [self.expr]
+    while var expr = pending.popLast() {
+      while case .pair(let car, let cdr) = expr, length <= CellValue.maxLiteralLength {
+        // For a space or a parenthesis
+        length += 1
+        pending.append(car)
+        expr = cdr
+      }
+      switch expr {
+        case .pair, .null:
+          break
+        case .string(let string):
+          length += string.length + 2
+        case .symbol(let symbol):
+          length += symbol.identifier.utf16.count
+        case .bytes(let bytes):
+          length += 2 * bytes.value.count
+        case .vector(let elements), .array(let elements):
+          length += elements.exprs.count + 1
+          if length <= CellValue.maxLiteralLength {
+            pending.append(contentsOf: elements.exprs)
+          }
+        default:
+          length += 1
+      }
+      guard length <= CellValue.maxLiteralLength else {
+        return true
+      }
+    }
+    return false
   }
 
   /// The value as LispKit writes it. Not every value can be read back from it.
