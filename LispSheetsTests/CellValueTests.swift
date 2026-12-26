@@ -244,6 +244,104 @@ struct CellValueTests {
     }
   }
 
+  // MARK: - Long lists
+
+  /// Runs `body` on a thread with a stack as small as that of the background threads on which
+  /// documents are read.
+  private func onSmallStack(_ body: @escaping @Sendable () throws -> Bool) async throws -> Bool {
+    return try await withCheckedThrowingContinuation { continuation in
+      let thread = Thread {
+        continuation.resume(with: Result { try body() })
+      }
+      thread.stackSize = 512 * 1024
+      thread.start()
+    }
+  }
+
+  /// A message with a list of `count` numbers, followed by `last` if there is one
+  nonisolated private static func list(_ count: Int, last: ProtoValue? = nil) -> ProtoValue {
+    var elements = (0..<count).map { number in ProtoValue.with { $0.integer = Int64(number) } }
+    if let last {
+      elements.append(last)
+    }
+    return .with { $0.list.elements = elements }
+  }
+
+  /// Swift frees lists recursively, which must not overflow the stack.
+  @Test(arguments: 0..<5)
+  func longLists(kind: Int) async throws {
+    let isSame = try await self.onSmallStack {
+      let list = CellValueTests.list(100_000)
+      var message = ProtoLiteral()
+      switch kind {
+        case 0:
+          message.value = list
+        case 1:
+          // Nested lists
+          message.value = CellValueTests.list(20_000, last: CellValueTests.list(5, last: list))
+        case 2:
+          message.value.tagged = .with {
+            $0.tag = list
+            $0.value = list
+          }
+        case 3:
+          // A vector that contains itself, too
+          message.value.object = 0
+          message.objects = [.with {
+            $0.vector.elements = [list, .with { $0.object = 0 }]
+          }]
+        default:
+          message.value.object = 0
+          message.objects = [.with {
+            $0.hashTable.isImmutable = true
+            $0.hashTable.entries = [.with {
+              $0.key.integer = 1
+              $0.value = list
+            }]
+          }]
+      }
+      let value = try CellValue(message)
+      let copy = try CellValue(ProtoLiteral(reading: value.encoded))
+      return value == copy && value.message == message
+    }
+    #expect(isSame)
+  }
+
+  /// What was created before an error is freed, too.
+  @Test func longListsWithErrors() async throws {
+    let isRejected = try await self.onSmallStack {
+      let list = CellValueTests.list(100_000)
+      // An unknown kind of value, which cannot be decoded, and a list that is nested too deeply,
+      // which cannot be copied
+      var nested = CellValueTests.list(1)
+      for _ in 0..<(CellValue.maxDepth + 10) {
+        nested = CellValueTests.list(1, last: nested)
+      }
+      for last in [ProtoValue(), nested] {
+        for elements in [[list, last], [CellValueTests.list(100_000, last: last)]] {
+          var message = ProtoLiteral()
+          message.value.list.elements = elements
+          if (try? CellValue(message)) != nil {
+            return false
+          }
+        }
+      }
+      return true
+    }
+    #expect(isRejected)
+  }
+
+  @Test func longListsCanBeTyped() async throws {
+    let isSame = try await self.onSmallStack {
+      let input = "@(" + (0..<10_000).map { "\($0)" }.joined(separator: " ") + ")"
+      guard case .value(let value, let typed) = try CellContent(input: input) else {
+        return false
+      }
+      return typed == input && value.message.value == CellValueTests.list(10_000)
+    }
+    #expect(isSame)
+  }
+
   // MARK: - Limits
 
   @Test func containersCanBeNestedDeeply() throws {

@@ -26,8 +26,8 @@ nonisolated extension CellValue {
     defer {
       decoder.clean()
     }
-    let expr = try decoder.decode(message, objects)
-    try self.init(copying: expr, immutableTables: decoder.immutableTables)
+    try decoder.decode(message, objects)
+    try self.init(copying: decoder.expr, immutableTables: decoder.immutableTables)
   }
 
   init(_ message: ProtoLiteral) throws {
@@ -290,9 +290,16 @@ nonisolated private final class ValueDecoder {
   /// The hash tables that should be immutable
   private(set) var immutableTables: Set<ObjectIdentifier> = []
 
+  /// The decoded value
+  private(set) var expr: Expr = .null
+
   private var objects: [Expr] = []
 
-  func decode(_ message: ProtoValue, _ objects: [ProtoObject]) throws -> Expr {
+  /// All lists that are not short, except for those inside of another one (see `Expr.free`)
+  private var lists: [Expr] = []
+
+  /// Sets `expr`.
+  func decode(_ message: ProtoValue, _ objects: [ProtoObject]) throws {
     for object in objects {
       self.objects.append(try self.makeObject(object))
     }
@@ -310,22 +317,23 @@ nonisolated private final class ValueDecoder {
           break
       }
     }
-    return try self.makeExpr(message)
+    self.expr = try self.makeExpr(message)
   }
 
-  /// Removes the content of all containers, since those that contain themselves are not freed
-  /// otherwise.
+  /// Frees everything that was decoded.
   func clean() {
-    for object in self.objects {
+    self.expr = .null
+    let containers = self.objects.compactMap { object -> ManagedObject? in
       switch object {
         case .vector(let collection), .array(let collection):
-          collection.clean()
+          return collection
         case .table(let table):
-          table.clean()
+          return table
         default:
-          break
+          return nil
       }
     }
+    Expr.free(&self.lists, containers)
   }
 
   /// Creates an object. Vectors and hash tables are still empty.
@@ -416,9 +424,16 @@ nonisolated private final class ValueDecoder {
       case .bytevector(let data):
         return .bytes(ByteVector([UInt8](data)))
       case .list(let list):
+        let listCount = self.lists.count
+        let elements = try list.elements.map { try self.makeExpr($0) }
         var expr = list.hasTail ? try self.makeExpr(list.tail) : .null
-        for element in list.elements.reversed() {
-          expr = .pair(try self.makeExpr(element), expr)
+        for element in elements.reversed() {
+          expr = .pair(element, expr)
+        }
+        if elements.count > CellValue.maxShortList {
+          // This list now refers to the lists inside of it
+          self.lists.removeSubrange(listCount...)
+          self.lists.append(expr)
         }
         return expr
       case .object(let index):

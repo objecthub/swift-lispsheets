@@ -48,14 +48,37 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
   /// parsing long lists takes too long. Strings and what the user typed can be longer.
   static let maxLiteralLength = 2_000
 
+  /// Lists with at most this number of elements can be freed recursively, even if `maxDepth` of
+  /// them are nested, and even on a background thread, which has a small stack
+  static let maxShortList = 10
+
   /// The symbols of all stored values. Every interpreter has symbols of its own.
   nonisolated(unsafe) static let symbols = SymbolTable()
 
-  /// Must not leave this type, since code could change it
-  private let expr: Expr
+  private enum Storage {
+    case simple(Expr)
+    /// Values with vectors, hash tables, shared objects or lists that are not short
+    case managed(ValueObjects)
+  }
 
-  /// The objects in `expr`; nil if there are no vectors, no hash tables and no shared objects
-  private let objects: ValueObjects?
+  private let storage: Storage
+
+  /// Must not leave this type, since code could change it
+  private var expr: Expr {
+    switch self.storage {
+      case .simple(let expr):
+        return expr
+      case .managed(let objects):
+        return objects.expr
+    }
+  }
+
+  private var objects: ValueObjects? {
+    guard case .managed(let objects) = self.storage else {
+      return nil
+    }
+    return objects
+  }
 
   /// Copies `expr`. Throws a `ValueError` if a cell cannot hold it.
   init(copying expr: Expr) throws {
@@ -65,20 +88,25 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
   /// Copies `expr`. The copies of `immutableTables` are immutable, even if these are mutable.
   init(copying expr: Expr, immutableTables: Set<ObjectIdentifier>) throws {
     var copier = Copier(symbols: CellValue.symbols, immutableTables: immutableTables)
-    let result = Result { try copier.copy(expr) }
-    // If copying failed, this frees the containers that were created
-    self.objects = copier.objects
-    self.expr = try result.get()
+    do {
+      let copy = try copier.copy(expr)
+      if let objects = copier.objects(of: copy) {
+        self.storage = .managed(objects)
+      } else {
+        self.storage = .simple(copy)
+      }
+    } catch {
+      copier.discard()
+      throw error
+    }
   }
 
   init(_ string: String) {
-    self.expr = .makeString(string)
-    self.objects = nil
+    self.storage = .simple(.makeString(string))
   }
 
   init(_ number: Int) {
-    self.expr = .makeNumber(number)
-    self.objects = nil
+    self.storage = .simple(.makeNumber(number))
   }
 
   /// Returns a copy for code that runs in `context`.
@@ -88,13 +116,10 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
     guard let expr = try? copier.copy(self.expr) else {
       return .undef
     }
-    if let objects = copier.objects {
-      // The garbage collector of the interpreter frees objects that contain themselves
-      objects.isOwner = false
-      if objects.hasSharedContainers {
-        for container in objects.containers {
-          context.objects.manage(container)
-        }
+    // The garbage collector of the interpreter frees objects that contain themselves
+    if copier.hasSharedContainers {
+      for container in copier.containers {
+        context.objects.manage(container)
       }
     }
     return expr
@@ -232,9 +257,11 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
 }
 
 ///
-/// The objects in a copy of an expression
+/// A copy of an expression together with its objects
 ///
 nonisolated private final class ValueObjects: @unchecked Sendable {
+
+  private(set) var expr: Expr
 
   /// The vectors, arrays and hash tables
   let containers: [ManagedObject]
@@ -250,22 +277,50 @@ nonisolated private final class ValueObjects: @unchecked Sendable {
   /// How deeply the expression is nested at most
   let nesting: Int
 
-  /// Is this object responsible for freeing the containers?
-  var isOwner = true
-
-  init(containers: [ManagedObject], sharedAtoms: Set<ObjectIdentifier>, hasSharedContainers: Bool,
-       nesting: Int) {
+  init(expr: Expr, containers: [ManagedObject], sharedAtoms: Set<ObjectIdentifier>,
+       hasSharedContainers: Bool, nesting: Int) {
+    self.expr = expr
     self.containers = containers
     self.sharedAtoms = sharedAtoms
     self.hasSharedContainers = hasSharedContainers
     self.nesting = nesting
   }
 
-  /// Containers that contain themselves are not freed as long as they have content.
   deinit {
-    if self.isOwner {
-      for container in self.containers {
-        container.clean()
+    var exprs = [self.expr]
+    self.expr = .null
+    Expr.free(&exprs, self.containers)
+  }
+}
+
+nonisolated extension Expr {
+
+  /// Frees expressions to which nothing else refers. Swift frees a list recursively, with a call
+  /// for each element, which overflows the stack for long lists. This takes them apart, one pair
+  /// after the other. There must be no other variable with the expressions. `containers` are the
+  /// vectors, arrays and hash tables in the expressions. They lose their content, since those
+  /// that contain themselves are not freed otherwise.
+  static func free(_ exprs: inout [Expr], _ containers: [ManagedObject] = []) {
+    for container in containers {
+      if let collection = container as? Collection {
+        exprs.append(contentsOf: collection.exprs)
+      } else if let table = container as? HashTable {
+        for (key, value) in table.mappings {
+          exprs.append(key)
+          exprs.append(value)
+        }
+      }
+      container.clean()
+    }
+    while let expr = exprs.popLast() {
+      switch expr {
+        case .pair(let first, let second), .tagged(let first, let second):
+          exprs.append(first)
+          exprs.append(second)
+        case .values(let expr), .syntax(_, let expr):
+          exprs.append(expr)
+        default:
+          break
       }
     }
   }
@@ -290,10 +345,14 @@ nonisolated private struct Copier {
   /// The copies of all objects that have an identity
   private var copies: [ObjectIdentifier: Expr] = [:]
   private var pending: [Pending] = []
-  private var containers: [ManagedObject] = []
+  private(set) var containers: [ManagedObject] = []
   private var tables: [HashTable] = []
   private var sharedAtoms: Set<ObjectIdentifier> = []
-  private var hasSharedContainers = false
+  private(set) var hasSharedContainers = false
+
+  /// The copies of all lists that are not short, except for those inside of another one. If
+  /// copying fails, they must not be freed recursively (see `Expr.free`).
+  private var lists: [Expr] = []
 
   /// The level of the container whose content is copied
   private var level = 0
@@ -304,15 +363,22 @@ nonisolated private struct Copier {
     self.immutableTables = immutableTables
   }
 
-  /// The objects of the copy, or nil if there are none that matter
-  var objects: ValueObjects? {
-    guard !self.containers.isEmpty || !self.sharedAtoms.isEmpty else {
+  /// Returns `copy` with its objects, or nil if it has none and can be freed without them.
+  func objects(of copy: Expr) -> ValueObjects? {
+    guard !self.containers.isEmpty || !self.sharedAtoms.isEmpty || !self.lists.isEmpty else {
       return nil
     }
     // With shared containers, there can be longer paths than the one that was taken
     let nesting = self.nesting + (self.hasSharedContainers ? self.containers.count : 0)
-    return ValueObjects(containers: self.containers, sharedAtoms: self.sharedAtoms,
+    return ValueObjects(expr: copy, containers: self.containers, sharedAtoms: self.sharedAtoms,
                         hasSharedContainers: self.hasSharedContainers, nesting: nesting)
+  }
+
+  /// Frees what was copied before copying failed.
+  mutating func discard() {
+    self.copies = [:]
+    self.pending = []
+    Expr.free(&self.lists, self.containers)
   }
 
   mutating func copy(_ expr: Expr) throws -> Expr {
@@ -497,6 +563,7 @@ nonisolated private struct Copier {
 
   /// Lists can be long, so this does not call itself for the rest of the list.
   private mutating func copy(list: Expr, depth: Int) throws -> Expr {
+    let listCount = self.lists.count
     var elements: [Expr] = []
     var rest = list
     while case .pair(let first, let next) = rest {
@@ -506,6 +573,11 @@ nonisolated private struct Copier {
     var copy = try self.copy(rest, depth: depth + 1)
     for element in elements.reversed() {
       copy = .pair(element, copy)
+    }
+    if elements.count > CellValue.maxShortList {
+      // This list now refers to the lists inside of it
+      self.lists.removeSubrange(listCount...)
+      self.lists.append(copy)
     }
     return copy
   }

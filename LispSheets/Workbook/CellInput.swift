@@ -90,7 +90,8 @@ nonisolated extension CellContent {
           throw InputError(message: error.message)
         }
       case .lispkit:
-        _ = try CellValue.parse(source, symbols: SymbolTable(), name: "A formula")
+        var exprs = [try CellValue.parse(source, symbols: SymbolTable(), name: "A formula")]
+        Expr.free(&exprs)
     }
     return .formula(source, syntax: syntax)
   }
@@ -103,10 +104,13 @@ nonisolated extension CellValue {
     if input.hasPrefix("'") {
       self.init(String(input.dropFirst()))
     } else if input.hasPrefix("@") {
-      let expr = try CellValue.parse(String(input.dropFirst()), symbols: CellValue.symbols,
-                                     name: "A value")
+      var exprs = [try CellValue.parse(String(input.dropFirst()), symbols: CellValue.symbols,
+                                       name: "A value")]
+      defer {
+        Expr.free(&exprs)
+      }
       do {
-        try self.init(copying: expr)
+        try self.init(copying: exprs[0])
       } catch let error as ValueError {
         throw InputError(message: error.localizedDescription)
       }
