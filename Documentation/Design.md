@@ -377,9 +377,8 @@ and call `populate` if the sheet has not been populated yet. It runs in these ca
 - **The workbook opens.** The process runs for every sheet. All initializers run before the first
   `populate`, so `populate` can read cells of other sheets whose formulas need the definitions of
   those sheets.
-- **A sheet is added while the workbook is open**, by the user or with `sheet-add!`. The process
-  runs for this sheet only, and `sheet-add!` returns after it has finished. The new sheet is then
-  available by name in the environments of the workbook and of all other sheets.
+- **The user adds a sheet while the workbook is open.** The process runs for this sheet only. The
+  new sheet is then available by name in the environments of the workbook and of all other sheets.
 - **A sheet is duplicated.** The copy gets its own environment and runs its initializer. It takes
   over `isPopulated` from the original, so `populate` does not overwrite the copied cells.
 
@@ -428,14 +427,17 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 
 | Area | Procedures |
 | --- | --- |
-| Workbook | `workbook-sheets`, `workbook-sheet`, `sheet-add!`, `sheet-rename!`, `sheet-delete!` |
+| Workbook | `workbook-sheets`, `workbook-sheet` |
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
 | Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!` |
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
-| Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!`, `table-define!`, `table-delete!` |
+| Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `asset-path`, `asset-read`, `asset-write!`, `asset-delete!` |
 | Commands | `define-command` (a name for the menu and a procedure without arguments) |
+
+The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
+they cannot create, change or delete table definitions.
 
 Reading cells, ranges and tables stays with `(lispkit cs)`: `A1`, `cell-ref`, `range-values`,
 `Data.Sales`. Styles are association lists, and changing a style recomputes nothing, since formulas
