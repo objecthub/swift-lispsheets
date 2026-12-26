@@ -43,7 +43,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   private(set) var loader: TableLoader! = nil
 
   /// Are tables loaded again when something changes that they were loaded from? Otherwise, they are
-  /// only marked as outdated.
+  /// only marked as outdated. Tables from regions always follow their cells.
   var refreshesTables: Bool
 
   /// Have the initializers been evaluated?
@@ -318,7 +318,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       for sheet in self.sheets {
         next.add(sheet.invalidate(dependingOn: changes), of: sheet)
         for table in sheet.tables where table.dependencies.contains(where: { changes.affect($0) }) {
-          if self.refreshesTables {
+          if self.refreshesTables || table.definition.source.isRegion {
             table.invalidate()
             next.add(tables: [table.definition.name], of: sheet)
           } else if !table.isOutdated {

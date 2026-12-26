@@ -304,7 +304,9 @@ the initializer should define a function, which the program of the table calls, 
 `multiples(A1)`. The app then knows which cells the table needs.
 
 If the setting `tableRefresh` is manual, tables are not read again when their source changes. The
-app marks them as outdated until the user refreshes them.
+app marks them as outdated until the user refreshes them. Tables from regions are an exception: they
+always follow their cells, which can contain formulas. A formula in the region cannot use the table,
+since this is a circular reference.
 
 A YAML asset must contain a list of mappings, one per row, with the column names as keys.
 `(lispkit data-frame)` has no YAML reader, so the app reads the file with YamlKit, the Swift library

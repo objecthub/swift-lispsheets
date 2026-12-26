@@ -248,12 +248,13 @@ struct TableTests {
     engine.sheets[0].set(try CellContent(input: "4"), at: a3)
     engine.invalidate([id: [a3]])
     #expect(try self.text(engine, "B1") == "5" && self.text(engine, "B2") == "10")
-    // If tables are only loaded on request, they keep their rows
+    // If tables are only loaded on request, they keep their rows, except for those from regions
     engine.refreshesTables = false
     engine.sheets[0].set(try CellContent(input: "5"), at: a3)
     engine.invalidate([id: [a3]])
-    #expect(try self.text(engine, "B1") == "5")
-    #expect(engine.sheets[0].table("Numbers")?.isOutdated ?? false)
+    #expect(try self.text(engine, "B1") == "6" && self.text(engine, "B2") == "10")
+    #expect(!(engine.sheets[0].table("Numbers")?.isOutdated ?? true))
+    #expect(engine.sheets[0].table("Doubled")?.isOutdated ?? false)
     engine.invalidateTables { _ in true }
     #expect(try self.text(engine, "B1") == "6" && self.text(engine, "B2") == "12")
   }
@@ -392,13 +393,18 @@ struct TableTests {
     #expect(model.workbook.sheets[0].tables[0].source == (try self.region("A3:B4")))
     #expect(model.tableState(table.id).content?.rowCount == 1)
     #expect(try self.text(model, "D4") == "1")
+    let copy = TableDefinition(name: "Copy", source: .program("self.T", syntax: .cs))
+    try model.addTable(copy, toSheet: sheet)
+    await model.waitUntilIdle()
     model.setTableRefresh(.manual)
     try model.setCell("2", at: self.position("A4"), sheet: sheet)
     await model.waitUntilIdle()
-    #expect(model.tableState(table.id).isOutdated)
-    try await model.refreshTables(table.id)
-    await model.waitUntilIdle()
     #expect(model.tableState(table.id).content?.values.first == [.integer(2)])
+    #expect(model.tableState(copy.id).isOutdated)
+    #expect(model.tableState(copy.id).content?.values.first == [.integer(1)])
+    try await model.refreshTables(copy.id)
+    await model.waitUntilIdle()
+    #expect(model.tableState(copy.id).content?.values.first == [.integer(2)])
   }
 
   @Test func stopsTables() async throws {
