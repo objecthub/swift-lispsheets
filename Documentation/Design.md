@@ -317,8 +317,8 @@ the user wants them. Copying or sending the workbook includes them. To save memo
 model does not contain their data, only a catalog with the name, size and digest of each file. The
 contents are loaded from the bundle when a table or a program asks for them. Only new assets stay in
 memory, and removed ones, so that the user can undo this. The app adds an asset when the user
-imports a file as a table. Renaming an asset
-updates the tables that use it, but not the text of programs and formulas.
+imports a file as a table. Renaming an asset updates the tables that use it, but not the text of
+programs and formulas.
 
 ## Programs and evaluation
 
