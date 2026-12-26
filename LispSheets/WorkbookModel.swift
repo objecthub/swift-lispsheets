@@ -111,27 +111,24 @@ final class WorkbookModel {
     let message: String
   }
 
-  /// An edit of a cell by the user that can call change handlers. If they write, the edit and what
+  /// An edit of cells by the user that can call change handlers. If they write, the edit and what
   /// they have written become a single undo step. So the action for undoing the edit has this
   /// object as its target, which allows replacing it.
   private final class Edit {
-    let pos: CellPosition
+    let contents: [CellPosition: CellContent?]
     let sheet: SheetID
-    let content: CellContent?
     let actionName: String
     /// The document before the edit, until its change handlers have run
     var previous: Revision?
     /// The version of the document after the edit
     var version = 0
 
-    init(_ pos: CellPosition,
+    init(_ contents: [CellPosition: CellContent?],
          sheet: SheetID,
-         content: CellContent?,
          actionName: String,
          previous: Revision) {
-      self.pos = pos
+      self.contents = contents
       self.sheet = sheet
-      self.content = content
       self.actionName = actionName
       self.previous = previous
     }
@@ -139,9 +136,8 @@ final class WorkbookModel {
 
   /// What the user has entered while a change handler was running
   private struct WaitingEdit {
-    let pos: CellPosition
+    let contents: [CellPosition: CellContent?]
     let sheet: SheetID
-    let content: CellContent?
   }
 
   /// The content of the document
@@ -506,8 +502,8 @@ final class WorkbookModel {
   func input(at pos: CellPosition, sheet id: SheetID) -> String? {
     // This also makes views depend on the workbook if the text is known
     let content = self.workbook[sheet: id]?.cells[pos]?.content
-    if let edit = self.waitingEdit(at: pos, sheet: id) {
-      return edit.content?.input
+    if let content = self.waitingContent(at: pos, sheet: id) {
+      return content?.input
     }
     if let last = self.lastInput, last.pos == pos && last.sheet == id {
       return last.text
@@ -528,42 +524,71 @@ final class WorkbookModel {
     try self.setContent(try CellContent(input: input), at: pos, sheet: id)
   }
 
-  /// Changes the content of a cell for the user. If a program has added change handlers for the
-  /// cell, they run next. While a change handler is running, the edit is only shown; the document
-  /// gets it afterwards.
+  /// Changes the content of a cell for the user (see `setContents`).
   func setContent(_ content: CellContent?, at pos: CellPosition, sheet id: SheetID) throws {
+    try self.setContents([pos: content], sheet: id)
+  }
+
+  /// Makes the cells empty for which `isIncluded` holds. Their styles stay.
+  func clearCells(ofSheet id: SheetID, where isIncluded: (CellPosition) -> Bool) throws {
+    var contents: [CellPosition: CellContent?] = [:]
+    for (pos, cell) in self.workbook[sheet: id]?.cells ?? [:]
+    where cell.content != nil && isIncluded(pos) {
+      contents.updateValue(nil, forKey: pos)
+    }
+    for edit in self.waitingEdits where edit.sheet == id {
+      for pos in edit.contents.keys where isIncluded(pos) {
+        contents.updateValue(nil, forKey: pos)
+      }
+    }
+    try self.setContents(contents, sheet: id)
+  }
+
+  /// Changes the contents of cells for the user, as one undo step. If a program has added change
+  /// handlers for the cells, they run next. While a change handler is running, the edit is only
+  /// shown; the document gets it afterwards.
+  private func setContents(_ contents: [CellPosition: CellContent?], sheet id: SheetID) throws {
     let index = try self.index(of: id)
     try self.checkUndamaged(.sheet(id))
-    if self.isRunningHandler {
-      let current = self.waitingEdit(at: pos, sheet: id).map(\.content) ??
-        self.workbook.sheets[index].cells[pos]?.content
-      guard content != current else {
-        return
-      }
-      self.waitingEdits.append(WaitingEdit(pos: pos, sheet: id, content: content))
-      self.states[id, default: [:]][pos] = content.map { WorkbookModel.preliminaryState(of: $0) }
+    let old = self.workbook.sheets[index].cells
+    let contents = contents.filter { pos, content in
+      let current: CellContent? = self.waitingContent(at: pos, sheet: id) ?? old[pos]?.content
+      return content != current
+    }
+    guard !contents.isEmpty else {
       return
     }
-    var cell = self.workbook.sheets[index].cells[pos] ?? Cell()
-    guard cell.content != content else {
+    if self.isRunningHandler {
+      self.waitingEdits.append(WaitingEdit(contents: contents, sheet: id))
+      for (pos, content) in contents {
+        self.states[id, default: [:]][pos] = content.map { WorkbookModel.preliminaryState(of: $0) }
+      }
       return
     }
     // Otherwise, the changes of the program would have to be discarded
     guard !self.isWriting else {
       throw ModelError.programIsWriting
     }
-    let actionName = content == nil ? "Clear Cell" : "Edit Cell"
+    let isClearing = contents.values.allSatisfy { $0 == nil }
+    let actionName = !isClearing ? "Edit Cell" : contents.count == 1 ? "Clear Cell" : "Clear Cells"
     var edit: Edit? = nil
-    if self.canCallHandlers(pos, sheet: id) {
-      edit = Edit(pos, sheet: id, content: content, actionName: actionName,
-                  previous: self.revision)
+    if contents.keys.contains(where: { self.canCallHandlers($0, sheet: id) }) {
+      edit = Edit(contents, sheet: id, actionName: actionName, previous: self.revision)
     }
-    cell.content = content
-    self.replaceCells([id: [pos: cell]], actionName, edit: edit)
+    var cells: [CellPosition: Cell] = [:]
+    for (pos, content) in contents {
+      var cell = old[pos] ?? Cell()
+      cell.content = content
+      cells[pos] = cell
+    }
+    self.replaceCells([id: cells], actionName, edit: edit)
   }
 
-  private func waitingEdit(at pos: CellPosition, sheet id: SheetID) -> WaitingEdit? {
-    return self.waitingEdits.last { $0.pos == pos && $0.sheet == id }
+  /// Returns what the user has entered into a cell while a change handler is running; nil if there
+  /// is nothing.
+  private func waitingContent(at pos: CellPosition, sheet id: SheetID) -> CellContent?? {
+    return self.waitingEdits.last { $0.sheet == id && $0.contents.keys.contains(pos) }?
+      .contents[pos]
   }
 
   /// Could an edit of this cell call change handlers? While the programs run, they can still add
@@ -1066,7 +1091,7 @@ final class WorkbookModel {
     } else if !self.waitingEdits.isEmpty {
       let edit = self.waitingEdits.removeFirst()
       // It fails if the sheet was deleted meanwhile
-      try? self.setContent(edit.content, at: edit.pos, sheet: edit.sheet)
+      try? self.setContents(edit.contents, sheet: edit.sheet)
     } else if !self.waiting.isEmpty {
       self.waiting.removeFirst()()
     } else {
@@ -1236,19 +1261,17 @@ final class WorkbookModel {
     }
   }
 
-  /// Runs the change handlers for an edit. If the user has undone it or edited the cell again,
-  /// there is nothing left to handle.
+  /// Runs the change handlers for an edit. They do not get cells that the user has edited again. If
+  /// the edit was undone, there is nothing left to handle.
   private func runHandlers(for edit: Edit) {
-    guard let engine = self.engine, let sheet = engine.sheet(edit.sheet),
-          self.contains(edit) else {
+    let cells = self.currentCells(of: edit)
+    guard let engine = self.engine, let sheet = engine.sheet(edit.sheet), !cells.isEmpty else {
       edit.previous = nil
       return
     }
     let calls = engine.hooks.handlers.compactMap { handler -> ProcedureCall.Call? in
-      guard handler.area.sheet == edit.sheet, handler.area.contains(edit.pos) else {
-        return nil
-      }
-      return .handler(handler.procedure, sheet: sheet, cells: [edit.pos])
+      let handled = handler.area.sheet == edit.sheet ? cells.filter(handler.area.contains) : []
+      return handled.isEmpty ? nil : .handler(handler.procedure, sheet: sheet, cells: handled)
     }
     guard !calls.isEmpty else {
       edit.previous = nil
@@ -1258,18 +1281,19 @@ final class WorkbookModel {
                       edit: edit) { model, error in
       edit.previous = nil
       // An error is of no interest if the user has undone the edit meanwhile
-      if let error, model.contains(edit) {
+      if let error, !model.currentCells(of: edit).isEmpty {
         model.commandError = CommandError(command: nil, message: error)
       }
     }
     self.isRunningHandler = true
   }
 
-  /// Does the document still contain what the user has entered?
-  private func contains(_ edit: Edit) -> Bool {
-    return self.workbook[sheet: edit.sheet].map {
-      $0.cells[edit.pos]?.content == edit.content
-    } ?? false
+  /// Returns the cells that still contain what the user has entered, ordered by rows.
+  private func currentCells(of edit: Edit) -> [CellPosition] {
+    guard let cells = self.workbook[sheet: edit.sheet]?.cells else {
+      return []
+    }
+    return edit.contents.filter { pos, content in cells[pos]?.content == content }.keys.sorted()
   }
 
   /// Runs a program that can change the document. The document gets the changes when the program

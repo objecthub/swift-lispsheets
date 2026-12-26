@@ -39,7 +39,7 @@ struct DocumentView: View {
 ///
 @Observable
 final class CellInput {
-  var selections: [SheetID: CellPosition] = [:]
+  var selections: [SheetID: GridSelection] = [:]
 
   /// What the user is typing into the selected cell; nil if the cell is not being edited
   var draft: String? = nil
@@ -332,12 +332,13 @@ struct WorkbookView: View {
       self.model.workbook.sheets.first
   }
 
-  private func selection(_ sheet: WorkbookSheet) -> CellPosition {
-    return self.cellInput.selections[sheet.id] ?? CellPosition(column: 0, row: 0)
+  private func selection(_ sheet: WorkbookSheet) -> GridSelection {
+    return self.cellInput.selections[sheet.id] ?? GridSelection(CellPosition(column: 0, row: 0))
   }
 
   private func formulaBar(_ sheet: WorkbookSheet) -> some View {
-    let pos = self.selection(sheet)
+    let selection = self.selection(sheet)
+    let pos = selection.active
     let content = sheet.cells[pos]?.content
     let state = self.model.state(of: pos, sheet: sheet.id)
     // Hash tables or long lists, for example, cannot be edited as text, but replaced
@@ -355,6 +356,16 @@ struct WorkbookView: View {
           .help("A change handler is running. What you enter now is put into the sheet afterwards.")
           .accessibilityLabel("A change handler is running")
       }
+      #if os(iOS)
+      // There may be no keyboard with a Delete key
+      if self.cellInput.draft == nil && !selection.isSingleCell && self.isEditable {
+        Button("Clear Cells", systemImage: "delete.left") {
+          self.clear(sheet)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+      }
+      #endif
       if self.cellInput.draft != nil {
         Button("Cancel", systemImage: "xmark.circle") {
           self.cancel()
@@ -387,7 +398,7 @@ struct WorkbookView: View {
   /// the cells do not move when it appears.
   @ViewBuilder
   private func message(_ sheet: WorkbookSheet) -> some View {
-    let state = self.model.state(of: self.selection(sheet), sheet: sheet.id)
+    let state = self.model.state(of: self.selection(sheet).active, sheet: sheet.id)
     if let error = self.cellInput.error ?? state?.error {
       Divider()
       Text(verbatim: error)
@@ -403,7 +414,7 @@ struct WorkbookView: View {
   /// The content of the cell, or what the user is typing
   private var input: String {
     return self.cellInput.draft ?? self.sheet.flatMap {
-      self.model.input(at: self.selection($0), sheet: $0.id)
+      self.model.input(at: self.selection($0).active, sheet: $0.id)
     } ?? ""
   }
 
@@ -469,7 +480,7 @@ struct WorkbookView: View {
       return true
     }
     do {
-      try self.model.setCell(draft, at: self.selection(sheet), sheet: sheet.id)
+      try self.model.setCell(draft, at: self.selection(sheet).active, sheet: sheet.id)
       self.endEditing()
       return true
     } catch {
@@ -576,29 +587,36 @@ struct WorkbookView: View {
     #endif
   }
 
-  private func move(with key: KeyEquivalent) {
+  private func move(with key: KeyEquivalent, extends: Bool) {
     switch key {
       case .upArrow:
-        self.move(0, -1)
+        self.move(0, -1, extends: extends)
       case .downArrow:
-        self.move(0, 1)
+        self.move(0, 1, extends: extends)
       case .leftArrow:
-        self.move(-1, 0)
+        self.move(-1, 0, extends: extends)
       case .rightArrow:
-        self.move(1, 0)
+        self.move(1, 0, extends: extends)
       default:
         break
     }
   }
 
-  private func move(_ columns: Int, _ rows: Int) {
+  /// Selects another cell, or moves the end of the selection.
+  private func move(_ columns: Int, _ rows: Int, extends: Bool = false) {
     guard let sheet = self.sheet else {
       return
     }
-    let pos = self.selection(sheet)
+    let selection = self.selection(sheet)
     self.cellInput.selections[sheet.id] =
-      CellPosition(column: min(max(0, pos.column + columns), CellPosition.maxColumn),
-                   row: max(0, pos.row + rows))
+      extends ? selection.extended(columns, rows) : selection.moved(columns, rows)
+  }
+
+  private func clear(_ sheet: WorkbookSheet) {
+    let selection = self.selection(sheet)
+    self.perform {
+      try self.model.clearCells(ofSheet: sheet.id, where: selection.contains)
+    }
   }
 
   private func edit(_ draft: String? = nil) {
@@ -614,14 +632,14 @@ struct WorkbookView: View {
 
   private func grid(_ sheet: WorkbookSheet) -> some View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
-              isEditable: self.isEditable, select: { pos, edits in
+              isEditable: self.isEditable, select: { selection, edits in
       guard self.commit() else {
         return
       }
-      self.cellInput.selections[sheet.id] = pos
+      self.cellInput.selections[sheet.id] = selection
       if edits {
         self.edit()
-      } else {
+      } else if self.focus != .grid || self.cellInput.isFormulaActive {
         self.requestFocus(.grid)
       }
     }, change: { change in
@@ -659,7 +677,7 @@ struct WorkbookView: View {
         case .return:
           self.edit()
         default:
-          self.move(with: press.key)
+          self.move(with: press.key, extends: press.modifiers.contains(.shift))
       }
       return .handled
     }
@@ -671,9 +689,7 @@ struct WorkbookView: View {
         self.edit(String(draft.dropLast()))
         return .handled
       }
-      self.perform {
-        try self.model.setContent(nil, at: self.selection(sheet), sheet: sheet.id)
-      }
+      self.clear(sheet)
       return .handled
     }
     .onKeyPress(characters: .alphanumerics.union(.punctuationCharacters).union(.symbols)

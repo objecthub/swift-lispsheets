@@ -171,8 +171,10 @@ workbook:
 | `(change-handlers sheet [cell])` | An association list of the handlers that an edit of _cell_ calls, or of all handlers of the sheet, in the order in which they are called. It maps identities to pairs of a range and a procedure |
 | `(remove-change-handler! sheet id)` | Removes a handler. Returns `#f` if the sheet has none with this identity |
 
-- Only direct edits call handlers: the user types into a cell or clears it. Changes by programs,
-  new results of formulas, changed styles, inserted or deleted rows and columns, undo and redo do not.
+- Only direct edits call handlers: the user types into a cell or clears cells. If several cells
+  are cleared at once, a handler is called once, with those in its range that were not empty before.
+  Changes by programs, new results of formulas, changed styles, inserted or deleted rows and
+  columns, undo and redo do not call handlers.
 - An edit and everything that its handlers write are one undo step. If a handler fails or is stopped,
   the edit stays, but the changes of all of its handlers are discarded.
 - If the user edits several cells before the handlers can run, e.g. while the initializers run, what

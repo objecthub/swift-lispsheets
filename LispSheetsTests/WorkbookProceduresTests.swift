@@ -512,6 +512,31 @@ struct WorkbookProceduresTests {
     #expect(model.undoManager?.canRedo == false)
   }
 
+  @Test func handlersGetAllClearedCells() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(
+      ["A1": "1", "B1": "2", "A2": "3", "B2": "4", "D1": "5"], initializer: """
+      (add-change-handler! #f "A1:B9" (lambda (sheet cells)
+        (cell-set! sheet "E1" (map cell-name cells))))
+      (add-change-handler! #f "B*" (lambda (sheet cells)
+        (cell-set! sheet "E2" (map cell-name cells))))
+      (add-change-handler! #f "C*" (lambda (sheet cells) (cell-set! sheet "E3" "wrong")))
+      """))
+    let original = model.workbook
+    let selection = GridSelection(try self.position("D1"))
+      .extended(to: try self.position("A2"))
+    try model.clearCells(ofSheet: original.sheets[0].id, where: selection.contains)
+    await model.waitUntilIdle()
+    #expect(try self.text("E1", model) == "[\"A1\", \"B1\", \"A2\", \"B2\"]")
+    #expect(try self.text("E2", model) == "[\"B1\", \"B2\"]")
+    #expect(try self.input("D1", model) == nil)
+    #expect(try self.input("E3", model) == nil)
+    #expect(model.undoManager?.undoActionName == "Clear Cells")
+    model.undoManager?.undo()
+    await model.waitUntilIdle()
+    #expect(model.workbook == original)
+    #expect(model.undoManager?.canUndo == false)
+  }
+
   /// Rows cannot be undone cell by cell.
   @Test func handlersCanInsertRows() async throws {
     let model = try await self.makeModel(try self.makeWorkbook(["A1": "1", "A2": "=A1"],
@@ -639,6 +664,26 @@ struct WorkbookProceduresTests {
     #expect(try self.text("B2", model) == "[\"A2\"]")
     #expect(try self.input("B1", model) == "4")
     #expect(try self.text("C1", model) == "2")
+    #expect(model.commandError == nil)
+  }
+
+  @Test func clearingWaitsForHandlers() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(["A3": "3", "C1": "4"],
+                                                               initializer: Self.slowHandler))
+    let id = model.workbook.sheets[0].id
+    try model.setCell("1", at: self.position("A1"), sheet: id)
+    try model.setCell("2", at: self.position("A2"), sheet: id)
+    let column = GridSelection(try self.position("A1"), .columns)
+    try model.clearCells(ofSheet: id, where: column.contains)
+    // What was entered while the handler runs is cleared as well
+    #expect(try model.input(at: self.position("A2"), sheet: id) == nil)
+    #expect(try model.input(at: self.position("A3"), sheet: id) == nil)
+    #expect(try self.input("A3", model) == "3")
+    await model.waitUntilIdle()
+    #expect(try self.input("A1", model) == nil && self.input("A2", model) == nil)
+    #expect(try self.input("A3", model) == nil)
+    #expect(try self.input("C1", model) == "4")
+    #expect(try self.text("B2", model) == "[\"A1\", \"A2\", \"A3\"]")
     #expect(model.commandError == nil)
   }
 

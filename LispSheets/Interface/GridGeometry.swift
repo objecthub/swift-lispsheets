@@ -77,6 +77,12 @@ nonisolated struct GridGeometry: Hashable, Sendable {
       return min(first + next, limit, self.count - 1)
     }
 
+    /// Returns the first column or row that starts at `offset` or after it.
+    func firstIndex(startingAt offset: CGFloat) -> Int {
+      let index = self.index(at: offset)
+      return self.offset(of: index) < offset ? min(index + 1, self.count - 1) : index
+    }
+
     /// Returns the columns or rows that are visible between two offsets.
     func indices(from start: CGFloat, to end: CGFloat) -> ClosedRange<Int> {
       let first = self.index(at: start)
@@ -114,8 +120,34 @@ nonisolated struct GridGeometry: Hashable, Sendable {
                   width: self.columns.size(of: pos.column), height: self.rows.size(of: pos.row))
   }
 
+  /// Returns the frame of a selection. Whole columns and rows end where the grid ends.
+  func frame(of selection: GridSelection) -> CGRect {
+    let columns = selection.columns ?? 0...(self.columns.count - 1)
+    let rows = selection.rows ?? 0...(self.rows.count - 1)
+    return self.frame(of: CellPosition(column: columns.lowerBound, row: rows.lowerBound))
+      .union(self.frame(of: CellPosition(column: columns.upperBound, row: rows.upperBound)))
+  }
+
   func position(at point: CGPoint) -> CellPosition {
     return CellPosition(column: self.columns.index(at: point.x), row: self.rows.index(at: point.y))
+  }
+
+  /// Returns where to scroll after a selection was changed, or nil if this is not needed. The end
+  /// that the user has moved becomes visible.
+  func scrollPoint(from old: GridSelection,
+                   to new: GridSelection,
+                   in visible: CGRect) -> CGPoint? {
+    let pos = new.end != old.end ? new.end : new.active
+    guard new.kind != .sheet, var point = self.scrollPoint(toShow: pos, in: visible) else {
+      return nil
+    }
+    // All rows of a column are selected, so there is no need to go to one of them
+    if new.kind == .columns {
+      point.y = visible.minY
+    } else if new.kind == .rows {
+      point.x = visible.minX
+    }
+    return point == visible.origin ? nil : point
   }
 
   /// Returns where to scroll so that `pos` is visible, or nil if it is visible already.

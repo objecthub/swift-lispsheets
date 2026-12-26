@@ -41,6 +41,38 @@ struct GridGeometryTests {
     #expect(geometry.position(at: CGPoint(x: 100, y: 30)) == CellPosition(column: 1, row: 1))
   }
 
+  @Test func framesOfSelections() throws {
+    let geometry = GridGeometry(WorkbookSheet(name: "Data"),
+                                selection: CellPosition(column: 0, row: 0))
+    let selection = GridSelection(CellPosition(column: 3, row: 2))
+      .extended(to: CellPosition(column: 1, row: 4))
+    #expect(geometry.frame(of: selection) == CGRect(x: 96, y: 48, width: 288, height: 72))
+    let row = GridSelection(CellPosition(column: 3, row: 2), .rows)
+    #expect(geometry.frame(of: row) == CGRect(x: 0, y: 48, width: 26 * 96, height: 24))
+    let sheet = GridSelection(CellPosition(column: 3, row: 2), .sheet)
+    #expect(geometry.frame(of: sheet) == CGRect(origin: .zero, size: geometry.size))
+    #expect(geometry.rows.firstIndex(startingAt: 48) == 2)
+    #expect(geometry.rows.firstIndex(startingAt: 49) == 3)
+    #expect(geometry.rows.firstIndex(startingAt: 1_000_000) == 99)
+  }
+
+  @Test func scrollsToTheMovedEnd() {
+    let geometry = GridGeometry(WorkbookSheet(name: "Data"),
+                                selection: CellPosition(column: 0, row: 0))
+    let visible = CGRect(x: 0, y: 48, width: 200, height: 100)
+    let cell = GridSelection(CellPosition(column: 0, row: 2))
+    let extended = cell.extended(to: CellPosition(column: 2, row: 2))
+    #expect(geometry.scrollPoint(from: cell, to: extended, in: visible) == CGPoint(x: 88, y: 48))
+    #expect(geometry.scrollPoint(from: extended, to: cell, in: visible) == nil)
+    // The rows of a whole column do not matter
+    let column = GridSelection(CellPosition(column: 1, row: 0), .columns)
+    #expect(geometry.scrollPoint(from: cell, to: column, in: visible) == nil)
+    let columns = column.extended(1, 0)
+    #expect(geometry.scrollPoint(from: column, to: columns, in: visible) == CGPoint(x: 88, y: 48))
+    let sheet = GridSelection(CellPosition(column: 9, row: 9), .sheet)
+    #expect(geometry.scrollPoint(from: cell, to: sheet, in: visible) == nil)
+  }
+
   @Test func theGridHasRoomAfterTheLastCell() {
     var sheet = WorkbookSheet(name: "Data")
     sheet.cells[CellPosition(column: 30, row: 500)] = Cell(.value(CellValue("x")))

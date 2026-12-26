@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 struct TablesView: View {
   let model: WorkbookModel
   let sheet: WorkbookSheet
-  let selection: CellPosition
+  let selection: GridSelection
   let isEditable: Bool
   let close: () -> Void
 
@@ -105,9 +105,10 @@ struct TablesView: View {
           self.importsFile = true
         }
         Button("New Table from Cells…") {
-          let region = self.sheet.region(around: self.selection) ??
-            CellArea(columns: self.selection.column...self.selection.column,
-                     rows: self.selection.row...self.selection.row)
+          let pos = self.selection.active
+          let selected = self.selection.isSingleCell ? nil : self.selection.area
+          let region = selected ?? self.sheet.region(around: pos) ??
+            CellArea(columns: pos.column...pos.column, rows: pos.row...pos.row)
           self.edited = TableDefinition(name: self.newName, source: .region(region))
         }
         Button("New Table from Program…") {
