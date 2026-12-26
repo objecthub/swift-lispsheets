@@ -209,12 +209,15 @@ nonisolated private struct ValueEncoder {
   }
 
   private mutating func list(_ expr: Expr) -> ProtoList {
-    var list = ProtoList()
+    // Appending to `list.elements` would copy all elements each time
+    var elements: [ProtoValue] = []
     var rest = expr
     while case .pair(let first, let next) = rest {
-      list.elements.append(self.value(first))
+      elements.append(self.value(first))
       rest = next
     }
+    var list = ProtoList()
+    list.elements = elements
     if case .null = rest {
       return list
     }
