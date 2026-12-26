@@ -478,15 +478,30 @@ sheet.
 
 Formulas and tables already follow changed cells, but they cannot write. A change handler is a
 procedure that may write and that the app calls after the user has changed cells, for example to
-enter the date in column C when someone fills in column B. Initializers define it, like commands:
+enter the date in column C when someone fills in column B. Usually, an initializer adds it:
 
 ```scheme
-(define-change-handler "B*"
+(add-change-handler! #f "B*"
   (lambda (cells)
     (for-each (lambda (cell)
                 (cell-set! #f (cell-id #f 2 (cell-id-row cell)) (date-time)))
               cells)))
 ```
+
+| Procedure | Description |
+| --- | --- |
+| `(add-change-handler! sheet range proc)` | Adds a handler and returns its identity, an integer. Several handlers can cover the same cell |
+| `(change-handlers sheet [cell])` | An association list of the handlers that a change of this cell triggers, or of all handlers of the sheet. It maps identities to pairs of a range and a procedure, in the order in which the handlers run |
+| `(remove-change-handler! sheet id)` | Removes a handler. Returns `#f` if there is none with this identity |
+
+- **Who can call them.** Initializers and programs that may write, so a command can switch a handler
+  on or off. Formulas can only call `change-handlers`.
+- **Lifetime.** Handlers belong to the running programs and are not saved. Run Programs and opening
+  the workbook start without handlers, so an initializer does not add them twice. Handlers that a
+  command has added are gone then. Deleting a sheet removes its handlers.
+- **Identities** are unique in the workbook and are not used again until the programs run again.
+- **Changes by a handler.** If a handler adds or removes handlers, this takes effect with the next
+  edit. If a command or handler fails, the handlers are as before.
 
 Proposed rules:
 
@@ -496,9 +511,9 @@ Proposed rules:
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
   cannot call each other endlessly.
 - **One call per edit.** The handler gets a list of the changed cells in its range. If several
-  handlers match, they run in the order of their definition.
-- **Level.** A handler of a sheet belongs to that sheet. A handler of the workbook applies to all
-  sheets, and the changed sheet is the current sheet.
+  handlers match, they run in the order in which they were added.
+- **Level.** A handler always belongs to one sheet, which is the current sheet while it runs. The
+  workbook's initializer can add handlers to several sheets with a loop over `(workbook-sheets)`.
 - **Writing.** A handler can do what a command can, with the same limits.
 - **Undo.** The edit and everything that its handlers write are one undo step.
 - **Errors.** If a handler fails or is stopped, the writes of all handlers of this edit are
@@ -515,8 +530,10 @@ Open questions:
    recommend whole columns.
 3. **Old contents.** Should the handler also get what the cells contained before the edit?
    Suggestion: not at first; it can be added as an optional second argument later.
-4. **The name.** `define-change-handler` matches `define-command`. Alternatives: `on-change`,
-   `define-trigger`.
+4. **New sheets.** A loop in the workbook's initializer does not reach sheets that the user adds
+   later, until the programs run again. Suggestion: accept this at first.
+5. **Commands.** `define-command` is a procedure, too, so its name has the same problem. Suggestion:
+   rename it to `add-command!`.
 
 ### Programs and asset files
 
