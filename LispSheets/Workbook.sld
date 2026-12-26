@@ -22,7 +22,9 @@
           ;; Assets
           asset-names asset-exists? asset-read
           ;; Commands
-          define-command)
+          add-command! commands remove-command!
+          ;; Change handlers
+          add-change-handler! change-handlers remove-change-handler!)
 
   (import (lispkit base)
           (lispkit data-frame)

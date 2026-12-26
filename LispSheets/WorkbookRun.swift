@@ -8,18 +8,18 @@ import LispKit
 import LispKitCS
 
 ///
-/// A command in the menu, defined by the initializer of the workbook or of a sheet with
-/// `define-command`
+/// A command in the menu, defined with `add-command!`
 ///
 nonisolated struct WorkbookCommand: Hashable, Sendable {
   /// Unique among the commands of the workbook and of each sheet
   let name: String
-  /// The sheet whose initializer has defined the command; nil for the initializer of the workbook
+  /// The sheet to which the command belongs; nil for a command of the workbook
   let sheet: SheetID?
 }
 
 ///
-/// A run of a program that may write: a command, or the procedure `populate` of a sheet.
+/// A run of a program that may write: a command, the procedure `populate` of a sheet, or the change
+/// handlers of an edit.
 ///
 /// The program changes a copy of the document, and the sheets of the interpreter at the same time,
 /// so that it can read what it has written. The document gets the changes as a whole when the run
@@ -59,6 +59,11 @@ nonisolated final class WorkbookRun {
   }
 
   // MARK: - Formulas
+
+  /// Is the code that is running part of a formula that the program reads?
+  var isComputingFormula: Bool {
+    return !self.formulas.isEmpty
+  }
 
   /// Has to be called when the interpreter gets the formula of a cell to compute it.
   func beginFormula(at pos: CellPosition, of sheet: SheetID) {
@@ -174,13 +179,30 @@ nonisolated final class WorkbookRun {
 /// the code reads is recorded, and errors are part of the result.
 ///
 nonisolated final class ProcedureCall {
+
+  /// What a program that may write consists of
+  nonisolated enum Call {
+    case procedure(Procedure, Exprs = [])
+    /// The procedure gets the sheet and a list with the identifiers of the cells.
+    case handler(Procedure, sheet: EngineSheet, cells: [CellPosition])
+  }
+
   private let cs: CSContext
   private let formula: CSFormula
   private var body: (() throws -> (Procedure, Exprs))? = nil
 
+  /// Makes the identifiers of the cells for a change handler and calls it. The environment of the
+  /// formula refers to it, so that the garbage collector sees it.
+  private let handlerCall: Procedure
+
   init(_ engine: SchemeEngine) throws {
     self.cs = engine.cs
     let env = try engine.makeEnvironment()
+    self.handlerCall = try engine.cs.eval(program: """
+      (define (call-handler handler sheet cells)
+        (handler sheet (map (lambda (cell) (cell-id sheet (car cell) (cdr cell))) cells)))
+      call-handler
+      """, options: SchemeEngine.options(.lispkit), in: env).asProcedure()
     // The procedure is defined later, since it needs `self`
     self.formula = try engine.cs.makeFormula("(run)", options: SchemeEngine.options(.lispkit),
                                              in: env)
@@ -191,6 +213,19 @@ nonisolated final class ProcedureCall {
       return try body()
     })
     env.environment?.define(engine.context.symbols.intern("run"), as: .procedure(run))
+  }
+
+  func evaluate(_ call: Call, sheet: CSSheet) -> CSFormulaResult {
+    return self.evaluate(sheet: sheet) {
+      switch call {
+        case .procedure(let procedure, let arguments):
+          return (procedure, arguments)
+        case .handler(let procedure, let sheet, let cells):
+          let cells = cells.map { Expr.pair(.makeNumber($0.column), .makeNumber($0.row)) }
+          return (self.handlerCall,
+                  [.procedure(procedure), .object(sheet), .makeList(Exprs(cells))])
+      }
+    }
   }
 
   /// Calls the procedure that `body` returns. The interpreter must not evaluate anything else.

@@ -58,18 +58,24 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The names of the assets
   var assetCatalog: AssetCatalog
 
-  /// The commands that the initializers have defined, in the order of their definition
-  private(set) var commands: [WorkbookCommand] = []
+  /// The commands and change handlers that programs have added
+  let hooks = ProgramHooks()
 
-  /// Holds the procedures of the commands, so that the garbage collector sees them
-  private let commandProcedures: Environment
+  /// Refers to `hooks`, so that the garbage collector sees them
+  private let hooksEnvironment: Environment
 
-  /// Whose initializer is running?
-  private var definitionScope: DefinitionScope? = nil
+  /// Does the running program belong to the workbook or to a sheet? Nil if no program is running
+  /// that can add commands and change handlers, i.e. an initializer or a program that may write.
+  private var scope: ProgramScope? = nil
 
-  private nonisolated enum DefinitionScope {
+  nonisolated enum ProgramScope {
     case workbook
     case sheet(SheetID)
+
+    /// The scope for a sheet, or for the workbook if `sheet` is nil
+    init(_ sheet: SheetID?) {
+      self = sheet.map { .sheet($0) } ?? .workbook
+    }
   }
 
   private let procedureCall: ProcedureCall
@@ -84,11 +90,12 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     self.libraries = workbook.libraries
     self.assets = assets
     self.assetCatalog = workbook.assets
-    self.commandProcedures = Environment(in: self.engine.context)
+    self.hooksEnvironment = Environment(in: self.engine.context)
     self.procedureCall = try ProcedureCall(self.engine)
     self.refreshesTables = workbook.settings.tableRefresh == .automatic
     self.loader = try TableLoader(self, procedureCall: self.procedureCall)
     self.engine.procedures?.workbook = self
+    self.hooksEnvironment.define(self.symbol("hooks"), as: .object(self.hooks))
     try self.defineLoad(in: self.engine.env)
     for sheet in workbook.sheets {
       try self.addSheet(sheet)
@@ -159,7 +166,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
     let name = self.symbol(self.sheets.remove(at: index).name)
     self.sheetInitializers[id] = nil
-    self.commands.removeAll { $0.sheet == id }
+    self.hooks.removeAll(ofSheet: id)
     for env in self.environments {
       self.bind(name, to: .uninit(name), in: env)
     }
@@ -226,9 +233,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     guard !job.isCancelled else {
       return stopped
     }
-    self.definitionScope = sheet.map { .sheet($0.id) } ?? .workbook
+    self.scope = ProgramScope(sheet?.id)
     defer {
-      self.definitionScope = nil
+      self.scope = nil
     }
     let evaluation = self.engine.evaluate(program.source, syntax: program.syntax, in: env,
                                           sheet: sheet)
@@ -305,41 +312,35 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     return populate
   }
 
-  /// Adds a command, or replaces the one with the same name. Only initializers can do this.
-  func defineCommand(_ name: String, _ procedure: Procedure) throws {
-    let command: WorkbookCommand
-    switch self.definitionScope {
-      case .workbook:
-        command = WorkbookCommand(name: name, sheet: nil)
-      case .sheet(let id):
-        command = WorkbookCommand(name: name, sheet: id)
-      case nil:
-        throw RuntimeError.custom("error", "only initializers can define commands", [])
+  /// Throws if the running code must not add or remove commands and change handlers.
+  func checkHooks() throws {
+    if let run = self.writingRun {
+      try run.checkWriting()
+    } else if self.scope == nil {
+      throw RuntimeError.custom("error", "only initializers, and programs that can change the " +
+                                  "workbook, can add or remove commands and change handlers", [])
     }
-    if !self.commands.contains(command) {
-      self.commands.append(command)
-    }
-    self.commandProcedures.define(self.symbol(for: command), as: .procedure(procedure))
   }
 
-  func procedure(of command: WorkbookCommand) -> Procedure? {
-    guard self.commands.contains(command),
-          case .some(.procedure(let procedure)) =
-            self.commandProcedures[self.symbol(for: command)] else {
-      return nil
+  /// The sheet whose commands code means that does not name a sheet; nil for the commands of the
+  /// workbook. Formulas and programs of tables belong to a sheet.
+  var commandSheet: SheetID? {
+    if let scope = self.scope, !(self.writingRun?.isComputingFormula ?? false) {
+      switch scope {
+        case .workbook:
+          return nil
+        case .sheet(let id):
+          return id
+      }
     }
-    return procedure
+    return (self.engine.cs.currentSheet as? EngineSheet)?.id
   }
 
-  private func symbol(for command: WorkbookCommand) -> Symbol {
-    return self.symbol((command.sheet?.name ?? "") + "/" + command.name)
-  }
-
-  /// Calls `procedure`, which may change `workbook`, the current content of the document, with
-  /// `sheet` as the current sheet. Returns the run, or throws if the program has failed. Then, its
-  /// changes are taken back.
-  func perform(_ procedure: Procedure,
-               _ arguments: Exprs = [],
+  /// Calls procedures one after the other, which may change `workbook`, the current content of the
+  /// document. `sheet` is the current sheet, and `scope` tells to what the procedures belong.
+  /// Returns the run, or throws if a procedure has failed. Then, all changes are taken back.
+  func perform(_ calls: [ProcedureCall.Call],
+               scope: ProgramScope,
                sheet: EngineSheet,
                workbook: Workbook,
                _ job: EvaluationJob) throws -> WorkbookRun {
@@ -352,12 +353,18 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       throw CancellationError()
     }
     let run = WorkbookRun(workbook, engine: self)
+    self.hooks.save()
     self.writingRun = run
-    let result = self.procedureCall.evaluate(sheet: sheet) { (procedure, arguments) }
+    self.scope = scope
+    var error: RuntimeError? = nil
+    for call in calls where error == nil && !job.isCancelled {
+      error = self.procedureCall.evaluate(call, sheet: sheet).error
+    }
     run.flush()
+    self.scope = nil
     self.writingRun = nil
-    if job.isCancelled || result.error != nil {
-      self.reset(from: run.workbook, to: run.original)
+    if job.isCancelled || error != nil {
+      self.discard(run)
     }
     // Formulas have failed if they needed a table that could not be loaded
     var changes = EngineChanges()
@@ -368,14 +375,20 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     guard !job.isCancelled else {
       throw CancellationError()
     }
-    if let error = result.error {
+    if let error {
       throw error
     }
     return run
   }
 
+  /// Takes back everything that the last run has changed.
+  func discard(_ run: WorkbookRun) {
+    self.hooks.restore()
+    self.reset(from: run.workbook, to: run.original)
+  }
+
   /// Changes the sheets from the content of `old` to that of `new`.
-  func reset(from old: Workbook, to new: Workbook) {
+  private func reset(from old: Workbook, to new: Workbook) {
     var changed: [SheetID: Set<CellPosition>] = [:]
     for sheet in self.sheets {
       let oldCells = old[sheet: sheet.id]?.cells ?? [:]

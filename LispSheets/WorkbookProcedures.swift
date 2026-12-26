@@ -74,7 +74,12 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("asset-names", self.assetNames))
     self.define(Procedure("asset-exists?", self.assetExists))
     self.define(Procedure("asset-read", self.assetRead))
-    self.define(Procedure("define-command", self.defineCommand))
+    self.define(Procedure("add-command!", self.addCommand))
+    self.define(Procedure("commands", self.commands))
+    self.define(Procedure("remove-command!", self.removeCommand))
+    self.define(Procedure("add-change-handler!", self.addChangeHandler))
+    self.define(Procedure("change-handlers", self.changeHandlers))
+    self.define(Procedure("remove-change-handler!", self.removeChangeHandler))
   }
 
   // MARK: - Arguments
@@ -93,8 +98,8 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   /// Returns the program that is running if it may write now.
   private func writingRun() throws -> WorkbookRun {
     guard let run = try self.engine().writingRun else {
-      throw self.failure("the workbook can only be changed by commands and by the procedure " +
-                           "populate of a sheet")
+      throw self.failure("the workbook can only be changed by commands, by change handlers " +
+                           "and by the procedure populate of a sheet")
     }
     try run.checkWriting()
     return run
@@ -477,8 +482,8 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   /// Layout and styles are only known to the document, and so to programs that may write.
   private func documentSheet(_ sheet: Expr) throws -> WorkbookSheet {
     guard let run = try self.engine().writingRun else {
-      throw self.failure("sizes and styles can only be read by commands and by the procedure " +
-                           "populate of a sheet")
+      throw self.failure("sizes and styles can only be read by commands, by change " +
+                           "handlers and by the procedure populate of a sheet")
     }
     return try run.content(of: self.sheet(sheet))
   }
@@ -590,13 +595,75 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
 
   // MARK: - Commands
 
-  private func defineCommand(_ name: Expr, _ procedure: Expr) throws -> Expr {
+  /// Returns the identity of a command. Without a sheet, it belongs to the workbook or the sheet to
+  /// which the running program belongs.
+  private func command(_ name: Expr, _ sheet: Expr?) throws -> WorkbookCommand {
+    return WorkbookCommand(name: try name.asString(), sheet: try self.commandSheet(sheet))
+  }
+
+  private func commandSheet(_ sheet: Expr?) throws -> SheetID? {
+    return try sheet.map { try self.sheet($0).id } ?? self.engine().commandSheet
+  }
+
+  /// `(add-command! name procedure [sheet])`
+  private func addCommand(_ name: Expr, _ procedure: Expr, _ sheet: Expr?) throws -> Expr {
+    try self.engine().checkHooks()
     let title = try name.asString()
     guard !title.allSatisfy(\.isWhitespace) else {
       throw self.failure("$0 cannot be the name of a command", name)
     }
-    try self.engine().defineCommand(title, procedure.asProcedure())
+    try self.engine().hooks.add(self.command(name, sheet), procedure.asProcedure())
     return .void
+  }
+
+  /// `(commands [sheet])` returns an association list of names and procedures.
+  private func commands(_ sheet: Expr?) throws -> Expr {
+    let hooks = try self.engine().hooks
+    let id = try self.commandSheet(sheet)
+    return .makeList(Exprs(hooks.commands.filter { $0.sheet == id }.compactMap { command in
+      hooks.procedure(of: command).map { .pair(.makeString(command.name), .procedure($0)) }
+    }))
+  }
+
+  /// `(remove-command! name [sheet])` returns `#f` if there is no command with this name.
+  private func removeCommand(_ name: Expr, _ sheet: Expr?) throws -> Expr {
+    try self.engine().checkHooks()
+    return .makeBoolean(try self.engine().hooks.remove(self.command(name, sheet)))
+  }
+
+  // MARK: - Change handlers
+
+  /// Returns the identity of the new handler.
+  private func addChangeHandler(_ sheet: Expr, _ range: Expr, _ procedure: Expr) throws -> Expr {
+    try self.engine().checkHooks()
+    let area = try self.area(sheet, range)
+    let id = try self.engine().hooks.addHandler(
+      for: ChangeHandler.Area(sheet: area.sheet.id, columns: area.columns, rows: area.rows),
+      range: range, procedure.asProcedure())
+    return .makeNumber(id)
+  }
+
+  /// `(change-handlers sheet [cell])` returns an association list, which maps the identities of the
+  /// handlers to pairs of a range and a procedure.
+  private func changeHandlers(_ sheet: Expr, _ cell: Expr?) throws -> Expr {
+    var handlers = try self.engine().hooks.handlers
+    if let cell {
+      let (sheet, pos) = try self.cell(sheet, cell)
+      handlers.removeAll { $0.area.sheet != sheet.id || !$0.area.contains(pos) }
+    } else {
+      let id = try self.sheet(sheet).id
+      handlers.removeAll { $0.area.sheet != id }
+    }
+    return .makeList(Exprs(handlers.map { handler in
+      .pair(.makeNumber(handler.id), .pair(handler.range, .procedure(handler.procedure)))
+    }))
+  }
+
+  /// Returns `#f` if the sheet has no handler with this identity.
+  private func removeChangeHandler(_ sheet: Expr, _ id: Expr) throws -> Expr {
+    try self.engine().checkHooks()
+    let id = try id.asInt()
+    return .makeBoolean(try self.engine().hooks.removeHandler(id, ofSheet: self.sheet(sheet).id))
   }
 }
 

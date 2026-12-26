@@ -26,6 +26,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Editing the records of CSV and SQLite tables in the app | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Buttons and a console for commands | Not implemented |
+| Change handlers, listing and removing commands | Implemented |
 | Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
 | Styles | Shown in the grid and written by programs; not editable in the app |
 
@@ -33,7 +34,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 
 | # | Question | Answer | Why |
 | --- | --- | --- | --- |
-| 1 | When may programs write cells? | In a sheet's `populate` procedure, and in commands the user starts. Not in formulas, and not at the top level of a program | Programs run each time a workbook opens. Top-level writes would overwrite the user's edits |
+| 1 | When may programs write cells? | In a sheet's `populate` procedure, in commands the user starts, and in change handlers. Not in formulas, and not at the top level of a program | Programs run each time a workbook opens. Top-level writes would overwrite the user's edits |
 | 2 | What happens to invalid table records? | They stay in the table, are marked in the interface, have the value false in the column `valid?`, and are listed by `table-invalid-rows` | Dropping records silently would hide errors in the data |
 | 3 | Which OS versions? | 27 or later | Apple's new `Document` protocol needs 27, and its predecessor is [no longer supported for new document types](https://developer.apple.com/documentation/swiftui/updating-your-document-based-app) |
 | 4 | File extension | `.lispsheets` | It matches the name of the app |
@@ -386,6 +387,9 @@ and call `populate` if the sheet has not been populated yet. It runs in these ca
 - **A sheet is duplicated.** The copy gets its own environment and runs its initializer. It takes
   over `isPopulated` from the original, so `populate` does not overwrite the copied cells.
 
+`populate` is a programmatic template for an empty sheet. So a sheet in which a cell has content is
+not populated, even if it never was before. Styles do not count.
+
 ### Loading tables
 
 LispKitCS asks a sheet for a table while a formula is being evaluated, and no code may run inside
@@ -416,7 +420,7 @@ a program may write.
 | Formulas, invariants, table programs | Yes | Error |
 | Initializers of the workbook and its sheets, and programs they load | Yes | Error |
 | `populate` procedure of a sheet | Yes | Yes |
-| Commands started by the user: menu, button, console | Yes | Yes |
+| Commands started by the user: menu, button, console; change handlers | Yes | Yes |
 
 - A write takes effect at once, and later reads of the same program see it. Formulas that depend on
   the cell become pending.
@@ -445,7 +449,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `asset-read`; not implemented yet: `asset-path`, `asset-write!`, `asset-delete!` |
-| Commands | `define-command` (a name for the menu and a procedure without arguments), only in initializers |
+| Commands | `add-command!` (a name for the menu and a procedure without arguments); procedures for listing and removing commands, and for change handlers: see below |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
 they cannot create, change or delete table definitions.
@@ -465,11 +469,91 @@ sheet.
   (range-style-update! sheet "A1:B1" '((bold . #t) (background . "#DDEBF7")))
   (cell-formula-set! sheet "B2" "sum(self.Sales.amount)"))
 
-(define-command "Mark large totals"
+(add-command! "Mark large totals"
   (lambda ()
     (if (> (cell-ref #f 1 1) 1000)
         (cell-style-update! #f "B2" '((color . "#C00000"))))))
 ```
+
+### Change handlers
+
+Formulas and tables already follow changed cells, but they cannot write. A change handler is a
+procedure that may write and that the app calls after the user has edited cells, for example to
+enter the date in column C when someone fills in column B. Usually, an initializer adds it:
+
+```scheme
+;; `cells` is the list of the changed cells
+(define (enter-date sheet cells)
+  (for-each (lambda (cell)
+              (cell-set! sheet (cell-id sheet 2 (cell-id-row cell)) (date-time)))
+            cells))
+
+(add-change-handler! #f "B*" enter-date)
+```
+
+| Procedure | Description |
+| --- | --- |
+| `(add-change-handler! sheet range proc)` | Adds a handler and returns its identity, an integer. Several handlers can cover the same cell |
+| `(change-handlers sheet [cell])` | An association list of the handlers that a change of this cell triggers, or of all handlers of the sheet. It maps identities to pairs of a range and a procedure, in the order in which the handlers run |
+| `(remove-change-handler! sheet id)` | Removes a handler. Returns `#f` if there is none with this identity |
+
+- **Who can call them.** Initializers and programs that may write, so a command can switch a handler
+  on or off. Formulas can only call `change-handlers`.
+- **Lifetime.** Handlers belong to the running programs and are not saved. Run Programs and opening
+  the workbook start without handlers, so an initializer does not add them twice. Handlers that a
+  command has added are gone then. Deleting a sheet removes its handlers.
+- **Identities** are unique in the workbook and are not used again until the programs run again.
+- **Changes by a handler.** If a handler adds or removes handlers, this takes effect with the next
+  edit. If a command or handler fails, the handlers are as before. Undo does not change them.
+
+Rules:
+
+- **What triggers it.** Only direct edits: the user types into cells of the range, clears them or,
+  once the app has it, pastes into them. Changes by a program are not direct edits, even if the user
+  has started it, such as a command. New results of formulas, changed styles, inserted or deleted
+  rows and columns, undo and redo do not trigger it.
+- **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
+  cannot call each other endlessly.
+- **One call per edit.** The handler gets two arguments: the sheet, and a list of the changed cells
+  in its range. So the same procedure can be a handler of several sheets. If several handlers match,
+  they run in the order in which they were added.
+- **Level.** A handler always belongs to one sheet, which is the current sheet while it runs. The
+  workbook's initializer can add handlers to several sheets with a loop over `(workbook-sheets)`.
+- **Writing.** A handler can do what a command can, with the same limits.
+- **Undo.** The edit and everything that its handlers write are one undo step. The exception are
+  several edits before the handlers can run, e.g. while the initializers run: then, what the handlers
+  write are separate steps.
+- **Errors.** If a handler fails or is stopped, the writes of all handlers of this edit are
+  discarded. The edit stays, and the app shows the error.
+- **Trust.** Handlers do not run in a workbook that is not trusted.
+- **Typing while a handler runs.** The app accepts further edits, shows them at once, and applies
+  them when the handler has ended. Then, they can trigger handlers, too.
+- **Indicator.** If a handler takes longer than a moment, the formula bar shows a progress
+  indicator. Stop ends the handler.
+- **Moved ranges.** The range is text in a program, so it does not follow when the user inserts or
+  deletes rows or columns, like all other references in programs. Whole columns avoid most problems.
+- **Old contents.** The handler does not get what the cells contained before the edit. This can be
+  added later as an optional third argument.
+- **New sheets.** A loop in the workbook's initializer does not reach sheets that the user adds
+  later. The user has to run the programs again.
+
+### Managing commands
+
+Commands get procedures like those for change handlers. The name of a command is its identity, so
+adding a command with a name that exists replaces it.
+
+| Procedure | Description |
+| --- | --- |
+| `(add-command! name proc [sheet])` | Adds or replaces a command |
+| `(commands [sheet])` | An association list of names and procedures, in the order of the menu |
+| `(remove-command! name [sheet])` | Removes a command. Returns `#f` if there is none with this name |
+
+- **Level.** With a sheet, they apply to the commands of this sheet. Without one, they apply to the
+  level of the running program: the workbook for its initializer and its commands, otherwise the
+  sheet to which the program belongs.
+- **Who can call them.** As for handlers: initializers and programs that may write; `commands` can be
+  called by all code. So a command can add others or remove itself, e.g. after a setup.
+- **Lifetime.** As for handlers: commands are not saved, and Run Programs starts without any.
 
 ### Programs and asset files
 

@@ -9,7 +9,7 @@ import LispKit
 import LispKitCS
 @testable import LispSheets
 
-/// Tests of `(lispsheets workbook)`, of commands and of `populate`
+/// Tests of `(lispsheets workbook)`, of commands, change handlers and `populate`
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct WorkbookProceduresTests {
@@ -59,7 +59,7 @@ struct WorkbookProceduresTests {
   private func run(_ body: String,
                    _ cells: [String: String] = [:]) async throws -> WorkbookModel {
     let model = try await self.makeModel(
-      try self.makeWorkbook(cells, initializer: "(define-command \"Test\" (lambda () \(body)))"))
+      try self.makeWorkbook(cells, initializer: "(add-command! \"Test\" (lambda () \(body)))"))
     #expect(model.outcome.sheets.values.compactMap(\.error) == [])
     try await self.runCommand(model)
     return model
@@ -139,7 +139,9 @@ struct WorkbookProceduresTests {
     "(range-set! #f \"A1:B2\" '((1 2)))", "(range-fill! #f \"A*\" 1)",
     "(cell-formula-set! #f \"A1\" \"1 +\")", "(cell-style-update! #f \"A1\" '((bald . #t)))",
     "(cell-style-update! #f \"A1\" '((color . \"red\")))", "(rows-insert! #f -1)",
-    "(asset-read \"x\")", "(table-refresh! #f \"T\")", "(define-command \"x\" (lambda () 1))"
+    "(asset-read \"x\")", "(table-refresh! #f \"T\")", "(add-command! \" \" (lambda () 1))",
+    "(add-change-handler! #f \"foo\" (lambda (sheet cells) 1))",
+    "(add-change-handler! #f \"A1\" 1)", "(remove-change-handler! #f \"A1\")"
   ])
   func reportsErrors(_ code: String) async throws {
     let model = try await self.run("(cell-set! #f \"B1\" 2) \(code)", ["A1": "1", "B1": "1"])
@@ -251,13 +253,13 @@ struct WorkbookProceduresTests {
   @Test func programsReadTables() async throws {
     var workbook = try self.makeWorkbook(["A1": "n", "A2": "1", "A3": "-2", "A4": "3"],
                                          initializer: """
-      (define-command "Test"
+      (add-command! "Test"
         (lambda ()
           (cell-set! #f "C1" (list (table-names #f) (table-schema #f "T")
                                    (table-valid? #f "T") (table-invalid-rows #f "T")))))
-      (define-command "Change"
+      (add-command! "Change"
         (lambda () (cell-set! #f "A3" 2)))
-      (define-command "Change and read"
+      (add-command! "Change and read"
         (lambda () (cell-set! #f "A3" -2) (table-valid? #f "T")))
       """)
     workbook.sheets[0].cells[try self.position("D1")] =
@@ -281,6 +283,27 @@ struct WorkbookProceduresTests {
     #expect(try self.text("D1", model) == "#t")
   }
 
+  @Test func commandsRefreshTables() async throws {
+    var workbook = try self.makeWorkbook(["A1": "=sum(self.T.n)"], initializer: """
+      (define count 0)
+      (define (count-table) (make-table '("n") (list (list count))))
+      (add-command! "Count" (lambda () (set! count (+ count 1))))
+      (add-command! "Refresh" (lambda () (table-refresh! #f "T")))
+      """)
+    workbook.sheets[0].tables = [
+      TableDefinition(name: "T", source: .program("(count-table)", syntax: .lispkit))
+    ]
+    let model = try await self.makeModel(workbook)
+    #expect(try self.text("A1", model) == "0")
+    // The app does not know that the table depends on a variable
+    try await self.runCommand(model)
+    #expect(try self.text("A1", model) == "0")
+    try await self.runCommand(model, 1)
+    #expect(model.commandError == nil)
+    #expect(try self.text("A1", model) == "1")
+    #expect(model.undoManager?.canUndo == false)
+  }
+
   @Test func programsReadAssets() throws {
     var workbook = try self.makeWorkbook(["A1": "@=(asset-names)",
                                           "A2": "@=(utf8->string (asset-read \"a.txt\"))",
@@ -302,7 +325,7 @@ struct WorkbookProceduresTests {
     let model = try await self.makeModel(try self.makeWorkbook(
       ["A1": "@=(cell-set! #f \"B1\" 1)", "A2": "@=(write-b1)"], initializer: """
         (define (write-b1) (cell-set! #f "B1" 2))
-        (define-command "Test" (lambda () (cell-ref #f 0 1)))
+        (add-command! "Test" (lambda () (cell-ref #f 0 1)))
         (cell-set! #f "B1" 3)
         """))
     let id = model.workbook.sheets[0].id
@@ -350,10 +373,10 @@ struct WorkbookProceduresTests {
 
   @Test func commandsBelongToTheWorkbookOrToASheet() async throws {
     var workbook = try self.makeWorkbook(
-      initializer: "(define-command \"Mark\" (lambda () (cell-set! #f \"A1\" \"sheet\")))")
+      initializer: "(add-command! \"Mark\" (lambda () (cell-set! #f \"A1\" \"sheet\")))")
     workbook.initializer.syntax = .lispkit
     workbook.initializer.source =
-      "(define-command \"Mark\" (lambda () (cell-set! #f \"A1\" \"workbook\")))"
+      "(add-command! \"Mark\" (lambda () (cell-set! #f \"A1\" \"workbook\")))"
     let model = try await self.makeModel(workbook)
     let ids = model.workbook.sheets.map(\.id)
     #expect(model.commands == [WorkbookCommand(name: "Mark", sheet: nil),
@@ -372,7 +395,7 @@ struct WorkbookProceduresTests {
   @Test func stoppedCommandsChangeNothing() async throws {
     let model = try await self.makeModel(try self.makeWorkbook(["A1": "1", "B1": "=A1"],
                                                                initializer: """
-      (define-command "Endless"
+      (add-command! "Endless"
         (lambda () (cell-set! #f "A1" 2) (let loop () (loop))))
       """))
     let command = try #require(model.commands.first)
@@ -393,7 +416,7 @@ struct WorkbookProceduresTests {
   @Test func changesOfTheUserWinAgainstCommands() async throws {
     let model = try await self.makeModel(try self.makeWorkbook(["A1": "1", "B1": "=A1"],
                                                                initializer: """
-      (define-command "Slow"
+      (add-command! "Slow"
         (lambda ()
           (cell-set! #f "A1" 2)
           (let loop ((i 0)) (if (< i 1000000) (loop (+ i 1))))))
@@ -406,6 +429,241 @@ struct WorkbookProceduresTests {
     #expect(model.workbook.sheets.count == 3)
     #expect(try self.input("A1", model) == "1")
     #expect(try self.text("B1", model) == "1")
+  }
+
+  @Test func programsManageCommands() async throws {
+    var workbook = try self.makeWorkbook(["A1": "@=(map car (commands))"], initializer: """
+      (add-command! "Sheet" (lambda ()
+        (add-command! "New" (lambda () 1))
+        (cell-set! #f "B1" (map car (commands)))
+        (cell-set! #f "B2" (list (remove-command! "Sheet") (remove-command! "Sheet")))))
+      """)
+    workbook.initializer.syntax = .lispkit
+    workbook.initializer.source = """
+      (add-command! "All" (lambda ()
+        (cell-set! #f "B3" (map car (commands)))
+        (cell-set! #f "B4" (map car (commands #f)))))
+      (add-command! "Other" (lambda () 1) (workbook-sheet "Other"))
+      (add-command! "Fail" (lambda () (remove-command! "All") (error "failed")))
+      """
+    let model = try await self.makeModel(workbook)
+    let ids = model.workbook.sheets.map(\.id)
+    #expect(model.commands == [WorkbookCommand(name: "All", sheet: nil),
+                               WorkbookCommand(name: "Other", sheet: ids[1]),
+                               WorkbookCommand(name: "Fail", sheet: nil),
+                               WorkbookCommand(name: "Sheet", sheet: ids[0])])
+    #expect(try self.text("A1", model) == "(Sheet)")
+    try await self.runCommand(model, 0)
+    #expect(try self.text("B3", model) == "[\"All\", \"Fail\"]")
+    #expect(try self.text("B4", model) == "[\"Sheet\"]")
+    try await self.runCommand(model, 2)
+    #expect(model.commandError?.command == "Fail")
+    #expect(model.commands.count == 4)
+    try await self.runCommand(model, 3)
+    #expect(try self.text("B1", model) == "[\"Sheet\", \"New\"]")
+    #expect(try self.text("B2", model) == "[true, false]")
+    #expect(model.commands.map(\.name) == ["All", "Other", "Fail", "New"])
+  }
+
+  // MARK: - Change handlers
+
+  /// Edits a cell of the first sheet like the user.
+  private func edit(_ name: String,
+                    _ input: String,
+                    _ model: WorkbookModel) async throws {
+    try model.setCell(input, at: self.position(name), sheet: model.workbook.sheets[0].id)
+    await model.waitUntilIdle()
+  }
+
+  @Test func handlersRunAfterEdits() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(
+      ["B2": "1", "C2": "0", "D2": "=C2 + 1"], initializer: """
+      (add-change-handler! #f "B*" (lambda (sheet cells)
+        (for-each (lambda (cell)
+                    (cell-set! sheet (cell-id sheet 2 (cell-id-row cell)) (* 10 (cell-ref cell))))
+                  cells)))
+      (add-change-handler! #f "B2:C3" (lambda (sheet cells)
+        (cell-set! sheet "E1" (list (cell-ref #f 2 1) (map cell-name cells)))))
+      """))
+    let original = model.workbook
+    try await self.edit("A1", "5", model)
+    #expect(try self.input("E1", model) == nil)
+    model.undoManager?.undo()
+    await model.waitUntilIdle()
+    #expect(model.workbook == original)
+    try await self.edit("B2", "7", model)
+    #expect(model.commandError == nil)
+    #expect(!model.isRunningHandler)
+    #expect(try self.text("C2", model) == "70")
+    #expect(try self.text("D2", model) == "71")
+    #expect(try self.text("E1", model) == "[70, [\"B2\"]]")
+    let changed = model.workbook
+    // The edit and the changes of the handlers are one step, and undo calls no handlers
+    #expect(model.undoManager?.undoActionName == "Edit Cell")
+    model.undoManager?.undo()
+    await model.waitUntilIdle()
+    #expect(model.workbook == original)
+    #expect(try self.text("D2", model) == "1")
+    #expect(model.undoManager?.canUndo == false)
+    model.undoManager?.redo()
+    await model.waitUntilIdle()
+    #expect(model.workbook == changed)
+    #expect(try self.text("D2", model) == "71")
+    #expect(model.undoManager?.canRedo == false)
+  }
+
+  /// Rows cannot be undone cell by cell.
+  @Test func handlersCanInsertRows() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(["A1": "1", "A2": "=A1"],
+                                                               initializer: """
+      (add-change-handler! #f "A1" (lambda (sheet cells) (rows-insert! sheet 1)))
+      """))
+    let original = model.workbook
+    try await self.edit("A1", "2", model)
+    #expect(try self.input("A3", model) == "=A1")
+    #expect(try self.text("A3", model) == "2")
+    model.undoManager?.undo()
+    await model.waitUntilIdle()
+    #expect(model.workbook == original)
+    #expect(try self.text("A2", model) == "1")
+    #expect(model.undoManager?.canUndo == false)
+  }
+
+  /// An action of an edit without changes by a handler has to stay.
+  @Test func editsWithoutChangesByHandlersCanBeUndone() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(["A1": "1"], initializer: """
+      (add-change-handler! #f "A1" (lambda (sheet cells) 1))
+      """))
+    try await self.edit("A1", "2", model)
+    try await self.edit("A1", "3", model)
+    model.undoManager?.undo()
+    await model.waitUntilIdle()
+    #expect(try self.input("A1", model) != "3")
+    model.undoManager?.redo()
+    await model.waitUntilIdle()
+    #expect(try self.input("A1", model) == "3")
+  }
+
+  @Test func programsDoNotCallHandlers() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(initializer: """
+      (add-change-handler! #f "A*" (lambda (sheet cells)
+        (cell-set! sheet "A2" (+ 1 (cell-ref #f 0 0)))))
+      (add-command! "Test" (lambda () (cell-set! #f "A1" 1)))
+      """))
+    try await self.runCommand(model)
+    #expect(try self.input("A2", model) == nil)
+    try await self.edit("A1", "5", model)
+    #expect(try self.input("A2", model) == "6")
+  }
+
+  @Test func programsManageHandlers() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(
+      ["D1": "@=(map car (change-handlers #f))",
+       "D2": "@=(map cadr (change-handlers #f \"A1\"))",
+       "D3": "@=(add-change-handler! #f \"A1\" (lambda (sheet cells) 1))"], initializer: """
+        (define own (add-change-handler! #f "A*" (lambda (sheet cells)
+          (cell-set! sheet "B1" "called")
+          (remove-change-handler! sheet own))))
+        (add-change-handler! #f "*2" (lambda (sheet cells) 1))
+        (add-change-handler! (workbook-sheet "Other") "A1" (lambda (sheet cells)
+          (cell-set! sheet "B1" "other")))
+        (add-command! "Fail" (lambda ()
+          (add-change-handler! #f "A1" (lambda (sheet cells) (cell-set! #f "C1" "wrong")))
+          (error "failed")))
+        (add-command! "Remove" (lambda ()
+          (cell-set! #f "C2" (list (remove-change-handler! #f 3) (remove-change-handler! #f 2)
+                                   (remove-change-handler! #f 2)))))
+        """))
+    let ids = model.workbook.sheets.map(\.id)
+    #expect(model.outcome.sheets[ids[0]]?.error == nil)
+    #expect(try self.text("D1", model) == "(1 2)")
+    #expect(try self.text("D2", model) == "(A*)")
+    #expect(model.state(of: try self.position("D3"), sheet: ids[0])?.error != nil)
+    try await self.runCommand(model, 0)
+    #expect(model.commandError != nil)
+    try await self.edit("A1", "1", model)
+    #expect(try self.input("B1", model) == "called")
+    #expect(try self.input("C1", model) == nil)
+    // The handler has removed itself
+    try await self.edit("B1", "", model)
+    try await self.edit("A1", "2", model)
+    #expect(try self.input("B1", model) == nil)
+    try model.setCell("1", at: self.position("A1"), sheet: ids[1])
+    await model.waitUntilIdle()
+    #expect(try self.input("B1", model, sheet: 1) == "other")
+    try await self.runCommand(model, 1)
+    #expect(try self.text("C2", model) == "[false, true, false]")
+  }
+
+  @Test func failedHandlersKeepTheEdit() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(["A1": "1"], initializer: """
+      (add-change-handler! #f "A1" (lambda (sheet cells) (cell-set! sheet "B1" "first")))
+      (add-change-handler! #f "A1" (lambda (sheet cells) (error "no luck")))
+      """))
+    try await self.edit("A1", "2", model)
+    #expect(model.commandError?.command == nil)
+    #expect(model.commandError?.message.contains("no luck") == true)
+    #expect(try self.input("A1", model) == "2")
+    #expect(try self.input("B1", model) == nil)
+    #expect(try self.text("B1", model) == nil)
+    model.undoManager?.undo()
+    await model.waitUntilIdle()
+    #expect(try self.input("A1", model) == "1")
+  }
+
+  /// A handler that runs for a while when A1 is edited
+  private static let slowHandler = """
+    (add-change-handler! #f "A*" (lambda (sheet cells)
+      (cell-set! sheet "B1" (+ 1 (cell-ref #f 0 0)))
+      (cell-set! sheet "B2" (map cell-name cells))
+      (let loop ((i 0)) (if (< i 1000000) (loop (+ i 1))))))
+    """
+
+  @Test func editsWaitForHandlers() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(["C1": "=A2"],
+                                                               initializer: Self.slowHandler))
+    let id = model.workbook.sheets[0].id
+    try model.setCell("1", at: self.position("A1"), sheet: id)
+    #expect(model.isRunningHandler)
+    try model.setCell("2", at: self.position("A2"), sheet: id)
+    try model.setCell("3", at: self.position("B1"), sheet: id)
+    try model.setCell("4", at: self.position("B1"), sheet: id)
+    // They are shown, but not in the document yet
+    #expect(try self.input("A2", model) == nil)
+    #expect(try model.input(at: self.position("A2"), sheet: id) == "2")
+    #expect(try model.input(at: self.position("B1"), sheet: id) == "4")
+    #expect(try self.text("A2", model) == "2")
+    await model.waitUntilIdle()
+    #expect(try self.input("A1", model) == "1")
+    #expect(try self.input("A2", model) == "2")
+    #expect(try self.text("B2", model) == "[\"A2\"]")
+    #expect(try self.input("B1", model) == "4")
+    #expect(try self.text("C1", model) == "2")
+    #expect(model.commandError == nil)
+  }
+
+  @Test func undoWhileAHandlerRuns() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(initializer: Self.slowHandler))
+    try model.setCell("1", at: self.position("A1"), sheet: model.workbook.sheets[0].id)
+    // Lets the undo manager close the group of the edit
+    try await Task.sleep(for: .milliseconds(20))
+    #expect(model.isRunningHandler)
+    model.undoManager?.undo()
+    await model.waitUntilIdle()
+    #expect(model.workbook.sheets[0].cells.isEmpty)
+    #expect(model.states[model.workbook.sheets[0].id]?.isEmpty ?? true)
+    #expect(model.commandError == nil)
+  }
+
+  @Test func editsWhileProgramsRunCallHandlers() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(initializer: """
+      (let loop ((i 0)) (if (< i 1000000) (loop (+ i 1))))
+      (add-change-handler! #f "A1" (lambda (sheet cells) (cell-set! sheet "B1" "called")))
+      """))
+    try await model.runPrograms()
+    #expect(model.activity == .runningPrograms)
+    try await self.edit("A1", "1", model)
+    #expect(try self.input("B1", model) == "called")
   }
 
   // MARK: - Populating sheets
@@ -428,6 +686,19 @@ struct WorkbookProceduresTests {
     try await model.runPrograms()
     await model.waitUntilIdle()
     #expect(try self.input("B1", model) == "5")
+  }
+
+  @Test func populatesOnlySheetsWithoutContents() async throws {
+    let source = "(define (populate sheet) (cell-set! sheet \"B1\" 1))"
+    let model = try await self.makeModel(try self.makeWorkbook(["A1": "x"], initializer: source))
+    #expect(!model.workbook.sheets[0].isPopulated)
+    #expect(try self.input("B1", model) == nil)
+    // Styles are not contents
+    var workbook = try self.makeWorkbook(initializer: source)
+    workbook.sheets[0].cells[try self.position("A1")] = Cell(style: CellStyle(bold: true))
+    let other = try await self.makeModel(workbook)
+    #expect(other.workbook.sheets[0].isPopulated)
+    #expect(try self.input("B1", other) == "1")
   }
 
   @Test func populatesNewSheets() async throws {
