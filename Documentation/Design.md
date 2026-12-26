@@ -26,7 +26,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Editing the records of CSV and SQLite tables in the app | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Buttons and a console for commands | Not implemented |
-| Change handlers, listing and removing commands | Agreed, not implemented |
+| Change handlers, listing and removing commands | Implemented |
 | Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
 | Styles | Shown in the grid and written by programs; not editable in the app |
 
@@ -34,7 +34,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 
 | # | Question | Answer | Why |
 | --- | --- | --- | --- |
-| 1 | When may programs write cells? | In a sheet's `populate` procedure, and in commands the user starts. Not in formulas, and not at the top level of a program | Programs run each time a workbook opens. Top-level writes would overwrite the user's edits |
+| 1 | When may programs write cells? | In a sheet's `populate` procedure, in commands the user starts, and in change handlers. Not in formulas, and not at the top level of a program | Programs run each time a workbook opens. Top-level writes would overwrite the user's edits |
 | 2 | What happens to invalid table records? | They stay in the table, are marked in the interface, have the value false in the column `valid?`, and are listed by `table-invalid-rows` | Dropping records silently would hide errors in the data |
 | 3 | Which OS versions? | 27 or later | Apple's new `Document` protocol needs 27, and its predecessor is [no longer supported for new document types](https://developer.apple.com/documentation/swiftui/updating-your-document-based-app) |
 | 4 | File extension | `.lispsheets` | It matches the name of the app |
@@ -388,7 +388,7 @@ and call `populate` if the sheet has not been populated yet. It runs in these ca
   over `isPopulated` from the original, so `populate` does not overwrite the copied cells.
 
 `populate` is a programmatic template for an empty sheet. So a sheet in which a cell has content is
-not populated, even if it never was before. Styles do not count. *(Agreed, not implemented yet.)*
+not populated, even if it never was before. Styles do not count.
 
 ### Loading tables
 
@@ -449,7 +449,8 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `asset-read`; not implemented yet: `asset-path`, `asset-write!`, `asset-delete!` |
-| Commands | `add-command!` (a name for the menu and a procedure without arguments), only in initializers |
+| Commands | `add-command!` (a name for the menu and a procedure without arguments), `commands`, `remove-command!` |
+| Change handlers | `add-change-handler!`, `change-handlers`, `remove-change-handler!` |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
 they cannot create, change or delete table definitions.
@@ -476,8 +477,6 @@ sheet.
 ```
 
 ### Change handlers
-
-*This section is agreed, but not implemented yet.*
 
 Formulas and tables already follow changed cells, but they cannot write. A change handler is a
 procedure that may write and that the app calls after the user has edited cells, for example to
@@ -506,7 +505,7 @@ enter the date in column C when someone fills in column B. Usually, an initializ
   command has added are gone then. Deleting a sheet removes its handlers.
 - **Identities** are unique in the workbook and are not used again until the programs run again.
 - **Changes by a handler.** If a handler adds or removes handlers, this takes effect with the next
-  edit. If a command or handler fails, the handlers are as before.
+  edit. If a command or handler fails, the handlers are as before. Undo does not change them.
 
 Rules:
 
@@ -538,9 +537,6 @@ Rules:
   later. The user has to run the programs again.
 
 ### Managing commands
-
-*This section is agreed, but only `add-command!` without a sheet, called by an initializer, is
-implemented yet.*
 
 Commands get procedures like those for change handlers. The name of a command is its identity, so
 adding a command with a name that exists replaces it.

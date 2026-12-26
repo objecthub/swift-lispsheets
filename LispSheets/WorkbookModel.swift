@@ -19,6 +19,9 @@ import Observation
 /// repeated. Sheets and programs can be changed in the same way. Only inserting and deleting
 /// rows and columns waits until the engine is free, since it finds the references of formulas.
 ///
+/// After an edit of the user, the change handlers for the cell run. What the user enters meanwhile
+/// waits until they have ended.
+///
 /// Every change of the document registers an action with `undoManager`. The system also relies
 /// on this to know that the document has to be saved.
 ///
@@ -101,10 +104,44 @@ final class WorkbookModel {
     }
   }
 
-  /// The failure of a command, to be shown to the user
+  /// The failure of a command or a change handler, to be shown to the user
   nonisolated struct CommandError: Hashable {
-    let command: String
+    /// The name of the command; nil for a change handler
+    let command: String?
     let message: String
+  }
+
+  /// An edit of a cell by the user that can call change handlers. If they write, the edit and what
+  /// they have written become a single undo step. So the action for undoing the edit has this
+  /// object as its target, which allows replacing it.
+  private final class Edit {
+    let pos: CellPosition
+    let sheet: SheetID
+    let content: CellContent?
+    let actionName: String
+    /// The document before the edit, until its change handlers have run
+    var previous: Revision?
+    /// The version of the document after the edit
+    var version = 0
+
+    init(_ pos: CellPosition,
+         sheet: SheetID,
+         content: CellContent?,
+         actionName: String,
+         previous: Revision) {
+      self.pos = pos
+      self.sheet = sheet
+      self.content = content
+      self.actionName = actionName
+      self.previous = previous
+    }
+  }
+
+  /// What the user has entered while a change handler was running
+  private struct WaitingEdit {
+    let pos: CellPosition
+    let sheet: SheetID
+    let content: CellContent?
   }
 
   /// The content of the document
@@ -134,14 +171,21 @@ final class WorkbookModel {
   /// The outcome of the last run of the programs
   private(set) var outcome = EngineWorkbook.Outcome()
 
-  /// The commands that the initializers have defined
+  /// The commands that programs have added
   private(set) var commands: [WorkbookCommand] = []
 
-  /// Why the last command has failed; the interface sets it to nil when the user has seen it
+  /// Why the last command or change handler has failed; the interface sets it to nil when the user
+  /// has seen it
   var commandError: CommandError? = nil
 
   /// Is a program running that can change the document when it ends?
   private(set) var isWriting = false
+
+  /// Is that program a change handler? Meanwhile, cells can still be edited.
+  private(set) var isRunningHandler = false
+
+  /// Edits that the document gets when the running change handler has ended
+  private var waitingEdits: [WaitingEdit] = []
 
   /// Did the code of programs or libraries change since they ran?
   private(set) var needsRun = false
@@ -190,6 +234,15 @@ final class WorkbookModel {
   /// Sheets whose initializer has run and whose procedure `populate` runs next
   @ObservationIgnored private var unpopulated: [SheetID] = []
 
+  /// The areas whose edits call change handlers
+  @ObservationIgnored private var handlerAreas: [ChangeHandler.Area] = []
+
+  /// Edits whose change handlers run next. The document contains them already.
+  @ObservationIgnored private var edits: [Edit] = []
+
+  /// The targets of the actions that undo edits
+  @ObservationIgnored private let undoableEdits = NSHashTable<Edit>.weakObjects()
+
   /// Actions waiting for the engine, in the order in which they were requested
   @ObservationIgnored private var waiting: [() -> Void] = []
   @ObservationIgnored private var isRunningActions = false
@@ -235,6 +288,11 @@ final class WorkbookModel {
   func reload(_ workbook: Workbook, results: [SheetID: SheetResults] = [:]) {
     let code = self.code
     self.undoManager?.removeAllActions(withTarget: self)
+    for edit in self.undoableEdits.allObjects {
+      self.undoManager?.removeAllActions(withTarget: edit)
+    }
+    self.edits = []
+    self.waitingEdits = []
     self.assets.reset()
     self.workbook = workbook
     self.showWorkbook(results: results)
@@ -448,6 +506,9 @@ final class WorkbookModel {
   func input(at pos: CellPosition, sheet id: SheetID) -> String? {
     // This also makes views depend on the workbook if the text is known
     let content = self.workbook[sheet: id]?.cells[pos]?.content
+    if let edit = self.waitingEdit(at: pos, sheet: id) {
+      return edit.content?.input
+    }
     if let last = self.lastInput, last.pos == pos && last.sheet == id {
       return last.text
     }
@@ -467,9 +528,22 @@ final class WorkbookModel {
     try self.setContent(try CellContent(input: input), at: pos, sheet: id)
   }
 
+  /// Changes the content of a cell for the user. If a program has added change handlers for the
+  /// cell, they run next. While a change handler is running, the edit is only shown; the document
+  /// gets it afterwards.
   func setContent(_ content: CellContent?, at pos: CellPosition, sheet id: SheetID) throws {
     let index = try self.index(of: id)
     try self.checkUndamaged(.sheet(id))
+    if self.isRunningHandler {
+      let current = self.waitingEdit(at: pos, sheet: id).map(\.content) ??
+        self.workbook.sheets[index].cells[pos]?.content
+      guard content != current else {
+        return
+      }
+      self.waitingEdits.append(WaitingEdit(pos: pos, sheet: id, content: content))
+      self.states[id, default: [:]][pos] = content.map { WorkbookModel.preliminaryState(of: $0) }
+      return
+    }
     var cell = self.workbook.sheets[index].cells[pos] ?? Cell()
     guard cell.content != content else {
       return
@@ -478,28 +552,63 @@ final class WorkbookModel {
     guard !self.isWriting else {
       throw ModelError.programIsWriting
     }
+    let actionName = content == nil ? "Clear Cell" : "Edit Cell"
+    var edit: Edit? = nil
+    if self.canCallHandlers(pos, sheet: id) {
+      edit = Edit(pos, sheet: id, content: content, actionName: actionName,
+                  previous: self.revision)
+    }
     cell.content = content
-    self.replaceCells([pos: cell], ofSheet: id, content == nil ? "Clear Cell" : "Edit Cell")
+    self.replaceCells([id: [pos: cell]], actionName, edit: edit)
   }
 
-  /// Replaces cells of a sheet. An empty cell removes what is there. Unlike `change`, this does
-  /// not keep a copy of the whole sheet for undo.
-  private func replaceCells(_ cells: [CellPosition: Cell],
-                            ofSheet id: SheetID,
-                            _ actionName: String) {
-    guard let index = self.workbook.sheets.firstIndex(where: { $0.id == id }) else {
+  private func waitingEdit(at pos: CellPosition, sheet id: SheetID) -> WaitingEdit? {
+    return self.waitingEdits.last { $0.pos == pos && $0.sheet == id }
+  }
+
+  /// Could an edit of this cell call change handlers? While the programs run, they can still add
+  /// some.
+  private func canCallHandlers(_ pos: CellPosition, sheet id: SheetID) -> Bool {
+    return self.isTrusted && (self.activity == .runningPrograms ||
+      self.handlerAreas.contains { $0.sheet == id && $0.contains(pos) })
+  }
+
+  /// Replaces cells. An empty cell removes what is there. Unlike `change`, this does
+  /// not keep a copy of the whole sheet for undo. `edit` is given for an edit of the user that can
+  /// call change handlers.
+  private func replaceCells(_ cells: [SheetID: [CellPosition: Cell]],
+                            _ actionName: String,
+                            edit: Edit? = nil) {
+    var old: [SheetID: [CellPosition: Cell]] = [:]
+    for (id, cells) in cells {
+      guard let index = self.workbook.sheets.firstIndex(where: { $0.id == id }) else {
+        continue
+      }
+      for (pos, cell) in cells {
+        old[id, default: [:]][pos] = self.workbook.sheets[index].cells[pos] ?? Cell()
+        self.workbook.sheets[index].cells[pos] = cell.isEmpty ? nil : cell
+        let state = self.state(of: pos, sheet: id)
+        self.showEdited(pos, sheet: self.workbook.sheets[index],
+                        previous: CellState(text: state?.text ?? "", value: state?.value))
+      }
+    }
+    guard !old.isEmpty else {
       return
     }
-    var old: [CellPosition: Cell] = [:]
-    for (pos, cell) in cells {
-      old[pos] = self.workbook.sheets[index].cells[pos] ?? Cell()
-      self.workbook.sheets[index].cells[pos] = cell.isEmpty ? nil : cell
-      let state = self.state(of: pos, sheet: id)
-      self.showEdited(pos, sheet: self.workbook.sheets[index],
-                      previous: CellState(text: state?.text ?? "", value: state?.value))
-    }
-    self.registerUndo(actionName) { model in
-      model.replaceCells(old, ofSheet: id, actionName)
+    if let edit {
+      edit.version = self.version
+      self.edits.append(edit)
+      self.undoableEdits.add(edit)
+      self.undoManager?.registerUndo(withTarget: edit) { [weak self] _ in
+        self?.replaceCells(old, actionName)
+        // The undo manager does not retain its target, so this closure has to refer to it
+        withExtendedLifetime(edit) {}
+      }
+      self.undoManager?.setActionName(actionName)
+    } else {
+      self.registerUndo(actionName) { model in
+        model.replaceCells(old, actionName)
+      }
     }
     self.interruptRecalculation()
     self.runWaitingActions()
@@ -869,7 +978,8 @@ final class WorkbookModel {
         throw ModelError.unknownSheet
       }
       self.commandError = nil
-      self.startWriting(procedure, [], sheet: sheet, engine, command.name) { model, error in
+      self.startWriting([.procedure(procedure)], scope: .init(command.sheet), sheet: sheet, engine,
+                        command.name) { model, error in
         model.commandError = error.map { CommandError(command: command.name, message: $0) }
       }
     }
@@ -930,13 +1040,10 @@ final class WorkbookModel {
       return
     }
     self.isRunningActions = true
+    // The engine has to know the last edit before its change handlers run
     self.updateEngine()
-    while self.activity == .idle && !(self.unpopulated.isEmpty && self.waiting.isEmpty) {
-      if self.unpopulated.isEmpty {
-        self.waiting.removeFirst()()
-      } else {
-        self.populate(self.unpopulated.removeFirst())
-      }
+    while self.activity == .idle && self.runNextAction() {
+      self.updateEngine()
     }
     self.isRunningActions = false
     if self.activity == .idle && self.needsRecalculation {
@@ -948,6 +1055,24 @@ final class WorkbookModel {
       self.idleContinuations = []
       continuations.forEach { $0.resume() }
     }
+  }
+
+  /// Returns false if there is nothing to do.
+  private func runNextAction() -> Bool {
+    if !self.unpopulated.isEmpty {
+      self.populate(self.unpopulated.removeFirst())
+    } else if !self.edits.isEmpty {
+      self.runHandlers(for: self.edits.removeFirst())
+    } else if !self.waitingEdits.isEmpty {
+      let edit = self.waitingEdits.removeFirst()
+      // It fails if the sheet was deleted meanwhile
+      try? self.setContent(edit.content, at: edit.pos, sheet: edit.sheet)
+    } else if !self.waiting.isEmpty {
+      self.waiting.removeFirst()()
+    } else {
+      return false
+    }
+    return true
   }
 
   private func forgetEdits() {
@@ -1019,8 +1144,11 @@ final class WorkbookModel {
   /// Updates the states of changed cells and tables from the engine, which must be free.
   private func refresh() {
     self.refreshTableStates()
-    if let commands = self.engine?.commands, commands != self.commands {
-      self.commands = commands
+    if let hooks = self.engine?.hooks {
+      if hooks.commands != self.commands {
+        self.commands = hooks.commands
+      }
+      self.handlerAreas = hooks.handlers.map(\.area)
     }
     for sheet in self.engine?.sheets ?? [] where self.workbook[sheet: sheet.id] != nil {
       var states = self.states[sheet.id] ?? [:]
@@ -1056,6 +1184,7 @@ final class WorkbookModel {
     self.stopped = [:]
     self.unpopulated = []
     self.commands = []
+    self.handlerAreas = []
     self.outcome = EngineWorkbook.Outcome()
     self.needsRun = false
     self.loadError = nil
@@ -1086,18 +1215,19 @@ final class WorkbookModel {
     })
   }
 
-  /// Calls the procedure `populate` of a sheet if it was not populated yet. A sheet whose
-  /// initializer has failed is not populated, since its definitions may be incomplete.
+  /// Calls the procedure `populate` of a sheet if it was not populated yet and has no contents. A
+  /// sheet whose initializer has failed is not populated, since its definitions may be incomplete.
   private func populate(_ id: SheetID) {
     guard let engine = self.engine, let sheet = engine.sheet(id),
           let content = self.workbook[sheet: id], !content.isPopulated,
+          !content.cells.values.contains(where: { $0.content != nil }),
           !self.workbook.damagedParts.contains(.sheet(id)),
           self.outcome.sheets[id]?.error == nil,
           let procedure = engine.populateProcedure(of: sheet) else {
       return
     }
-    self.startWriting(procedure, [.object(sheet)], sheet: sheet, engine, "Populate Sheet",
-                      populates: true) { model, error in
+    self.startWriting([.procedure(procedure, [.object(sheet)])], scope: .sheet(id), sheet: sheet,
+                      engine, "Populate Sheet", populates: true) { model, error in
       if let error {
         model.outcome.sheets[id] = SchemeEngine.Evaluation(error: error)
       } else if model.workbook[sheet: id]?.isPopulated == false {
@@ -1106,28 +1236,66 @@ final class WorkbookModel {
     }
   }
 
+  /// Runs the change handlers for an edit. If the user has undone it or edited the cell again,
+  /// there is nothing left to handle.
+  private func runHandlers(for edit: Edit) {
+    guard let engine = self.engine, let sheet = engine.sheet(edit.sheet),
+          self.contains(edit) else {
+      edit.previous = nil
+      return
+    }
+    let calls = engine.hooks.handlers.compactMap { handler -> ProcedureCall.Call? in
+      guard handler.area.sheet == edit.sheet, handler.area.contains(edit.pos) else {
+        return nil
+      }
+      return .handler(handler.procedure, sheet: sheet, cells: [edit.pos])
+    }
+    guard !calls.isEmpty else {
+      edit.previous = nil
+      return
+    }
+    self.startWriting(calls, scope: .sheet(edit.sheet), sheet: sheet, engine, edit.actionName,
+                      edit: edit) { model, error in
+      edit.previous = nil
+      // An error is of no interest if the user has undone the edit meanwhile
+      if let error, model.contains(edit) {
+        model.commandError = CommandError(command: nil, message: error)
+      }
+    }
+    self.isRunningHandler = true
+  }
+
+  /// Does the document still contain what the user has entered?
+  private func contains(_ edit: Edit) -> Bool {
+    return self.workbook[sheet: edit.sheet].map {
+      $0.cells[edit.pos]?.content == edit.content
+    } ?? false
+  }
+
   /// Runs a program that can change the document. The document gets the changes when the program
   /// has ended, so that it is never saved with half of them. `completion` gets the error if the
-  /// program has failed.
-  private func startWriting(_ procedure: Procedure,
-                            _ arguments: Exprs,
+  /// program has failed. `edit` is given if the program consists of its change handlers.
+  private func startWriting(_ calls: [ProcedureCall.Call],
+                            scope: EngineWorkbook.ProgramScope,
                             sheet: EngineSheet,
                             _ engine: EngineWorkbook,
                             _ actionName: String,
                             populates: Bool = false,
+                            edit: Edit? = nil,
                             completion: @escaping (WorkbookModel, String?) -> Void) {
-    let program = WritingProgram(procedure, arguments, sheet: sheet, engine: engine,
+    let program = WritingProgram(calls, scope: scope, sheet: sheet, engine: engine,
                                  workbook: self.workbook)
     let version = self.version
     self.isWriting = true
     self.start(.runningPrograms, work: { program.run($0) }, update: { _ in }, completion: { model in
       model.isWriting = false
+      model.isRunningHandler = false
       var error = program.error
       if let run = program.result {
         if model.version == version {
-          model.commit(run, actionName, populated: populates ? sheet.id : nil)
+          model.commit(run, actionName, populated: populates ? sheet.id : nil, edit: edit)
         } else {
-          engine.reset(from: run.workbook, to: run.original)
+          engine.discard(run)
           error = ModelError.changedDuringRun.localizedDescription
         }
       }
@@ -1138,11 +1306,27 @@ final class WorkbookModel {
   }
 
   /// Takes over the changes of a program. The engine has them already.
-  private func commit(_ run: WorkbookRun, _ actionName: String, populated: SheetID?) {
+  private func commit(_ run: WorkbookRun,
+                      _ actionName: String,
+                      populated: SheetID?,
+                      edit: Edit?) {
     guard run.hasChanges || populated != nil else {
       return
     }
-    self.registerRestoring(self.revision, actionName)
+    if let edit, let previous = edit.previous, edit.version == self.version {
+      // A new action, rather than a changed one, also tells the system to save the document again
+      self.undoManager?.removeAllActions(withTarget: edit)
+      if let cells = WorkbookModel.cells(of: previous.workbook, replacedIn: run.workbook) {
+        // Users edit cells often, so the action should not keep a copy of the workbook
+        self.registerUndo(actionName) { model in
+          model.replaceCells(cells, actionName)
+        }
+      } else {
+        self.registerRestoring(previous, actionName)
+      }
+    } else {
+      self.registerRestoring(self.revision, actionName)
+    }
     var workbook = run.workbook
     if let index = workbook.sheets.firstIndex(where: { $0.id == populated }) {
       workbook.sheets[index].isPopulated = true
@@ -1161,6 +1345,26 @@ final class WorkbookModel {
         }
       }
     }
+  }
+
+  /// Returns the cells of `old` that are different in `new`, or nil if there are other changes.
+  private static func cells(of old: Workbook,
+                            replacedIn new: Workbook) -> [SheetID: [CellPosition: Cell]]? {
+    var rest = new
+    var replaced: [SheetID: [CellPosition: Cell]] = [:]
+    for (index, sheet) in new.sheets.enumerated() {
+      guard let oldCells = old[sheet: sheet.id]?.cells else {
+        return nil
+      }
+      if sheet.cells != oldCells {
+        rest.sheets[index].cells = oldCells
+        for pos in Set(sheet.cells.keys).union(oldCells.keys)
+            where sheet.cells[pos] != oldCells[pos] {
+          replaced[sheet.id, default: [:]][pos] = oldCells[pos] ?? Cell()
+        }
+      }
+    }
+    return rest == old ? replaced : nil
   }
 
   private func startRecalculation() {
@@ -1311,12 +1515,12 @@ nonisolated private final class InitializerRun: @unchecked Sendable {
 }
 
 ///
-/// Runs a procedure that can change the document, the work of an `EvaluationJob`. Read the results
+/// Runs procedures that can change the document, the work of an `EvaluationJob`. Read the results
 /// only after the job has ended.
 ///
 nonisolated private final class WritingProgram: @unchecked Sendable {
-  private let procedure: Procedure
-  private let arguments: Exprs
+  private let calls: [ProcedureCall.Call]
+  private let scope: EngineWorkbook.ProgramScope
   private let sheet: EngineSheet
   private let engine: EngineWorkbook
   private let workbook: Workbook
@@ -1327,13 +1531,13 @@ nonisolated private final class WritingProgram: @unchecked Sendable {
   /// Why the program has failed; nil if the user has stopped it
   private(set) var error: String? = nil
 
-  init(_ procedure: Procedure,
-       _ arguments: Exprs,
+  init(_ calls: [ProcedureCall.Call],
+       scope: EngineWorkbook.ProgramScope,
        sheet: EngineSheet,
        engine: EngineWorkbook,
        workbook: Workbook) {
-    self.procedure = procedure
-    self.arguments = arguments
+    self.calls = calls
+    self.scope = scope
     self.sheet = sheet
     self.engine = engine
     self.workbook = workbook
@@ -1341,7 +1545,7 @@ nonisolated private final class WritingProgram: @unchecked Sendable {
 
   func run(_ job: EvaluationJob) {
     do {
-      self.result = try self.engine.perform(self.procedure, self.arguments, sheet: self.sheet,
+      self.result = try self.engine.perform(self.calls, scope: self.scope, sheet: self.sheet,
                                             workbook: self.workbook, job)
     } catch is CancellationError {
       // The user knows that the program was stopped

@@ -93,6 +93,9 @@ struct WorkbookView: View {
   /// The field that got the focus last, and when
   @State private var focusRequest: (field: Field, time: ContinuousClock.Instant)? = nil
 
+  /// Has a change handler been running for a moment?
+  @State private var showsHandler = false
+
   @State private var error: String? = nil
   @State private var panel: Panel? = nil
   @State private var programDraft = ProgramDraft()
@@ -187,7 +190,7 @@ struct WorkbookView: View {
     } message: {
       Text(self.error ?? "")
     }
-    .alert("The command “\(self.model.commandError?.command ?? "")” has failed.",
+    .alert(self.failureTitle,
            isPresented: Binding {
       self.model.commandError != nil
     } set: { _ in
@@ -203,6 +206,13 @@ struct WorkbookView: View {
   }
 
   // MARK: - Commands
+
+  private var failureTitle: String {
+    if let command = self.model.commandError?.command {
+      return String(localized: "The command “\(command)” has failed.")
+    }
+    return String(localized: "A change handler has failed.")
+  }
 
   /// The commands of the workbook, followed by those of the selected sheet
   private var commandMenu: some View {
@@ -339,6 +349,12 @@ struct WorkbookView: View {
         .foregroundStyle(.secondary)
         .frame(minWidth: 44, alignment: .leading)
       self.formulaField(prompt: prompt)
+      if self.showsHandler {
+        ProgressView()
+          .controlSize(.small)
+          .help("A change handler is running. What you enter now is put into the sheet afterwards.")
+          .accessibilityLabel("A change handler is running")
+      }
       if self.cellInput.draft != nil {
         Button("Cancel", systemImage: "xmark.circle") {
           self.cancel()
@@ -357,6 +373,14 @@ struct WorkbookView: View {
       }
     }
     .padding(8)
+    .task(id: self.model.isRunningHandler) {
+      self.showsHandler = false
+      if self.model.isRunningHandler {
+        // Most handlers end at once
+        try? await Task.sleep(for: .milliseconds(300))
+        self.showsHandler = !Task.isCancelled
+      }
+    }
   }
 
   /// The error of the selected cell, or of what is typed into it. It is below the grid, so that

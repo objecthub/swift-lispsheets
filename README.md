@@ -94,10 +94,10 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **Tables.** `TableReader` and `DatabaseReader` read files, `TableContent` converts the rows to the
   types of the columns, and `TableLoader` runs programs and invariants. Code that needs a table
   which is not loaded fails, and its evaluation is repeated once the table is loaded.
-- **Writing.** Commands (`WorkbookModel.runCommand`) and the procedure `populate` of a new sheet can
-  change the workbook. They change a copy of the document (`WorkbookRun`) and the engine at the same
-  time. When they have succeeded, the document gets the copy in one undo step; otherwise, the
-  engine takes the changes back.
+- **Writing.** Commands (`WorkbookModel.runCommand`), change handlers, which run after an edit of
+  the user, and the procedure `populate` of a new sheet can change the workbook. They change a copy
+  of the document (`WorkbookRun`) and the engine at the same time. When they have succeeded, the
+  document gets the copy in one undo step; otherwise, the engine takes the changes back.
 - **In the background.** `WorkbookModel` runs programs and formulas as an `EvaluationJob`, on a
   thread of its own with a large stack, one job at a time. Meanwhile, the interface shows
   copies of the results (`WorkbookModel.states`), and cells can still be edited. Changes

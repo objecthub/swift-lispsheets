@@ -6,15 +6,16 @@ with `A1`, `cell-ref`, `range-values` or `Data.Sales`.
 
 ## When programs can write
 
-Only two kinds of programs can use the procedures whose names end with `!`:
+Only these programs can change cells and tables:
 
 - the procedure `populate` of a sheet, which the initializer of the sheet can define. It is called
-  once, with the sheet as its argument, to fill a new sheet.
-- commands, which initializers define with `add-command!`, and which the user starts from the menu
-  Commands
+  once, with the sheet as its argument, to fill a new sheet. A sheet that already has contents is
+  not populated.
+- [commands](#commands), which the user starts from the menu Commands
+- [change handlers](#change-handlers), which are called after the user has edited cells
 
 For all other code, i.e. formulas, invariants, programs of tables and the top level of initializers,
-writing is an error. This also applies to a formula that is computed because a command reads it.
+this is an error. This also applies to a formula that is computed because a command reads it.
 
 A program sees its own changes at once. The document gets them when the program has ended, as a
 single undo step. If the program fails or is stopped, nothing changes.
@@ -33,8 +34,8 @@ single undo step. If the program fails or is stopped, nothing changes.
 
 ## Arguments
 
-- _sheet_: a sheet, or `#f` for the current sheet. In a command that the initializer of a sheet has
-  defined, this is that sheet; in other commands, it is the sheet that the user sees.
+- _sheet_: a sheet, or `#f` for the current sheet. In a command or change handler of a sheet, this is
+  that sheet; in a command of the workbook, it is the sheet that the user sees.
 - _cell_: a name such as `"B3"`, or a cell identifier of `(lispkit cs)`
 - _range_: a name such as `"A1:C9"`, `"B*"` (a column) or `"*3"` (a row), or a range of
   `(lispkit cs)`
@@ -132,6 +133,49 @@ region of a sheet without an invariant and without formulas that have to be comp
 
 ## Commands
 
-`(add-command! name procedure)` adds a command to the menu Commands. _procedure_ has no parameters.
-Only initializers, and the programs that they load, can define commands. The commands of a sheet are
-only in the menu while this sheet is selected.
+A command has a name, and a procedure without parameters, which can change the workbook. The commands
+of the workbook are always in the menu Commands, and those of a sheet while this sheet is selected.
+
+| Procedure | Description |
+| --- | --- |
+| `(add-command! name procedure [sheet])` | Adds a command. It replaces one with the same name at the same level |
+| `(commands [sheet])` | An association list of names and procedures, in the order of the menu |
+| `(remove-command! name [sheet])` | Removes a command. Returns `#f` if there is none with this name |
+
+With _sheet_, these procedures apply to the commands of this sheet. Without it, they apply to the level
+of the running program: to the workbook for its initializer and its commands, and otherwise to the
+sheet to which the program belongs.
+
+Only initializers and programs that can change cells can add or remove commands. All code can call
+`commands`. Commands are not saved: when the programs run again, the workbook starts without any. If a
+program fails, the commands are as before; undo does not change them.
+
+## Change handlers
+
+A change handler is a procedure that is called after the user has edited cells, and that can change the
+workbook:
+
+```scheme
+;; `cells` is the list of the changed cells
+(define (enter-date sheet cells)
+  (for-each (lambda (cell)
+              (cell-set! sheet (cell-id sheet 2 (cell-id-row cell)) (date-time)))
+            cells))
+
+(add-change-handler! #f "B*" enter-date)
+```
+
+| Procedure | Description |
+| --- | --- |
+| `(add-change-handler! sheet range procedure)` | Adds a handler for the cells in _range_ and returns its identity, an integer. _procedure_ gets the sheet and a list of cell identifiers. Several handlers can cover the same cell |
+| `(change-handlers sheet [cell])` | An association list of the handlers that an edit of _cell_ calls, or of all handlers of the sheet, in the order in which they are called. It maps identities to pairs of a range and a procedure |
+| `(remove-change-handler! sheet id)` | Removes a handler. Returns `#f` if the sheet has none with this identity |
+
+- Only direct edits call handlers: the user types into a cell or clears it. Changes by programs,
+  new results of formulas, changed styles, inserted or deleted rows and columns, undo and redo do not.
+- An edit and everything that its handlers write are one undo step. If a handler fails or is stopped,
+  the edit stays, but the changes of all of its handlers are discarded.
+- What the user enters while a handler is running is put into the sheet when it has ended.
+- The range does not follow when rows or columns are inserted or deleted.
+
+The rules for adding and removing commands also apply to handlers.
