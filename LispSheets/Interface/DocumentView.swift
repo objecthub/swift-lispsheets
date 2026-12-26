@@ -705,12 +705,15 @@ struct WorkbookView: View {
         try await self.model.apply(change, toSheet: sheet.id)
       }
     }, resize: { kind, sizes in
-      self.perform {
+      // Not in a task, since the old sizes would be visible until it runs
+      do {
         if kind == .columns {
           try self.model.setColumnWidths(sizes, ofSheet: sheet.id)
         } else {
           try self.model.setRowHeights(sizes, ofSheet: sheet.id)
         }
+      } catch {
+        self.error = error.localizedDescription
       }
     })
     .id(sheet.id)

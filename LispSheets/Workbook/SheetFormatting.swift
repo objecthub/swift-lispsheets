@@ -53,6 +53,32 @@ nonisolated extension CellBorders {
     case left
     case bottom
     case right
+
+    /// The side at which the neighbor has the same edge
+    var opposite: Side {
+      switch self {
+        case .top:
+          return .bottom
+        case .left:
+          return .right
+        case .bottom:
+          return .top
+        case .right:
+          return .left
+      }
+    }
+  }
+
+  /// Makes two opposite sides equal if only one of them was changed. In the default style of a
+  /// column, for example, the lower edge of each cell is the upper one of the next.
+  mutating func align(_ side: Side, since old: CellBorders?) {
+    let (hasChanged, hasOppositeChanged) = (self[side] != old?[side],
+                                            self[side.opposite] != old?[side.opposite])
+    if hasChanged && !hasOppositeChanged {
+      self[side.opposite] = self[side]
+    } else if hasOppositeChanged && !hasChanged {
+      self[side] = self[side.opposite]
+    }
   }
 
   subscript(side: Side) -> Edge? {
@@ -79,6 +105,24 @@ nonisolated extension CellBorders {
         case .right:
           self.right = newValue
       }
+    }
+  }
+}
+
+nonisolated extension CellPosition {
+
+  /// Returns the next cell at one side; nil at the end of the sheet
+  func neighbor(at side: CellBorders.Side) -> CellPosition? {
+    switch side {
+      case .top:
+        return self.row > 0 ? CellPosition(column: self.column, row: self.row - 1) : nil
+      case .left:
+        return self.column > 0 ? CellPosition(column: self.column - 1, row: self.row) : nil
+      case .bottom:
+        return CellPosition(column: self.column, row: self.row + 1)
+      case .right:
+        return self.column < CellPosition.maxColumn ?
+          CellPosition(column: self.column + 1, row: self.row) : nil
     }
   }
 }
@@ -121,6 +165,8 @@ nonisolated extension CellStyle {
 /// style of a cell both. So changing a default also changes the more specific styles that would
 /// hide the new one.
 ///
+/// Two neighbors share an edge. So changing the border at one side of it also changes the other.
+///
 nonisolated extension WorkbookSheet {
 
   /// Changes the styles of the cells in `area`. For whole columns, whole rows and the whole sheet,
@@ -143,32 +189,58 @@ nonisolated extension WorkbookSheet {
     }
   }
 
-  private mutating func changeStyle(at pos: CellPosition,
-                                    _ change: (inout CellStyle) throws -> Void) rethrows {
-    var cell = self.cells[pos] ?? Cell()
-    var style = cell.style ?? CellStyle()
+  /// Changes the style of a cell. Its neighbors get changed borders, too.
+  mutating func changeStyle(at pos: CellPosition,
+                            _ change: (inout CellStyle) throws -> Void) rethrows {
+    let old = self.cells[pos]?.style?.borders
+    var style = self.cells[pos]?.style ?? CellStyle()
     try change(&style)
+    self.setStyle(style, at: pos)
+    guard style.borders != old else {
+      return
+    }
+    for side in CellBorders.Side.allCases where style.borders?[side] != old?[side] {
+      if let neighbor = pos.neighbor(at: side) {
+        var other = self.cells[neighbor]?.style ?? CellStyle()
+        other.setBorder(style.borders?[side], side.opposite)
+        self.setStyle(other, at: neighbor)
+      }
+    }
+  }
+
+  private mutating func setStyle(_ style: CellStyle, at pos: CellPosition) {
+    var cell = self.cells[pos] ?? Cell()
     cell.style = style.isEmpty ? nil : style
     self.cells[pos] = cell.isEmpty ? nil : cell
   }
 
-  /// `change` gets the index of the column, too.
+  /// `change` gets the index of the column, too. If `sharesBorders` is true, the neighbors of the
+  /// columns get changed borders.
   private mutating func changeColumnStyles(
     _ columns: ClosedRange<Int>,
+    sharesBorders: Bool = true,
     _ change: (inout CellStyle, Int) throws -> Void
   ) rethrows {
     for column in columns {
-      var style = self.styles.columns[column] ?? CellStyle()
-      try change(&style, column)
+      let old = self.styles.columns[column] ?? CellStyle()
+      var style = old
+      try WorkbookSheet.change(&style, aligning: [.top]) { try change(&$0, column) }
       self.styles.columns[column] = style.isEmpty ? nil : style
+      if sharesBorders {
+        for side in [CellBorders.Side.left, .right]
+            where style.borders?[side] != old.borders?[side] {
+          self.setColumnBorder(style.borders?[side], side.opposite,
+                               of: side == .left ? column - 1 : column + 1)
+        }
+      }
     }
     try self.changeOwnStyles(in: StyleArea(columns: columns, rows: nil)) { style, pos in
-      try change(&style, pos.column)
+      try WorkbookSheet.change(&style, aligning: [.top]) { try change(&$0, pos.column) }
     }
     // Where a row has the property as well, the cell needs a style of its own
     for column in columns where !self.styles.rows.isEmpty {
       var new = CellStyle()
-      try change(&new, column)
+      try WorkbookSheet.change(&new, aligning: [.top]) { try change(&$0, column) }
       for (row, style) in self.styles.rows {
         let hidden = new.restricted(to: style)
         if !hidden.isEmpty {
@@ -178,33 +250,63 @@ nonisolated extension WorkbookSheet {
     }
   }
 
-  /// `change` gets the index of the row, too.
+  /// `change` gets the index of the row, too. If `sharesBorders` is true, the neighbors of the rows
+  /// get changed borders.
   private mutating func changeRowStyles(
     _ rows: ClosedRange<Int>,
+    sharesBorders: Bool = true,
     _ change: (inout CellStyle, Int) throws -> Void
   ) rethrows {
     for row in rows {
-      var style = self.styles.rows[row] ?? CellStyle()
-      try change(&style, row)
+      let old = self.styles.rows[row] ?? CellStyle()
+      var style = old
+      try WorkbookSheet.change(&style, aligning: [.left]) { try change(&$0, row) }
       self.styles.rows[row] = style.isEmpty ? nil : style
+      if sharesBorders {
+        for side in [CellBorders.Side.top, .bottom]
+            where style.borders?[side] != old.borders?[side] {
+          self.setRowBorder(style.borders?[side], side.opposite,
+                            of: side == .top ? row - 1 : row + 1)
+        }
+      }
     }
     try self.changeOwnStyles(in: StyleArea(columns: nil, rows: rows)) { style, pos in
-      try change(&style, pos.row)
+      try WorkbookSheet.change(&style, aligning: [.left]) { try change(&$0, pos.row) }
     }
   }
 
   private mutating func changeSheetStyle(_ change: (inout CellStyle) throws -> Void) rethrows {
-    try change(&self.styles.sheet)
+    try WorkbookSheet.change(&self.styles.sheet, aligning: [.top, .left], change)
     for (column, style) in self.styles.columns {
-      let new = try WorkbookSheet.changed(style, change)
+      let new = try WorkbookSheet.changed(style) {
+        try WorkbookSheet.change(&$0, aligning: [.top, .left], change)
+      }
       self.styles.columns[column] = new.isEmpty ? nil : new
     }
     for (row, style) in self.styles.rows {
-      let new = try WorkbookSheet.changed(style, change)
+      let new = try WorkbookSheet.changed(style) {
+        try WorkbookSheet.change(&$0, aligning: [.top, .left], change)
+      }
       self.styles.rows[row] = new.isEmpty ? nil : new
     }
     try self.changeOwnStyles(in: StyleArea(columns: nil, rows: nil)) { style, _ in
-      try change(&style)
+      try WorkbookSheet.change(&style, aligning: [.top, .left], change)
+    }
+  }
+
+  /// Changes a style for cells that are neighbors, so that `sides` and the opposite ones are the
+  /// same edges.
+  private static func change(_ style: inout CellStyle,
+                             aligning sides: [CellBorders.Side],
+                             _ change: (inout CellStyle) throws -> Void) rethrows {
+    let old = style.borders
+    try change(&style)
+    if style.borders != old {
+      var borders = style.borders ?? CellBorders()
+      for side in sides {
+        borders.align(side, since: old)
+      }
+      style.borders = borders == CellBorders() ? nil : borders
     }
   }
 
@@ -249,91 +351,53 @@ nonisolated extension WorkbookSheet {
 
   // MARK: - Borders
 
-  /// Sets borders of the cells in `area`, or removes them if `edge` is nil. Whole columns and rows
-  /// have no edges at their ends.
-  ///
-  /// Two cells share an edge. If both are in the area, only the left or upper one gets the border,
-  /// so that it is not drawn twice. Removing a border also removes that of the other cell, even if
-  /// it is outside of the area.
+  /// Sets borders of the cells in `area`, or removes them if `edge` is nil. The cells next to the
+  /// area share some of the edges, so they change, too. Whole columns and rows have no edges at
+  /// their ends.
   mutating func setBorders(_ edges: BorderEdges,
                            _ edge: CellBorders.Edge?,
                            in area: StyleArea,
                            workbookStyle: CellStyle) {
+    // The default styles that a removed border must not make visible
+    let shared = [workbookStyle, self.styles.sheet]
     switch (area.columns, area.rows) {
       case (.some(let columns), .some(let rows)):
         for row in rows {
           for column in columns {
             let pos = CellPosition(column: column, row: row)
-            for side in CellBorders.Side.allCases {
-              switch WorkbookSheet.border(side, of: pos, area, edges, edge) {
-                case nil:
-                  break
-                case .some(.some(let edge)):
-                  self.changeStyle(at: pos) { $0.setBorder(edge, side) }
-                case .some(nil):
-                  self.removeBorder(side, at: pos, workbookStyle)
-              }
+            for side in CellBorders.Side.allCases
+                where edges.contains(WorkbookSheet.edge(side, of: pos, area)) {
+              self.setBorder(edge, side, at: pos, workbookStyle)
             }
           }
         }
-        guard edge == nil else {
-          return
-        }
-        for column in columns {
-          if edges.contains(.top) && rows.lowerBound > 0 {
-            self.removeBorder(.bottom, at: CellPosition(column: column, row: rows.lowerBound - 1),
-                              workbookStyle)
-          }
-          if edges.contains(.bottom) {
-            self.removeBorder(.top, at: CellPosition(column: column, row: rows.upperBound + 1),
-                              workbookStyle)
-          }
-        }
-        for row in rows {
-          if edges.contains(.left) && columns.lowerBound > 0 {
-            self.removeBorder(.right, at: CellPosition(column: columns.lowerBound - 1, row: row),
-                              workbookStyle)
-          }
-          if edges.contains(.right) && columns.upperBound < CellPosition.maxColumn {
-            self.removeBorder(.left, at: CellPosition(column: columns.upperBound + 1, row: row),
-                              workbookStyle)
-          }
-        }
       case (.some(let columns), nil):
-        let defaults = [workbookStyle, self.styles.sheet] + self.styles.rows.values
-        self.changeColumnStyles(columns) { style, column in
+        let defaults = shared + self.styles.rows.values
+        self.changeColumnStyles(columns, sharesBorders: false) { style, column in
           let pos = CellPosition(column: column, row: 0)
           WorkbookSheet.setBorders(&style, of: pos, area, edges, edge, defaults)
         }
-        if edge == nil && edges.contains(.left) && columns.lowerBound > 0 {
-          let column = columns.lowerBound - 1
-          self.changeColumnStyles(column...column) { style, _ in
-            style.setBorder(WorkbookSheet.removedBorder(.right, defaults), .right)
-          }
+        if edges.contains(.left) {
+          self.setColumnBorder(edge ?? WorkbookSheet.removedBorder(.right, defaults), .right,
+                               of: columns.lowerBound - 1)
         }
-        if edge == nil && edges.contains(.right) && columns.upperBound < CellPosition.maxColumn {
-          let column = columns.upperBound + 1
-          self.changeColumnStyles(column...column) { style, _ in
-            style.setBorder(WorkbookSheet.removedBorder(.left, defaults), .left)
-          }
+        if edges.contains(.right) {
+          self.setColumnBorder(edge ?? WorkbookSheet.removedBorder(.left, defaults), .left,
+                               of: columns.upperBound + 1)
         }
       case (nil, .some(let rows)):
-        let defaults = [workbookStyle, self.styles.sheet] + self.styles.columns.values
-        self.changeRowStyles(rows) { style, row in
+        let defaults = shared + self.styles.columns.values
+        self.changeRowStyles(rows, sharesBorders: false) { style, row in
           let pos = CellPosition(column: 0, row: row)
           WorkbookSheet.setBorders(&style, of: pos, area, edges, edge, defaults)
         }
-        if edge == nil && edges.contains(.top) && rows.lowerBound > 0 {
-          let row = rows.lowerBound - 1
-          self.changeRowStyles(row...row) { style, _ in
-            style.setBorder(WorkbookSheet.removedBorder(.bottom, defaults), .bottom)
-          }
+        if edges.contains(.top) {
+          self.setRowBorder(edge ?? WorkbookSheet.removedBorder(.bottom, defaults), .bottom,
+                            of: rows.lowerBound - 1)
         }
-        if edge == nil && edges.contains(.bottom) {
-          let row = rows.upperBound + 1
-          self.changeRowStyles(row...row) { style, _ in
-            style.setBorder(WorkbookSheet.removedBorder(.top, defaults), .top)
-          }
+        if edges.contains(.bottom) {
+          self.setRowBorder(edge ?? WorkbookSheet.removedBorder(.top, defaults), .top,
+                            of: rows.upperBound + 1)
         }
       case (nil, nil):
         self.changeSheetStyle { style in
@@ -343,33 +407,20 @@ nonisolated extension WorkbookSheet {
     }
   }
 
-  /// Returns the new border of a cell at one side: nil if it does not change, and nil in an
-  /// optional if it is removed.
-  private static func border(_ side: CellBorders.Side,
-                             of pos: CellPosition,
-                             _ area: StyleArea,
-                             _ edges: BorderEdges,
-                             _ edge: CellBorders.Edge?) -> CellBorders.Edge?? {
-    let outer: BorderEdges
-    let isOuter: Bool
+  /// Which edge of `area` is at one side of a cell in it?
+  private static func edge(_ side: CellBorders.Side,
+                           of pos: CellPosition,
+                           _ area: StyleArea) -> BorderEdges {
     switch side {
       case .top:
-        (outer, isOuter) = (.top, pos.row == area.rows?.lowerBound)
+        return pos.row == area.rows?.lowerBound ? .top : .horizontal
       case .left:
-        (outer, isOuter) = (.left, pos.column == area.columns?.lowerBound)
+        return pos.column == area.columns?.lowerBound ? .left : .vertical
       case .bottom:
-        (outer, isOuter) = (.bottom, pos.row == area.rows?.upperBound)
+        return pos.row == area.rows?.upperBound ? .bottom : .horizontal
       case .right:
-        (outer, isOuter) = (.right, pos.column == area.columns?.upperBound)
+        return pos.column == area.columns?.upperBound ? .right : .vertical
     }
-    if isOuter {
-      return edges.contains(outer) ? .some(edge) : nil
-    }
-    let isHorizontal = side == .top || side == .bottom
-    guard edges.contains(isHorizontal ? .horizontal : .vertical) else {
-      return nil
-    }
-    return .some(side == .top || side == .left ? nil : edge)
   }
 
   /// Sets the borders in the default style of a column, a row or the sheet. `defaults` are the
@@ -380,33 +431,86 @@ nonisolated extension WorkbookSheet {
                                  _ edges: BorderEdges,
                                  _ edge: CellBorders.Edge?,
                                  _ defaults: [CellStyle]) {
-    for side in CellBorders.Side.allCases {
-      if let border = WorkbookSheet.border(side, of: pos, area, edges, edge) {
-        style.setBorder(border ?? WorkbookSheet.removedBorder(side, defaults), side)
-      }
+    for side in CellBorders.Side.allCases
+        where edges.contains(WorkbookSheet.edge(side, of: pos, area)) {
+      style.setBorder(edge ?? WorkbookSheet.removedBorder(side, defaults), side)
     }
   }
 
   /// Returns what a removed border has to be replaced with: a border without width if it would
-  /// otherwise come from one of the `defaults`.
+  /// otherwise come from one of the `defaults`, of the cell or of its neighbor.
   private static func removedBorder(_ side: CellBorders.Side,
                                     _ defaults: [CellStyle]) -> CellBorders.Edge? {
-    let isVisible = defaults.contains { ($0.borders?[side]?.width ?? 0) > 0 }
+    let isVisible = defaults.contains {
+      ($0.borders?[side]?.width ?? 0) > 0 || ($0.borders?[side.opposite]?.width ?? 0) > 0
+    }
     return isVisible ? CellBorders.Edge(width: 0) : nil
   }
 
-  private mutating func removeBorder(_ side: CellBorders.Side,
-                                     at pos: CellPosition,
-                                     _ workbookStyle: CellStyle) {
-    let edges = [self.styles.rows[pos.row], self.styles.columns[pos.column], self.styles.sheet,
-                 workbookStyle].compactMap { $0?.borders?[side] }
-    // The first one is the default that the cell would show
-    let isVisible = (edges.first?.width ?? 0) > 0
-    if isVisible || self.cells[pos]?.style?.borders?[side] != nil {
-      self.changeStyle(at: pos) {
-        $0.setBorder(isVisible ? CellBorders.Edge(width: 0) : nil, side)
+  private mutating func setColumnBorder(_ edge: CellBorders.Edge?,
+                                        _ side: CellBorders.Side,
+                                        of column: Int) {
+    if 0...CellPosition.maxColumn ~= column {
+      self.changeColumnStyles(column...column, sharesBorders: false) { style, _ in
+        style.setBorder(edge, side)
       }
     }
+  }
+
+  private mutating func setRowBorder(_ edge: CellBorders.Edge?,
+                                     _ side: CellBorders.Side,
+                                     of row: Int) {
+    if row >= 0 {
+      self.changeRowStyles(row...row, sharesBorders: false) { style, _ in
+        style.setBorder(edge, side)
+      }
+    }
+  }
+
+  /// Sets the border between a cell and its neighbor, or removes it if `edge` is nil.
+  private mutating func setBorder(_ edge: CellBorders.Edge?,
+                                  _ side: CellBorders.Side,
+                                  at pos: CellPosition,
+                                  _ workbookStyle: CellStyle) {
+    let cells = [(pos, side)] + (pos.neighbor(at: side).map { [($0, side.opposite)] } ?? [])
+    let isDefault = cells.contains { pos, side in
+      (self.defaultBorder(side, at: pos, workbookStyle)?.width ?? 0) > 0
+    }
+    let new = edge ?? (isDefault ? CellBorders.Edge(width: 0) : nil)
+    for (pos, side) in cells {
+      var style = self.cells[pos]?.style ?? CellStyle()
+      style.setBorder(new, side)
+      self.setStyle(style, at: pos)
+    }
+  }
+
+  /// Returns the border that a cell has if its own style has none.
+  private func defaultBorder(_ side: CellBorders.Side,
+                             at pos: CellPosition,
+                             _ workbookStyle: CellStyle) -> CellBorders.Edge? {
+    return self.styles.rows[pos.row]?.borders?[side] ??
+      self.styles.columns[pos.column]?.borders?[side] ??
+      self.styles.sheet.borders?[side] ?? workbookStyle.borders?[side]
+  }
+
+  /// Returns the border at one side of a cell, or nil if there is none. The neighbor returns the
+  /// same for this edge. If the styles of both cells differ, which can only come from their
+  /// defaults, this is the wider border.
+  func border(_ side: CellBorders.Side,
+              at pos: CellPosition,
+              workbookStyle: CellStyle) -> CellBorders.Edge? {
+    func edge(_ side: CellBorders.Side, _ pos: CellPosition) -> CellBorders.Edge? {
+      return self.cells[pos]?.style?.borders?[side] ?? self.defaultBorder(side, at: pos,
+                                                                          workbookStyle)
+    }
+    var edges = [edge(side, pos), pos.neighbor(at: side).flatMap { edge(side.opposite, $0) }]
+    if side == .top || side == .left {
+      // Both cells have to look at the edges in the same order
+      edges.reverse()
+    }
+    let first = edges[0]
+    let widest = (edges[1]?.width ?? 0) > (first?.width ?? 0) ? edges[1] : first
+    return (widest?.width ?? 0) > 0 ? widest : nil
   }
 
   // MARK: - Reading styles

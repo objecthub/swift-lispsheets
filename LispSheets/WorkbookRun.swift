@@ -141,17 +141,13 @@ nonisolated final class WorkbookRun {
     }
   }
 
-  /// Changes the styles of cells.
+  /// Changes the styles of cells. Their neighbors get changed borders, too.
   func changeStyles(of positions: some Sequence<CellPosition>,
                     of sheet: EngineSheet,
                     _ change: (inout CellStyle) throws -> Void) throws {
     try self.change(sheet) { content in
       for pos in positions {
-        var cell = content.cells[pos] ?? Cell()
-        var style = cell.style ?? CellStyle()
-        try change(&style)
-        cell.style = style.isEmpty ? nil : style
-        content.cells[pos] = cell.isEmpty ? nil : cell
+        try content.changeStyle(at: pos, change)
       }
     }
   }

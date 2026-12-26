@@ -84,7 +84,8 @@ struct SheetFormattingTests {
     // All of these cells have a style themselves, so the default is not visible
     #expect(try sheet.effectiveStyles(in: self.area("A1:A3"), workbookStyle: CellStyle()) ==
               [CellStyle(bold: true)])
-    #expect(try sheet.effectiveStyles(in: self.area("A1:A4"), workbookStyle: CellStyle()).count == 2)
+    #expect(try sheet.effectiveStyles(in: self.area("A1:A4"), workbookStyle: CellStyle()) ==
+              [CellStyle(), CellStyle(bold: true)])
     sheet.changeStyles(in: StyleArea(columns: 1...1, rows: nil)) { $0.italic = true }
     #expect(try sheet.effectiveStyles(in: self.area("B1:C1"), workbookStyle: CellStyle()) ==
               [CellStyle(), CellStyle(italic: true)])
@@ -92,13 +93,13 @@ struct SheetFormattingTests {
 
   // MARK: - Borders
 
-  /// The sides at which a cell shows a border: `t`, `l`, `b` and `r`
+  /// The sides at which there is a border: `t`, `l`, `b` and `r`
   private func borders(_ name: String,
                        _ sheet: WorkbookSheet,
                        _ workbookStyle: CellStyle = CellStyle()) throws -> String {
-    let borders = try self.style(name, sheet, workbookStyle).borders
+    let pos = try self.position(name)
     return zip(CellBorders.Side.allCases, ["t", "l", "b", "r"]).filter {
-      (borders?[$0.0]?.width ?? 0) > 0
+      sheet.border($0.0, at: pos, workbookStyle: workbookStyle) != nil
     }.map(\.1).joined()
   }
 
@@ -115,11 +116,51 @@ struct SheetFormattingTests {
     self.setBorders(.outside, CellBorders.Edge(), try self.area("B2:C3"), &sheet)
     #expect(try self.borders("B2", sheet) == "tl" && self.borders("C2", sheet) == "tr")
     #expect(try self.borders("B3", sheet) == "lb" && self.borders("C3", sheet) == "br")
-    // Shared edges are drawn once
-    self.setBorders(.all, CellBorders.Edge(width: 2), try self.area("B2:C3"), &sheet)
-    #expect(try self.borders("B2", sheet) == "tlbr" && self.borders("C2", sheet) == "tbr")
-    #expect(try self.borders("B3", sheet) == "lbr" && self.borders("C3", sheet) == "br")
-    #expect(try self.borders("A2", sheet) == "" && self.borders("B4", sheet) == "")
+    self.setBorders(.all, CellBorders.Edge(), try self.area("B2:C3"), &sheet)
+    for name in ["B2", "C2", "B3", "C3"] {
+      #expect(try self.borders(name, sheet) == "tlbr")
+    }
+    // The neighbors share an edge
+    #expect(try self.borders("A2", sheet) == "r" && self.borders("B4", sheet) == "t")
+    #expect(try self.borders("A1", sheet) == "")
+    self.setBorders(.all, nil, try self.area("B2:C3"), &sheet)
+    #expect(sheet.cells.isEmpty)
+  }
+
+  @Test func neighborsShareABorder() throws {
+    let (thin, thick) = (CellBorders.Edge(color: self.red), CellBorders.Edge(width: 3))
+    let (b2, c2) = (try self.position("B2"), try self.position("C2"))
+    var sheet = WorkbookSheet(name: "Data")
+    func edges() -> [CellBorders.Edge?] {
+      return [sheet.effectiveStyle(at: b2, workbookStyle: CellStyle()).borders?.right,
+              sheet.effectiveStyle(at: c2, workbookStyle: CellStyle()).borders?.left,
+              sheet.border(.right, at: b2, workbookStyle: CellStyle()),
+              sheet.border(.left, at: c2, workbookStyle: CellStyle())]
+    }
+    self.setBorders(.right, thick, try self.area("B2:B2"), &sheet)
+    #expect(edges() == [thick, thick, thick, thick])
+    self.setBorders(.left, thin, try self.area("C2:C2"), &sheet)
+    #expect(edges() == [thin, thin, thin, thin])
+    // As programs do it
+    try sheet.changeStyles(in: self.area("B2:B2")) { $0.borders = CellBorders(right: thick) }
+    #expect(edges() == [thick, thick, thick, thick])
+    sheet.changeStyles(in: StyleArea(columns: 2...2, rows: nil)) { $0.setBorder(thin, .left) }
+    #expect(edges() == [thin, thin, thin, thin])
+    #expect(sheet.styles.columns[1]?.borders == CellBorders(right: thin))
+    self.setBorders(.right, nil, StyleArea(columns: 1...1, rows: nil), &sheet)
+    #expect(edges() == [nil, nil, nil, nil])
+  }
+
+  @Test func rowsShareABorder() throws {
+    let (thin, thick) = (CellBorders.Edge(), CellBorders.Edge(width: 3))
+    var sheet = WorkbookSheet(name: "Data")
+    self.setBorders(.bottom, thick, StyleArea(columns: nil, rows: 1...1), &sheet)
+    self.setBorders(.top, thin, StyleArea(columns: nil, rows: 2...2), &sheet)
+    #expect(sheet.border(.bottom, at: try self.position("D2"), workbookStyle: CellStyle()) == thin)
+    #expect(try self.borders("D3", sheet) == "t")
+    // All cells of a row have both sides of its vertical edges
+    sheet.changeStyles(in: StyleArea(columns: nil, rows: 5...5)) { $0.setBorder(thick, .left) }
+    #expect(sheet.styles.rows[5]?.borders == CellBorders(left: thick, right: thick))
   }
 
   @Test func removesTheBordersOfNeighbors() throws {
@@ -127,37 +168,36 @@ struct SheetFormattingTests {
     self.setBorders(.all, CellBorders.Edge(), try self.area("A1:C3"), &sheet)
     self.setBorders(.all, nil, try self.area("B2:B2"), &sheet)
     #expect(try self.borders("B2", sheet) == "")
-    // These cells had the common edges
-    #expect(try self.borders("B1", sheet) == "tr" && self.borders("A2", sheet) == "lb")
-    #expect(try self.borders("C2", sheet) == "br" && self.borders("B3", sheet) == "br")
-    // The edge of B3 is above it and belongs to it
-    self.setBorders(.top, CellBorders.Edge(), try self.area("B3:B3"), &sheet)
-    self.setBorders(.bottom, nil, try self.area("B2:B2"), &sheet)
-    #expect(try self.borders("B3", sheet) == "br")
+    #expect(try self.borders("B1", sheet) == "tlr" && self.borders("A2", sheet) == "tlb")
+    #expect(try self.borders("C2", sheet) == "tbr" && self.borders("B3", sheet) == "lbr")
   }
 
   @Test func removedBordersHideDefaults() throws {
+    // Only one side of each edge, unlike in the styles that the app creates
     let workbookStyle = CellStyle(borders: CellBorders(bottom: CellBorders.Edge()))
     var sheet = WorkbookSheet(name: "Data")
     let columns = StyleArea(columns: 1...2, rows: nil)
+    #expect(try self.borders("B5", sheet, workbookStyle) == "tb")
     self.setBorders(.all, CellBorders.Edge(), columns, &sheet, workbookStyle)
-    #expect(try self.borders("B5", sheet, workbookStyle) == "lbr")
-    #expect(try self.borders("C5", sheet, workbookStyle) == "br")
+    #expect(try self.borders("B5", sheet, workbookStyle) == "tlbr")
     self.setBorders(.all, nil, try self.area("B5:B5"), &sheet, workbookStyle)
     #expect(try self.borders("B5", sheet, workbookStyle) == "")
-    #expect(try self.borders("B4", sheet, workbookStyle) == "lr")
+    #expect(try self.borders("B4", sheet, workbookStyle) == "tlr")
     #expect(try self.borders("B6", sheet, workbookStyle) == "lbr")
     self.setBorders(.all, nil, columns, &sheet, workbookStyle)
     #expect(try self.borders("B9", sheet, workbookStyle) == "")
-    #expect(try self.borders("D9", sheet, workbookStyle) == "b")
+    #expect(try self.borders("B5", sheet, workbookStyle) == "")
+    #expect(try self.borders("D9", sheet, workbookStyle) == "tb")
   }
 
   @Test func bordersOfColumnsCrossRows() throws {
     var sheet = WorkbookSheet(name: "Data")
     self.setBorders(.all, CellBorders.Edge(), StyleArea(columns: nil, rows: 1...1), &sheet)
-    #expect(try self.borders("B2", sheet) == "tbr")
+    #expect(try self.borders("B2", sheet) == "tlbr")
     self.setBorders(.all, nil, StyleArea(columns: 1...1, rows: nil), &sheet)
     #expect(try self.borders("B2", sheet) == "")
-    #expect(try self.borders("A2", sheet) == "tb" && self.borders("C2", sheet) == "tbr")
+    #expect(try self.borders("A2", sheet) == "tlb" && self.borders("C2", sheet) == "tbr")
+    #expect(try self.borders("B1", sheet) == "" && self.borders("B3", sheet) == "")
+    #expect(try self.borders("C1", sheet) == "b" && self.borders("C3", sheet) == "t")
   }
 }

@@ -247,6 +247,9 @@ struct FormatView: View {
         self.borderButton("Bottom Border", .bottom)
         self.borderButton("Right Border", .right)
       }
+      Button("Clear Borders") {
+        self.setBorders(.all, nil)
+      }
     } header: {
       Text("Borders")
     } footer: {
@@ -255,13 +258,17 @@ struct FormatView: View {
     }
   }
 
+  private func setBorders(_ edges: BorderEdges, _ edge: CellBorders.Edge?) {
+    self.perform {
+      try self.model.setBorders(edges, edge, in: self.selection.styleArea, ofSheet: self.sheet.id)
+    }
+  }
+
   private func borderButton(_ title: LocalizedStringKey, _ edges: BorderEdges) -> some View {
     Button {
-      self.perform {
-        let edge = self.borderWidth.map { CellBorders.Edge(color: self.borderColor, width: $0) }
-        try self.model.setBorders(edges, edge, in: self.selection.styleArea,
-                                  ofSheet: self.sheet.id)
-      }
+      self.setBorders(edges, self.borderWidth.map {
+        CellBorders.Edge(color: self.borderColor, width: $0)
+      })
     } label: {
       BorderIcon(edges: edges)
         .frame(width: 18, height: 18)

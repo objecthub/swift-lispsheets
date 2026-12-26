@@ -248,23 +248,12 @@ struct SheetGrid: View {
     let taps = TapGesture(count: 2).onEnded {
       self.fit(kind, self.resizedIndices(kind, index))
     }
-    return self.resizeMark(isColumn: isColumn)
+    return ResizeHandle(isColumn: isColumn,
+                        isDragged: self.resizing.map { $0.kind == kind && $0.index == index } ??
+                          false)
       .frame(width: width, height: height)
-      .contentShape(Rectangle())
       .highPriorityGesture(drag.simultaneously(with: taps))
       .accessibilityHidden(true)
-  }
-
-  @ViewBuilder
-  private func resizeMark(isColumn: Bool) -> some View {
-    #if os(macOS)
-    Color.clear
-      .pointerStyle(isColumn ? .columnResize : .rowResize)
-    #else
-    Capsule()
-      .fill(.tint)
-      .frame(width: isColumn ? 4 : 20, height: isColumn ? 16 : 4)
-    #endif
   }
 
   /// If the column or row belongs to a selection of whole ones, all of them change.
@@ -491,6 +480,8 @@ struct SheetGrid: View {
             .offset(x: frame.minX, y: frame.minY)
         }
       }
+      BorderLayer(sheet: self.sheet, workbookStyle: settings.style, geometry: geometry,
+                  columns: columns, rows: rows)
       self.selectedArea(geometry)
       #if os(iOS)
       if self.isEditable || !self.selection.isSingleCell {
@@ -500,6 +491,41 @@ struct SheetGrid: View {
     }
     .contentShape(Rectangle())
     .gesture(self.selecting(.cells, geometry))
+  }
+}
+
+///
+/// Shows where the user can drag the border between two names. On macOS, it is visible while the
+/// pointer is over it.
+///
+private struct ResizeHandle: View {
+  let isColumn: Bool
+  let isDragged: Bool
+
+  #if os(macOS)
+  @State private var isHovered = false
+  #endif
+
+  var body: some View {
+    #if os(macOS)
+    Rectangle()
+      .fill(.tint)
+      .frame(width: self.isColumn ? 3 : nil, height: self.isColumn ? nil : 3)
+      .opacity(self.isHovered || self.isDragged ? 1 : 0)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .contentShape(Rectangle())
+      // It needs the shape, since the line is not visible before
+      .pointerStyle(self.isColumn ? .columnResize : .rowResize)
+      .onHover { isHovered in
+        self.isHovered = isHovered
+      }
+    #else
+    Capsule()
+      .fill(.tint)
+      .frame(width: self.isColumn ? 4 : 20, height: self.isColumn ? 16 : 4)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .contentShape(Rectangle())
+    #endif
   }
 }
 
@@ -528,9 +554,6 @@ private struct CellView: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: self.alignment(text))
       .background(self.style.background.map { Color($0) } ?? .clear)
       .border(.separator.opacity(0.5), width: 0.5)
-      .overlay {
-        self.borders
-      }
       .clipped()
       .accessibilityElement()
       .accessibilityLabel(self.position.description)
@@ -590,27 +613,63 @@ private struct CellView: View {
   private var isNumber: Bool {
     return self.state?.value != nil
   }
+}
 
-  @ViewBuilder
-  private var borders: some View {
-    if let borders = self.style.borders {
-      ZStack {
-        self.border(borders.top, .top)
-        self.border(borders.left, .leading)
-        self.border(borders.bottom, .bottom)
-        self.border(borders.right, .trailing)
+///
+/// The borders of the visible cells. Two neighbors share an edge, so its border is drawn once, half
+/// of it in each cell.
+///
+private struct BorderLayer: View {
+  let sheet: WorkbookSheet
+  let workbookStyle: CellStyle
+  let geometry: GridGeometry
+  let columns: ClosedRange<Int>
+  let rows: ClosedRange<Int>
+
+  var body: some View {
+    let first = self.geometry.frame(of: CellPosition(column: self.columns.lowerBound,
+                                                     row: self.rows.lowerBound))
+    let last = self.geometry.frame(of: CellPosition(column: self.columns.upperBound,
+                                                    row: self.rows.upperBound))
+    let area = first.union(last)
+    Canvas { context, _ in
+      context.translateBy(x: -area.minX, y: -area.minY)
+      for row in self.rows {
+        for column in self.columns {
+          let pos = CellPosition(column: column, row: row)
+          let frame = self.geometry.frame(of: pos)
+          for side in CellBorders.Side.allCases {
+            // The other sides belong to the cells before
+            if side == .bottom || side == .right || side == .top && row == self.rows.lowerBound ||
+                side == .left && column == self.columns.lowerBound,
+               let edge = self.sheet.border(side, at: pos, workbookStyle: self.workbookStyle) {
+              context.fill(Path(BorderLayer.line(side, of: frame, width: edge.width)),
+                           with: edge.color.map { .color(Color($0)) } ?? .color(.primary))
+            }
+          }
+        }
       }
     }
+    .frame(width: area.width, height: area.height)
+    .offset(x: area.minX, y: area.minY)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
   }
 
-  @ViewBuilder
-  private func border(_ edge: CellBorders.Edge?, _ alignment: Alignment) -> some View {
-    if let edge, edge.width > 0 {
-      let isVertical = alignment == .leading || alignment == .trailing
-      Rectangle()
-        .fill(edge.color.map { AnyShapeStyle(Color($0)) } ?? AnyShapeStyle(.primary))
-        .frame(width: isVertical ? edge.width : nil, height: isVertical ? nil : edge.width)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+  /// Returns the line at one side of a cell. It is longer than the cell, so that corners are
+  /// closed, and it does not leave the sheet at the top and left.
+  private static func line(_ side: CellBorders.Side, of frame: CGRect, width: CGFloat) -> CGRect {
+    let half = width / 2
+    func start(_ center: CGFloat) -> CGFloat {
+      return max(0, (center - half).rounded())
+    }
+    switch side {
+      case .top, .bottom:
+        return CGRect(x: frame.minX - half, y: start(side == .top ? frame.minY : frame.maxY),
+                      width: frame.width + width, height: width)
+      case .left, .right:
+        return CGRect(x: start(side == .left ? frame.minX : frame.maxX), y: frame.minY - half,
+                      width: width, height: frame.height + width)
     }
   }
 }

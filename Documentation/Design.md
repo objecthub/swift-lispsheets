@@ -254,7 +254,7 @@ Users select a range and change its style in a panel. Programs can do the same w
   ⌘B, ⌘I and ⌘U also work without the panel; they are in the menu Format.
 - **Text.** Font, size, bold, italic, underline, strikethrough, color.
 - **Cell.** Background, horizontal and vertical alignment, wrapping, borders (all, outside, inside,
-  or single edges, with color and width).
+  or single edges, with color and width, and a button that clears all).
 - **Value.** Automatic, number, percent, scientific, currency or date, with decimals, thousands
   separators, currency and date pattern, and a preview with the active cell.
 - **What it shows.** How the selected cells look, including the defaults of their row, column, sheet
@@ -265,18 +265,19 @@ Users select a range and change its style in a panel. Programs can do the same w
 - **A column crosses a formatted row.** The last change wins. The style of a row wins over that of
   its column, so if a row is blue and the user then makes a column red, the app also sets the color
   in their common cell. `range-style-update!` does the same.
-- **Borders between two cells.** Both cells can have a border at their common edge. Removing a
-  border also removes that of the neighbor at this edge; setting one changes only the selected
-  cells. Between two selected cells, only the left or upper one gets the border, so that it is not
-  drawn twice. If a removed border would still come from a default, the cell gets a border with the
-  width 0, which hides it.
+- **Borders between two cells.** Two neighbors share the edge between them, and its border is drawn
+  once, centered on the edge. Setting or removing the right border of a cell does the same with the
+  left border of the next cell, also in programs. If only a default of one cell has a border at this
+  edge, or if the defaults differ, the wider border is drawn. If a removed border would still come
+  from a default, the cells get a border with the width 0, which hides it.
 - **Undo.** Each change is one step. Trying out colors in the color picker counts as one change.
 - **While a program runs.** The change is applied when the program has ended. Otherwise, the changes
   of the program would have to be discarded.
 
 **Column widths and row heights**
 
-- **On the Mac.** The user drags the border between two names at the top or left.
+- **On the Mac.** The user drags the border between two names at the top or left. The pointer changes
+  its shape there, and the border is highlighted.
 - **On iPhone and iPad.** A selected whole column or row has a handle for this at its name.
 - **Several at once.** If the column or row belongs to a selection of whole ones, all of them get the
   same size.
