@@ -26,6 +26,9 @@ struct SheetGrid: View {
   /// Called when the user changes the sizes of columns or rows; nil is the default size
   let resize: (GridSelection.Kind, [Int: Double?]) -> Void
 
+  /// Called when the user chooses an item of the menu of cells, which are then selected
+  let perform: (CellAction, GridSelection) -> Void
+
   @State private var visible = CGRect.zero
   @State private var scrollPosition = ScrollPosition()
   #if os(macOS)
@@ -169,7 +172,9 @@ struct SheetGrid: View {
         self.select(selection, false)
       }
       .contextMenu {
+        self.menu(for: self.isSelected(selection) ? self.selection : selection)
         if self.isEditable {
+          Divider()
           Button(insert.title) {
             self.change(insert.change)
           }
@@ -178,6 +183,21 @@ struct SheetGrid: View {
           }
         }
       }
+  }
+
+  /// Is this column or row one of the selected whole ones?
+  private func isSelected(_ header: GridSelection) -> Bool {
+    let (selected, own) = header.kind == .columns ? (self.selection.columns, header.columns) :
+      (self.selection.rows, header.rows)
+    return self.selection.kind == header.kind && own.map {
+      selected?.contains($0.lowerBound) ?? false
+    } ?? false
+  }
+
+  private func menu(for selection: GridSelection) -> CellMenu {
+    return CellMenu(isEditable: self.isEditable, hasCut: self.model.cut != nil) { action in
+      self.perform(action, selection)
+    }
   }
 
   // MARK: - Resizing
@@ -390,7 +410,44 @@ struct SheetGrid: View {
     }
   }
 
+  /// Shows which cells Paste is going to move.
+  @ViewBuilder
+  private func cutArea(_ geometry: GridGeometry) -> some View {
+    if let cut = self.model.cut, cut.sheet == self.sheet.id {
+      let frame = geometry.frame(of: cut.area).intersection(self.visible.insetBy(dx: -8, dy: -8))
+      if !frame.isNull && !self.visible.isEmpty {
+        ZStack {
+          // The gaps have to be visible on top of the selection, too
+          Rectangle()
+            .strokeBorder(.background, lineWidth: 2)
+          Rectangle()
+            .strokeBorder(.tint, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+        }
+        .frame(width: frame.width, height: frame.height)
+        .offset(x: frame.minX, y: frame.minY)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+      }
+    }
+  }
+
   #if os(iOS)
+  /// Opens the menu of the selected cells after a long press
+  @ViewBuilder
+  private func menuArea(_ geometry: GridGeometry) -> some View {
+    let frame = geometry.frame(of: self.selection).intersection(self.visible)
+    if !frame.isNull && !frame.isEmpty {
+      Color.clear
+        .contentShape(Rectangle())
+        .frame(width: frame.width, height: frame.height)
+        .contextMenu {
+          self.menu(for: self.selection)
+        }
+        .offset(x: frame.minX, y: frame.minY)
+        .accessibilityHidden(true)
+    }
+  }
+
   /// A drag of a handle of the selection
   private struct HandleDrag {
     /// Identifies the drag, since it can also end without a notice
@@ -477,13 +534,20 @@ struct SheetGrid: View {
                    locale: settings.locale,
                    isSelected: self.selection.contains(pos))
             .frame(width: frame.width, height: frame.height)
+            #if os(macOS)
+            .contextMenu {
+              self.menu(for: self.selection.contains(pos) ? self.selection : GridSelection(pos))
+            }
+            #endif
             .offset(x: frame.minX, y: frame.minY)
         }
       }
       BorderLayer(sheet: self.sheet, workbookStyle: settings.style, geometry: geometry,
                   columns: columns, rows: rows)
       self.selectedArea(geometry)
+      self.cutArea(geometry)
       #if os(iOS)
+      self.menuArea(geometry)
       if self.isEditable || !self.selection.isSingleCell {
         self.handles(geometry)
       }

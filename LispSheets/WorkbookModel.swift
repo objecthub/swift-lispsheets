@@ -69,6 +69,9 @@ final class WorkbookModel {
     case programIsWriting
     case changedDuringRun
     case tooManyCells
+    case noResult(CellPosition)
+    case noFormatting
+    case cutNeedsPaste
 
     var errorDescription: String? {
       switch self {
@@ -103,6 +106,13 @@ final class WorkbookModel {
             "program were discarded."
         case .tooManyCells:
           return "These are too many cells. Select whole columns or rows instead."
+        case .noResult(let pos):
+          return "The formula that was copied from \(pos) has no result that a cell can contain, " +
+            "or it was not computed yet."
+        case .noFormatting:
+          return "Text from another app has no formatting that could be pasted."
+        case .cutNeedsPaste:
+          return "Cells that were cut can only be moved with Paste. Copy them to use Paste Special."
       }
     }
   }
@@ -118,20 +128,18 @@ final class WorkbookModel {
   /// they have written become a single undo step. So the action for undoing the edit has this
   /// object as its target, which allows replacing it.
   private final class Edit {
-    let contents: [CellPosition: CellContent?]
-    let sheet: SheetID
+    /// More than one sheet if cells were moved to another one
+    let contents: [SheetID: [CellPosition: CellContent?]]
     let actionName: String
     /// The document before the edit, until its change handlers have run
     var previous: Revision?
     /// The version of the document after the edit
     var version = 0
 
-    init(_ contents: [CellPosition: CellContent?],
-         sheet: SheetID,
+    init(_ contents: [SheetID: [CellPosition: CellContent?]],
          actionName: String,
          previous: Revision) {
       self.contents = contents
-      self.sheet = sheet
       self.actionName = actionName
       self.previous = previous
     }
@@ -167,6 +175,17 @@ final class WorkbookModel {
     let contents: [CellPosition: CellContent?]
     let sheet: SheetID
   }
+
+  /// Cells that were cut. They stay where they are until they are pasted.
+  nonisolated struct Cut: Hashable {
+    /// The clip with the cells
+    let clip: UUID
+    let sheet: SheetID
+    let area: StyleArea
+  }
+
+  /// The cells that Paste moves; nil after they were pasted or something else was copied
+  private(set) var cut: Cut? = nil
 
   /// The content of the document
   private(set) var workbook: Workbook {
@@ -442,6 +461,19 @@ final class WorkbookModel {
     self.undoManager?.setActionName(actionName)
   }
 
+  /// Registers an action that can be replaced after the change handlers have run.
+  private func registerUndo(of edit: Edit, _ undo: @escaping (WorkbookModel) -> Void) {
+    self.undoTargets.add(edit)
+    self.undoManager?.registerUndo(withTarget: edit) { [weak self] _ in
+      if let self {
+        undo(self)
+      }
+      // The undo manager does not retain its target, so this closure has to refer to it
+      withExtendedLifetime(edit) {}
+    }
+    self.undoManager?.setActionName(edit.actionName)
+  }
+
   private func registerRestoring(_ revision: Revision, _ actionName: String) {
     self.registerUndo(actionName) { model in
       model.change(actionName, to: revision)
@@ -455,11 +487,29 @@ final class WorkbookModel {
     self.change(actionName, to: Revision(workbook: workbook, states: self.states))
   }
 
-  private func change(_ actionName: String, to revision: Revision) {
-    self.registerRestoring(self.revision, actionName)
+  /// `edit` is given if this is an edit of the user that can call change handlers.
+  private func change(_ actionName: String, to revision: Revision, edit: Edit? = nil) {
+    let previous = self.revision
+    if let edit {
+      self.registerUndo(of: edit) { model in
+        model.change(actionName, to: previous)
+      }
+    } else {
+      self.registerRestoring(previous, actionName)
+    }
     let old = self.workbook
     let new = revision.workbook
     self.workbook = new
+    if let edit {
+      edit.version = self.version
+      self.edits.append(edit)
+    }
+    if let cut = self.cut,
+       old[sheet: cut.sheet]?.cells.filter({ cut.area.contains($0.key) }) !=
+         new[sheet: cut.sheet]?.cells.filter({ cut.area.contains($0.key) }) {
+      // The cells may be somewhere else now
+      self.cut = nil
+    }
     self.needsRun = self.needsRun || new.initializer != old.initializer ||
       new.programs != old.programs || new.libraries != old.libraries
     if new.assets != old.assets {
@@ -605,7 +655,7 @@ final class WorkbookModel {
     let actionName = !isClearing ? "Edit Cell" : contents.count == 1 ? "Clear Cell" : "Clear Cells"
     var edit: Edit? = nil
     if contents.keys.contains(where: { self.canCallHandlers($0, sheet: id) }) {
-      edit = Edit(contents, sheet: id, actionName: actionName, previous: self.revision)
+      edit = Edit([id: contents], actionName: actionName, previous: self.revision)
     }
     var cells: [CellPosition: Cell] = [:]
     for (pos, content) in contents {
@@ -655,13 +705,9 @@ final class WorkbookModel {
     if let edit {
       edit.version = self.version
       self.edits.append(edit)
-      self.undoTargets.add(edit)
-      self.undoManager?.registerUndo(withTarget: edit) { [weak self] _ in
-        self?.replaceCells(old, actionName)
-        // The undo manager does not retain its target, so this closure has to refer to it
-        withExtendedLifetime(edit) {}
+      self.registerUndo(of: edit) { model in
+        model.replaceCells(old, actionName)
       }
-      self.undoManager?.setActionName(actionName)
     } else {
       self.registerUndo(actionName) { model in
         model.replaceCells(old, actionName)
@@ -669,6 +715,173 @@ final class WorkbookModel {
     }
     self.interruptRecalculation()
     self.runWaitingActions()
+  }
+
+  // MARK: - Copying and pasting
+
+  /// Copies cells, including what the user has entered while a change handler is running.
+  func copyCells(in area: StyleArea, ofSheet id: SheetID) throws -> CellClip {
+    try self.checkSize(of: area)
+    var sheet = self.workbook.sheets[try self.index(of: id)]
+    for edit in self.waitingEdits where edit.sheet == id {
+      for (pos, content) in edit.contents {
+        sheet.setContent(content, at: pos)
+      }
+    }
+    self.cut = nil
+    return self.clip(of: sheet, area)
+  }
+
+  private func clip(of sheet: WorkbookSheet, _ area: StyleArea) -> CellClip {
+    return CellClip(sheet, area: area, workbookStyle: self.workbook.settings.style) { pos in
+      guard let state = self.state(of: pos, sheet: sheet.id), !state.isPending,
+            state.error == nil else {
+        return .none
+      }
+      return state.result.map { .value($0) } ?? (state.text.isEmpty ? .blank : .none)
+    }
+  }
+
+  /// Copies cells that `paste` moves later. Until then, they stay as they are.
+  func cutCells(in area: StyleArea, ofSheet id: SheetID) throws -> CellClip {
+    try self.checkUndamaged(.sheet(id))
+    let clip = try self.copyCells(in: area, ofSheet: id)
+    self.cut = Cut(clip: clip.id, sheet: id, area: area)
+    return clip
+  }
+
+  func cancelCut() {
+    self.cut = nil
+  }
+
+  /// Pastes copied cells into the selected ones, or moves them if they were cut, as one undo step.
+  /// Returns the cells that have changed. Like an edit, this can call change handlers. It waits
+  /// until the engine is free, since it finds the references of formulas.
+  @discardableResult
+  func paste(_ clip: CellClip,
+             _ part: CellClip.Part = .all,
+             into selection: StyleArea,
+             ofSheet id: SheetID) async throws -> StyleArea {
+    guard let cut = self.cut, cut.clip == clip.id else {
+      // Something else was copied, perhaps in another app
+      self.cut = nil
+      if part == .values, let pos = clip.withoutResult.min() {
+        throw ModelError.noResult(pos)
+      }
+      let target = try clip.target(in: selection)
+      try await self.whenFree {
+        try self.paste(clip, part, to: target, ofSheet: id)
+      }
+      return target.area
+    }
+    guard part == .all else {
+      throw ModelError.cutNeedsPaste
+    }
+    let target = try clip.target(in: selection, repeats: false)
+    try await self.whenFree {
+      // Meanwhile, the cells can have been moved or pasted
+      if self.cut == cut {
+        try self.move(cut, to: target, ofSheet: id)
+      }
+    }
+    return target.area
+  }
+
+  /// Pastes text from another app (see `CellClip.init(text:)`). The styles of the cells stay.
+  @discardableResult
+  func paste(text: String,
+             _ part: CellClip.Part = .all,
+             into selection: StyleArea,
+             ofSheet id: SheetID) async throws -> StyleArea {
+    guard part != .formatting else {
+      throw ModelError.noFormatting
+    }
+    self.cut = nil
+    guard let clip = CellClip(text: text) else {
+      return selection
+    }
+    let target = try clip.target(in: selection)
+    try await self.whenFree {
+      try self.paste(clip, .formulas, to: target, ofSheet: id, relocates: false)
+    }
+    return target.area
+  }
+
+  private func paste(_ clip: CellClip,
+                     _ part: CellClip.Part,
+                     to target: CellClip.Target,
+                     ofSheet id: SheetID,
+                     relocates: Bool = true) throws {
+    let index = try self.index(of: id)
+    try self.checkUndamaged(.sheet(id))
+    try self.checkSize(of: target.area)
+    let engine = self.engine?.sheet(id)
+    var workbook = self.workbook
+    workbook.sheets[index].paste(clip, part, to: target,
+                                 workbookStyle: workbook.settings.style) { content, columns, rows in
+      relocates ? engine?.relocated(content, columns: columns, rows: rows) ?? content : content
+    }
+    self.commitPaste(workbook, part == .formatting ? "Paste Formatting" : "Paste",
+                     edited: [(id, target.area)])
+  }
+
+  /// Moves the cells that were cut. Formulas and tables of the sheet that refer to them follow.
+  private func move(_ cut: Cut, to target: CellClip.Target, ofSheet id: SheetID) throws {
+    let (from, to) = (try self.index(of: cut.sheet), try self.index(of: id))
+    for sheet in self.workbook.sheets {
+      try self.checkUndamaged(.sheet(sheet.id))
+    }
+    guard let engine = self.engine else {
+      throw ModelError.notLoaded
+    }
+    let move = CellMove(source: cut.sheet, area: cut.area, target: id,
+                        columns: target.columnOffsets[0], rows: target.rowOffsets[0])
+    guard from != to || move.columns != 0 || move.rows != 0 else {
+      self.cut = nil
+      return
+    }
+    var workbook = self.workbook
+    for (id, sources) in engine.sources(after: move) {
+      if let index = workbook.sheets.firstIndex(where: { $0.id == id }) {
+        for (pos, source) in sources {
+          if case .formula(_, let syntax) = workbook.sheets[index].cells[pos]?.content {
+            workbook.sheets[index].setContent(.formula(source, syntax: syntax), at: pos)
+          }
+        }
+      }
+    }
+    let clip = self.clip(of: workbook.sheets[from], cut.area)
+    workbook.sheets[from].removeCells(in: cut.area)
+    workbook.sheets[to].paste(clip, .all, to: target,
+                              workbookStyle: workbook.settings.style) { content, _, _ in content }
+    if from == to {
+      workbook.sheets[from].moveTables(move)
+    }
+    self.commitPaste(workbook, "Move Cells", edited: [(cut.sheet, cut.area), (id, target.area)])
+  }
+
+  /// `edited` tells in which cells the user has changed the content. Formulas elsewhere can only
+  /// have got new references, which does not concern the change handlers.
+  private func commitPaste(_ workbook: Workbook,
+                           _ actionName: String,
+                           edited: [(sheet: SheetID, area: StyleArea)]) {
+    self.cut = nil
+    guard workbook != self.workbook else {
+      return
+    }
+    var contents: [SheetID: [CellPosition: CellContent?]] = [:]
+    for (id, area) in edited {
+      let old = self.workbook[sheet: id]?.cells ?? [:]
+      let new = workbook[sheet: id]?.cells ?? [:]
+      for pos in Set(old.keys).union(new.keys)
+          where area.contains(pos) && old[pos]?.content != new[pos]?.content &&
+            self.canCallHandlers(pos, sheet: id) {
+        contents[id, default: [:]].updateValue(new[pos]?.content, forKey: pos)
+      }
+    }
+    let revision = self.revision
+    let edit = contents.isEmpty ? nil : Edit(contents, actionName: actionName, previous: revision)
+    self.change(actionName, to: Revision(workbook: workbook, states: self.states), edit: edit)
   }
 
   // MARK: - Styles and sizes
@@ -813,6 +1026,7 @@ final class WorkbookModel {
       guard let engine = self.engine else {
         throw ModelError.notLoaded
       }
+      self.cut = nil
       self.registerRestoring(self.revision, change.actionName)
       let sources = engine.apply(change, toSheet: id)
       self.workbook.apply(change, toSheet: id, sources: sources)
@@ -1425,19 +1639,24 @@ final class WorkbookModel {
   /// the edit was undone, there is nothing left to handle.
   private func runHandlers(for edit: Edit) {
     let cells = self.currentCells(of: edit)
-    guard let engine = self.engine, let sheet = engine.sheet(edit.sheet), !cells.isEmpty else {
+    guard let engine = self.engine, !cells.isEmpty else {
       edit.previous = nil
       return
     }
+    var first: EngineSheet? = nil
     let calls = engine.hooks.handlers.compactMap { handler -> ProcedureCall.Call? in
-      let handled = handler.area.sheet == edit.sheet ? cells.filter(handler.area.contains) : []
-      return handled.isEmpty ? nil : .handler(handler.procedure, sheet: sheet, cells: handled)
+      let handled = cells[handler.area.sheet]?.filter(handler.area.contains) ?? []
+      guard !handled.isEmpty, let sheet = engine.sheet(handler.area.sheet) else {
+        return nil
+      }
+      first = first ?? sheet
+      return .handler(handler.procedure, sheet: sheet, cells: handled)
     }
-    guard !calls.isEmpty else {
+    guard let sheet = first else {
       edit.previous = nil
       return
     }
-    self.startWriting(calls, scope: .sheet(edit.sheet), sheet: sheet, engine, edit.actionName,
+    self.startWriting(calls, scope: .sheet(sheet.id), sheet: sheet, engine, edit.actionName,
                       edit: edit) { model, error in
       edit.previous = nil
       // An error is of no interest if the user has undone the edit meanwhile
@@ -1448,12 +1667,19 @@ final class WorkbookModel {
     self.isRunningHandler = true
   }
 
-  /// Returns the cells that still contain what the user has entered, ordered by rows.
-  private func currentCells(of edit: Edit) -> [CellPosition] {
-    guard let cells = self.workbook[sheet: edit.sheet]?.cells else {
-      return []
+  /// Returns the cells that still contain what the user has entered, ordered by rows. Sheets without
+  /// such cells are left out.
+  private func currentCells(of edit: Edit) -> [SheetID: [CellPosition]] {
+    var result: [SheetID: [CellPosition]] = [:]
+    for (id, contents) in edit.contents {
+      if let cells = self.workbook[sheet: id]?.cells {
+        let current = contents.filter { pos, content in cells[pos]?.content == content }
+        if !current.isEmpty {
+          result[id] = current.keys.sorted()
+        }
+      }
     }
-    return edit.contents.filter { pos, content in cells[pos]?.content == content }.keys.sorted()
+    return result
   }
 
   /// Runs a program that can change the document. The document gets the changes when the program
@@ -1517,6 +1743,9 @@ final class WorkbookModel {
     }
     let old = self.workbook
     self.workbook = workbook
+    if !run.movedSheets.isEmpty {
+      self.cut = nil
+    }
     for sheet in workbook.sheets {
       if run.movedSheets.contains(sheet.id) {
         // The engine reports the states of all cells

@@ -80,6 +80,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **Undo.** Undo changes the document at once, and the engine follows when it is free. Changes of
   cells, styles and sizes remember only what they replace, all others the previous version of the
   workbook. Styles and sizes do not concern the engine.
+- **Cut, copy and paste.** `CellClip` holds copied cells independently of the workbook, and
+  `CellClipboard` exchanges it with the clipboard of the system. After a cut, `CellMove` changes the
+  references to the moved cells.
 - **Changes from outside.** When another app or device changes the file, `reload` replaces the
   content. New code needs consent again.
 
