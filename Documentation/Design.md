@@ -250,8 +250,8 @@ Users select a range and change its style in a panel. Programs can do the same w
 **Format panel**
 
 - **Where.** A third panel next to Tables and Programs, which the button Format shows. On the iPhone
-  it is a sheet, like the other two, but with half the height, so that the cells stay visible. ⌘B, ⌘I and ⌘U also work without the panel; they are in the
-  menu Format.
+  it is a sheet, like the other two, but with half the height, so that the cells stay visible.
+  ⌘B, ⌘I and ⌘U also work without the panel; they are in the menu Format.
 - **Text.** Font, size, bold, italic, underline, strikethrough, color.
 - **Cell.** Background, horizontal and vertical alignment, wrapping, borders (all, outside, inside,
   or single edges, with color and width).
