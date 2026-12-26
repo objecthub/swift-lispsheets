@@ -482,9 +482,9 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 
 ```scheme
 (add-change-handler! #f "B*"
-  (lambda (cells)
+  (lambda (sheet cells)
     (for-each (lambda (cell)
-                (cell-set! #f (cell-id #f 2 (cell-id-row cell)) (date-time)))
+                (cell-set! sheet (cell-id sheet 2 (cell-id-row cell)) (date-time)))
               cells)))
 ```
 
@@ -510,8 +510,9 @@ Proposed rules:
   columns, undo and redo do not trigger it.
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
   cannot call each other endlessly.
-- **One call per edit.** The handler gets a list of the changed cells in its range. If several
-  handlers match, they run in the order in which they were added.
+- **One call per edit.** The handler gets two arguments: the sheet, and a list of the changed cells
+  in its range. So the same procedure can be a handler of several sheets. If several handlers match,
+  they run in the order in which they were added.
 - **Level.** A handler always belongs to one sheet, which is the current sheet while it runs. The
   workbook's initializer can add handlers to several sheets with a loop over `(workbook-sheets)`.
 - **Writing.** A handler can do what a command can, with the same limits.
@@ -529,7 +530,7 @@ Open questions:
    deletes rows or columns. Suggestion: accept this, as for all other references in programs, and
    recommend whole columns.
 3. **Old contents.** Should the handler also get what the cells contained before the edit?
-   Suggestion: not at first; it can be added as an optional second argument later.
+   Suggestion: not at first; it can be added as an optional third argument later.
 4. **New sheets.** A loop in the workbook's initializer does not reach sheets that the user adds
    later, until the programs run again. Suggestion: accept this at first.
 
