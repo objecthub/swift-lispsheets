@@ -57,6 +57,10 @@ final class WorkbookModel {
     case duplicateSheetName(String)
     case invalidChange
     case damaged(WorkbookBundle.Part)
+    case unknownTable
+    case invalidTableName(String)
+    case duplicateTableName(String)
+    case unknownFileType(String)
 
     var errorDescription: String? {
       switch self {
@@ -74,6 +78,14 @@ final class WorkbookModel {
           return "These rows or columns cannot be changed."
         case .damaged(let part):
           return "The \(part.title) is damaged and cannot be changed."
+        case .unknownTable:
+          return "The table does not exist any more."
+        case .invalidTableName(let name):
+          return "“\(name)” cannot be the name of a table."
+        case .duplicateTableName(let name):
+          return "The sheet already has a table “\(name)”."
+        case .unknownFileType(let name):
+          return "“\(name)” is not a CSV, TSV, JSON, YAML or SQLite file."
       }
     }
   }
@@ -91,6 +103,9 @@ final class WorkbookModel {
 
   /// What the cells with content show
   private(set) var states: [SheetID: [CellPosition: CellState]] = [:]
+
+  /// What the interface shows of the tables
+  private(set) var tableStates: [TableID: TableState] = [:]
 
   /// What programs and formulas printed since the programs were started
   private(set) var output = ""
@@ -124,7 +139,7 @@ final class WorkbookModel {
   @ObservationIgnored private(set) var console = Console()
 
   @ObservationIgnored private var engine: EngineWorkbook? = nil
-  @ObservationIgnored private let assets: (any AssetStore)?
+  @ObservationIgnored private let assets: WorkbookAssets
   @ObservationIgnored private let codeTrust: CodeTrust
 
   /// The running job
@@ -132,6 +147,12 @@ final class WorkbookModel {
 
   /// Cells that changed in the document but not yet in the engine
   @ObservationIgnored private var edited: [SheetID: Set<CellPosition>] = [:]
+
+  /// Sheets whose table definitions changed in the document but not yet in the engine
+  @ObservationIgnored private var editedTables: Set<SheetID> = []
+
+  /// The keys of assets whose data changed in the document but not yet in the engine
+  @ObservationIgnored private var editedAssets: Set<String> = []
 
   /// Were sheets added to or removed from the document, but not yet in the engine?
   @ObservationIgnored private var hasNewSheets = false
@@ -153,7 +174,7 @@ final class WorkbookModel {
        assets: (any AssetStore)? = nil,
        codeTrust: CodeTrust = CodeTrust()) {
     self.workbook = workbook
-    self.assets = assets
+    self.assets = WorkbookAssets(saved: assets)
     self.codeTrust = codeTrust
     self.isTrusted = true
     self.showWorkbook(results: [:])
@@ -168,7 +189,7 @@ final class WorkbookModel {
        assets: (any AssetStore)? = nil,
        codeTrust: CodeTrust = CodeTrust()) {
     self.workbook = workbook
-    self.assets = assets
+    self.assets = WorkbookAssets(saved: assets)
     self.codeTrust = codeTrust
     self.isTrusted = false
     self.showWorkbook(results: results)
@@ -181,11 +202,11 @@ final class WorkbookModel {
   func reload(_ workbook: Workbook, results: [SheetID: SheetResults] = [:]) {
     let code = self.code
     self.undoManager?.removeAllActions(withTarget: self)
+    self.assets.reset()
     self.workbook = workbook
     self.showWorkbook(results: results)
     self.isTrusted = self.isTrusted && self.code == code || self.hasTrustedCode
-    self.edited = [:]
-    self.hasNewSheets = false
+    self.forgetEdits()
     self.waiting.append {
       // The job that ends now may have shown results of the old content
       self.showWorkbook(results: results)
@@ -198,6 +219,7 @@ final class WorkbookModel {
   /// Sets the states of all cells to what they show until they are computed.
   private func showWorkbook(results: [SheetID: SheetResults]) {
     self.states = [:]
+    self.tableStates = [:]
     for sheet in self.workbook.sheets {
       self.states[sheet.id] = sheet.cells.reduce(into: [:]) { states, cell in
         states[cell.key] = cell.value.content.map {
@@ -214,7 +236,8 @@ final class WorkbookModel {
   // MARK: - Trust
 
   /// The code of the workbook for a review by the user and for recognizing the code again:
-  /// programs, libraries, assets with programs, and the formulas with their positions. Empty
+  /// programs, libraries, assets with programs, the programs and invariants of tables, and the
+  /// formulas with their positions. Empty
   /// if there is no code.
   var code: [String] {
     var code: [String] = []
@@ -232,11 +255,19 @@ final class WorkbookModel {
     }
     for asset in self.workbook.assets.entries
         where EngineWorkbook.syntax(ofAsset: asset.name) != nil {
-      let data = try? self.assets?.data(ofAsset: asset.name)
+      let data = try? self.assets.data(ofAsset: asset.name)
       add("Asset \(asset.name)", data.map { String(decoding: $0, as: UTF8.self) } ?? "?")
     }
     for sheet in self.workbook.sheets {
       add("Sheet \(sheet.name)", sheet.initializer.source)
+      for table in sheet.tables {
+        if case .program(let source, _) = table.source {
+          add("Table \(sheet.name).\(table.name)", source)
+        }
+        if let invariant = table.invariant {
+          add("Invariant of \(sheet.name).\(table.name)", invariant.predicate)
+        }
+      }
     }
     for sheet in self.workbook.sheets {
       for (pos, cell) in sheet.cells.sorted(by: { $0.key < $1.key }) {
@@ -312,11 +343,17 @@ final class WorkbookModel {
     self.workbook = new
     self.needsRun = self.needsRun || new.initializer != old.initializer ||
       new.programs != old.programs || new.libraries != old.libraries
+    if new.assets != old.assets {
+      self.editedAssets.formUnion(self.assets.update(from: old.assets, to: new.assets))
+    }
     for sheet in new.sheets {
       let oldSheet = old[sheet: sheet.id]
       let oldCells = oldSheet?.cells ?? [:]
       if let oldSheet {
         self.needsRun = self.needsRun || sheet.initializer != oldSheet.initializer
+        if sheet.tables != oldSheet.tables {
+          self.editedTables.insert(sheet.id)
+        }
       } else {
         self.hasNewSheets = true
         self.states[sheet.id] = [:]
@@ -333,6 +370,7 @@ final class WorkbookModel {
       self.states[sheet.id] = nil
       self.stopped[sheet.id] = nil
       self.edited[sheet.id] = nil
+      self.editedTables.remove(sheet.id)
       self.outcome.sheets[sheet.id] = nil
     }
     self.interruptRecalculation()
@@ -452,6 +490,7 @@ final class WorkbookModel {
           }
         }
       }
+      engine.setTables(self.workbook.sheets[index].tables, ofSheet: id)
       self.states[id] = change.moved(self.states[id] ?? [:])
       self.stopped[id] = Set((self.stopped[id] ?? []).compactMap { change.adjusted($0) })
       self.refresh()
@@ -523,6 +562,163 @@ final class WorkbookModel {
       workbook.sheets.remove(at: index)
       workbook.damagedParts.subtract(WorkbookBundle.Part.all(ofSheet: id))
     }
+  }
+
+  // MARK: - Tables
+
+  /// Returns what the interface shows of a table. A table that has no state yet is pending.
+  func tableState(_ id: TableID) -> TableState {
+    return self.tableStates[id] ?? TableState(isPending: true)
+  }
+
+  /// Adds a table to a sheet.
+  func addTable(_ table: TableDefinition, toSheet id: SheetID) throws {
+    let index = try self.checkTable(table, sheet: id)
+    self.change("Add Table") { workbook in
+      workbook.sheets[index].tables.append(table)
+    }
+  }
+
+  /// Replaces the definition of the table that has the identifier of `table`.
+  func setTable(_ table: TableDefinition, ofSheet id: SheetID) throws {
+    let index = try self.checkTable(table, sheet: id)
+    guard let position = self.workbook.sheets[index].tables.firstIndex(where: {
+      $0.id == table.id
+    }) else {
+      throw ModelError.unknownTable
+    }
+    guard self.workbook.sheets[index].tables[position] != table else {
+      return
+    }
+    self.change("Edit Table") { workbook in
+      workbook.sheets[index].tables[position] = table
+    }
+  }
+
+  /// Removes a table. If `includingAsset` is true, the file that it was read from is removed, too.
+  func removeTable(_ id: TableID,
+                   ofSheet sheetID: SheetID,
+                   includingAsset: Bool = false) throws {
+    let index = try self.index(of: sheetID)
+    try self.checkUndamaged(.sheet(sheetID))
+    guard let table = self.workbook.sheets[index].tables.first(where: { $0.id == id }) else {
+      throw ModelError.unknownTable
+    }
+    let asset = includingAsset ? table.source.asset : nil
+    if let asset {
+      // Undo needs its data after the file was removed
+      try self.assets.keep(asset)
+    }
+    self.change("Delete Table") { workbook in
+      workbook.sheets[index].tables.removeAll { $0.id == id }
+      if let asset {
+        workbook.assets.remove(asset)
+      }
+    }
+  }
+
+  /// Is the asset of a table only used by this table?
+  func isOnlyUser(_ table: TableDefinition) -> Bool {
+    guard let asset = table.source.asset, self.workbook.assets[asset] != nil else {
+      return false
+    }
+    let key = AssetCatalog.key(asset)
+    return !self.workbook.sheets.flatMap(\.tables).contains {
+      $0.id != table.id && $0.source.asset.map { AssetCatalog.key($0) } == key
+    }
+  }
+
+  /// Adds a file to the assets, and a table with its content to a sheet. Its columns are those of
+  /// the file. Of a database, this is the first table. Returns the identifier of the table.
+  @discardableResult
+  func importTable(from data: Data, fileName: String, toSheet id: SheetID) throws -> TableID {
+    let asset = self.unusedName(fileName) { self.workbook.assets[$0] != nil }
+    guard AssetCatalog.isValid(asset) else {
+      throw WorkbookBundle.BundleError.invalidAssetName(asset)
+    }
+    guard var source = TableReader.source(forAsset: asset) else {
+      throw ModelError.unknownFileType(fileName)
+    }
+    if case .sqliteTable = source {
+      source = .sqliteTable(asset: asset, table: try DatabaseReader(data).tableNames().first ?? "")
+    }
+    let baseName = (fileName as NSString).deletingPathExtension
+    let table = TableDefinition(name: self.newTableName(baseName, sheet: id), source: source)
+    let index = try self.checkTable(table, sheet: id)
+    let entry = self.assets.add(data, name: asset)
+    self.change("Import Table") { workbook in
+      workbook.assets.set(entry)
+      workbook.sheets[index].tables.append(table)
+    }
+    return table.id
+  }
+
+  /// Returns a name for a new table that is similar to `name` and that formulas can use.
+  func newTableName(_ name: String, sheet id: SheetID) -> String {
+    var words = name.split { !$0.isLetter && !$0.isNumber }.joined(separator: "_")
+    if !(words.first?.isLetter ?? false) || CellPosition(words) != nil {
+      words = "Table" + words
+    }
+    let tables = self.workbook[sheet: id]?.tables ?? []
+    return self.unusedName(words) { name in
+      tables.contains { $0.name == name }
+    }
+  }
+
+  /// Appends a number to `name`, before its extension, if the name is used.
+  private func unusedName(_ name: String, isUsed: (String) -> Bool) -> String {
+    let fileExtension = (name as NSString).pathExtension
+    let base = (name as NSString).deletingPathExtension
+    var (result, number) = (name, 2)
+    while isUsed(result) {
+      result = "\(base)\(number)" + (fileExtension.isEmpty ? "" : "." + fileExtension)
+      number += 1
+    }
+    return result
+  }
+
+  /// The names of the tables of a database, for choosing one
+  func databaseTables(ofAsset name: String) throws -> [String] {
+    return try DatabaseReader(try self.assets.data(ofAsset: name)).tableNames()
+  }
+
+  /// Loads tables again: a single one, or all tables if `id` is nil. Also computes the formulas
+  /// that depend on them. Without trust, only tables from assets are loaded.
+  func refreshTables(_ id: TableID? = nil) async throws {
+    try await self.whenFree {
+      self.engine?.invalidateTables { id == nil || $0.definition.id == id }
+      self.refresh()
+      self.needsRecalculation = true
+    }
+  }
+
+  func setTableRefresh(_ refresh: WorkbookSettings.TableRefresh) {
+    if refresh != self.workbook.settings.tableRefresh {
+      self.change("Change Table Refresh") { workbook in
+        workbook.settings.tableRefresh = refresh
+      }
+    }
+  }
+
+  /// The data of new and changed assets, to be saved with the document
+  var newAssets: [String: Data] {
+    return self.assets.newAssets
+  }
+
+  /// Can `table` be in the sheet? Returns the position of the sheet.
+  private func checkTable(_ table: TableDefinition, sheet id: SheetID) throws -> Int {
+    let index = try self.index(of: id)
+    try self.checkUndamaged(.sheet(id))
+    // `Data.A1` is a cell
+    guard !table.name.allSatisfy(\.isWhitespace), CellPosition(table.name) == nil else {
+      throw ModelError.invalidTableName(table.name)
+    }
+    guard !self.workbook.sheets[index].tables.contains(where: {
+      $0.id != table.id && $0.name == table.name
+    }) else {
+      throw ModelError.duplicateTableName(table.name)
+    }
+    return index
   }
 
   // MARK: - Programs
@@ -606,8 +802,8 @@ final class WorkbookModel {
     }
   }
 
-  /// Computes all formulas again, including stopped formulas. Throws if the workbook is not
-  /// trusted.
+  /// Loads all tables and computes all formulas again, including stopped ones. Throws if
+  /// the workbook is not trusted.
   func recalculate() async throws {
     guard self.isTrusted else {
       throw ModelError.notTrusted
@@ -615,6 +811,7 @@ final class WorkbookModel {
     try await self.whenFree {
       self.stopped = [:]
       self.engine?.invalidateFormulas()
+      self.engine?.invalidateTables { _ in true }
       self.refresh()
       self.needsRecalculation = true
     }
@@ -691,12 +888,27 @@ final class WorkbookModel {
     }
   }
 
-  /// Transfers changed sheets and edited cells to the engine if it is free. If the programs have
-  /// run, the initializers of new sheets run next.
+  private func forgetEdits() {
+    self.edited = [:]
+    self.editedTables = []
+    self.editedAssets = []
+    self.hasNewSheets = false
+  }
+
+  /// Transfers changed sheets, edited cells and changed tables to the engine if it is free. If
+  /// the programs have run, the initializers of new sheets run next.
   private func updateEngine() {
+    let refreshesTables = self.workbook.settings.tableRefresh == .automatic
     guard self.activity == .idle, let engine = self.engine,
-          self.hasNewSheets || !self.edited.isEmpty else {
+          self.hasNewSheets || !self.edited.isEmpty || !self.editedTables.isEmpty ||
+            !self.editedAssets.isEmpty || engine.refreshesTables != refreshesTables else {
       return
+    }
+    if engine.refreshesTables != refreshesTables {
+      engine.refreshesTables = refreshesTables
+      if refreshesTables {
+        engine.invalidateTables { $0.isOutdated }
+      }
     }
     var added: [EngineSheet] = []
     if self.hasNewSheets {
@@ -713,7 +925,14 @@ final class WorkbookModel {
       }
       // Formulas may have failed because there was no sheet of this name
       engine.invalidateFormulas()
+      engine.invalidateTables { $0.dependsOnWorkbook }
     }
+    for id in self.editedTables {
+      engine.setTables(self.workbook[sheet: id]?.tables ?? [], ofSheet: id)
+    }
+    self.editedTables = []
+    engine.assetsChanged(self.editedAssets)
+    self.editedAssets = []
     let edited = self.edited
     self.edited = [:]
     for (id, positions) in edited {
@@ -732,8 +951,9 @@ final class WorkbookModel {
     }
   }
 
-  /// Updates the states of changed cells from the engine, which must be free.
+  /// Updates the states of changed cells and tables from the engine, which must be free.
   private func refresh() {
+    self.refreshTableStates()
     for sheet in self.engine?.sheets ?? [] where self.workbook[sheet: sheet.id] != nil {
       var states = self.states[sheet.id] ?? [:]
       for pos in sheet.takeChanges() {
@@ -743,13 +963,26 @@ final class WorkbookModel {
     }
   }
 
+  private func refreshTableStates() {
+    guard let engine = self.engine else {
+      return
+    }
+    var states: [TableID: TableState] = [:]
+    for table in engine.sheets.flatMap(\.tables) {
+      let previous = self.tableStates[table.definition.id]
+      states[table.definition.id] = table.takeChange(previous: previous) ?? previous
+    }
+    if states != self.tableStates {
+      self.tableStates = states
+    }
+  }
+
   /// Creates the engine and, if the workbook is trusted, runs the initializers.
   private func load() {
     let console = Console()
     let load = Load(self.workbook, assets: self.assets, console: console, runs: self.isTrusted)
     // The new engine gets the current content of the document
-    self.edited = [:]
-    self.hasNewSheets = false
+    self.forgetEdits()
     self.engine = nil
     self.console = console
     self.stopped = [:]
@@ -773,24 +1006,31 @@ final class WorkbookModel {
         model.outcome.sheets[id] = evaluation
       }
       engine.invalidateFormulas()
+      engine.invalidateTables { $0.dependsOnWorkbook }
       model.refresh()
       model.needsRecalculation = true
     })
   }
 
   private func startRecalculation() {
-    guard self.isTrusted, let engine = self.engine else {
+    guard let engine = self.engine else {
       return
     }
-    let targets = engine.sheets.flatMap { sheet in
+    // Tables from assets can be shown without running code of the workbook
+    let runsCode = self.isTrusted
+    let tables = engine.sheets.flatMap(\.tables).filter {
+      $0.isPending && (runsCode || $0.definition.source.asset != nil)
+    }
+    let targets = !runsCode ? [] : engine.sheets.flatMap { sheet in
       sheet.pendingCells
         .filter { !(self.stopped[sheet.id]?.contains($0) ?? false) }
         .map { Recalculation.Target(sheet: sheet, position: $0) }
     }
-    guard !targets.isEmpty else {
+    guard !targets.isEmpty || !tables.isEmpty else {
       return
     }
-    let recalculation = Recalculation(targets: targets)
+    let recalculation = Recalculation(targets: targets, tables: tables, loader: engine.loader,
+                                      runsCode: runsCode)
     self.start(.calculating, work: { recalculation.run($0) }, update: { model in
       for (target, state) in recalculation.takeResults() {
         // The cell may have been edited meanwhile
@@ -798,14 +1038,20 @@ final class WorkbookModel {
           model.states[target.sheet.id]?[target.position] = state
         }
       }
+      for (table, state) in recalculation.takeTables()
+          where model.workbook[sheet: table.sheet.id]?.tables.contains(table.definition) ?? false {
+        model.tableStates[table.definition.id] = state
+      }
     }, completion: { model in
       if model.isStopping {
+        recalculation.interruptedTable?.stop()
         if let target = recalculation.interrupted {
           model.stopped[target.sheet.id, default: []].insert(target.position)
         }
       } else if model.isInterrupted {
         model.needsRecalculation = true
       }
+      model.refreshTableStates()
     })
   }
 

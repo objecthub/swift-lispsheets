@@ -57,7 +57,7 @@ final class CellInput {
 
 ///
 /// A workbook: formula bar, the grid of the selected sheet, the tabs of the sheets, and the
-/// programs at the side
+/// programs or tables at the side
 ///
 struct WorkbookView: View {
 
@@ -67,6 +67,12 @@ struct WorkbookView: View {
     /// Only on macOS; see `CellInput.isFormulaActive` for iOS
     case formula
     case program
+  }
+
+  /// What is shown at the side
+  private enum Panel {
+    case programs
+    case tables
   }
 
   /// How much the formula bar shows of a value that cannot be edited as text
@@ -88,7 +94,7 @@ struct WorkbookView: View {
   @State private var focusRequest: (field: Field, time: ContinuousClock.Instant)? = nil
 
   @State private var error: String? = nil
-  @State private var showsPrograms = false
+  @State private var panel: Panel? = nil
   @State private var programDraft = ProgramDraft()
   @State private var reviewsCode = false
   @State private var showsProblems = true
@@ -110,11 +116,14 @@ struct WorkbookView: View {
       Divider()
       self.tabs
     }
-    .inspector(isPresented: self.$showsPrograms) {
-      ProgramsView(model: self.model, draft: self.programDraft, focus: self.$focus,
-                   isEditable: self.isEditable) {
-        self.showsPrograms = false
+    .inspector(isPresented: Binding {
+      self.panel != nil
+    } set: { shows in
+      if !shows {
+        self.panel = nil
       }
+    }) {
+      self.panelView
         .inspectorColumnWidth(min: 280, ideal: 380, max: 700)
     }
     .onChange(of: self.focus) {
@@ -155,13 +164,10 @@ struct WorkbookView: View {
           .disabled(self.model.isStopping)
           .help("Stop the evaluation")
         }
-        Toggle("Programs", systemImage: "curlybraces", isOn: Binding {
-          self.showsPrograms
-        } set: { shows in
-          _ = self.commit(takesFocus: false)
-          self.showsPrograms = shows
-        })
-        .help("Show or hide the programs of the workbook")
+        self.toggle("Tables", systemImage: "tablecells.badge.ellipsis", .tables)
+          .help("Show or hide the tables of the sheet")
+        self.toggle("Programs", systemImage: "curlybraces", .programs)
+          .help("Show or hide the programs of the workbook")
       }
     }
     .alert("New Sheet", isPresented: self.$namesSheet) {
@@ -182,6 +188,42 @@ struct WorkbookView: View {
     }
     .sheet(isPresented: self.$reviewsCode) {
       CodeReview(model: self.model)
+    }
+  }
+
+  // MARK: - Panels
+
+  private func toggle(_ title: LocalizedStringKey,
+                      systemImage: String,
+                      _ panel: Panel) -> some View {
+    Toggle(title, systemImage: systemImage, isOn: Binding {
+      self.panel == panel
+    } set: { shows in
+      _ = self.commit(takesFocus: false)
+      self.panel = shows ? panel : nil
+    })
+  }
+
+  @ViewBuilder
+  private var panelView: some View {
+    switch self.panel {
+      case .programs:
+        ProgramsView(model: self.model, draft: self.programDraft, focus: self.$focus,
+                     isEditable: self.isEditable) {
+          self.panel = nil
+        }
+      case .tables:
+        if let sheet = self.sheet {
+          TablesView(model: self.model, sheet: sheet, selection: self.selection(sheet),
+                     isEditable: self.isEditable) {
+            self.panel = nil
+          }
+          .id(sheet.id)
+        } else {
+          ContentUnavailableView("No Sheets", systemImage: "tablecells")
+        }
+      case nil:
+        EmptyView()
     }
   }
 

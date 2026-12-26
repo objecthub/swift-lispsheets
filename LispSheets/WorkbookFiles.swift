@@ -3,6 +3,7 @@
 //  LispSheets
 //
 
+import CryptoKit
 import Foundation
 
 ///
@@ -12,6 +13,9 @@ nonisolated struct WorkbookSnapshot: Hashable, Sendable {
   var workbook: Workbook
   /// The results of the formulas, cached so that they can be shown before the code runs
   var results: [SheetID: SheetResults] = [:]
+  /// The data of assets that are new or changed since the workbook was opened, by their keys (see
+  /// `AssetCatalog.key`)
+  var newAssets: [String: Data] = [:]
   /// What could not be read
   var problems: [WorkbookBundle.BundleProblem] = []
   /// The reason why nothing could be read. The workbook is empty in this case.
@@ -37,8 +41,12 @@ nonisolated final class WorkbookFiles: AssetStore, @unchecked Sendable {
   /// Provides assets from an older version of the files while a new one is made
   private nonisolated struct BundleAssets: AssetStore, @unchecked Sendable {
     let bundle: WorkbookBundle?
+    var newAssets: [String: Data] = [:]
 
     func data(ofAsset name: String) throws -> Data {
+      if let data = self.newAssets[AssetCatalog.key(name)] {
+        return data
+      }
       guard let bundle = self.bundle else {
         throw WorkbookBundle.BundleError.missingPart(.asset(name))
       }
@@ -94,7 +102,8 @@ nonisolated final class WorkbookFiles: AssetStore, @unchecked Sendable {
       }
       try bundle.update(parts ?? WorkbookBundle.Part.all(of: snapshot.workbook),
                         from: snapshot.workbook,
-                        assets: BundleAssets(bundle: self.version?.bundle))
+                        assets: BundleAssets(bundle: self.version?.bundle,
+                                             newAssets: snapshot.newAssets))
       for sheet in snapshot.workbook.sheets {
         let results = snapshot.results[sheet.id].flatMap { $0.cells.isEmpty ? nil : $0 }
         if base == nil || results != base?.snapshot.results[sheet.id] {
@@ -102,7 +111,10 @@ nonisolated final class WorkbookFiles: AssetStore, @unchecked Sendable {
         }
       }
       let root = bundle.root
-      self.version = Version(bundle: bundle, root: root, snapshot: snapshot)
+      // The bundle has the data now
+      var saved = snapshot
+      saved.newAssets = [:]
+      self.version = Version(bundle: bundle, root: root, snapshot: saved)
       return root
     }
   }
@@ -111,5 +123,99 @@ nonisolated final class WorkbookFiles: AssetStore, @unchecked Sendable {
     return try self.lock.withLock {
       try BundleAssets(bundle: self.version?.bundle).data(ofAsset: name)
     }
+  }
+}
+
+///
+/// The assets of a workbook that is being edited: new and changed assets, which are not saved yet,
+/// and those in the files
+///
+nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
+  private let saved: (any AssetStore)?
+  private let lock = NSLock()
+
+  /// The data of assets by their digests. It is kept when an asset is removed, for undo.
+  private var data: [String: Data] = [:]
+
+  /// The digests of new and changed assets by their keys
+  private var digests: [String: String] = [:]
+
+  /// The digests of assets from the files whose data was kept, by their keys. The catalog has no
+  /// digests for these.
+  private var kept: [String: String] = [:]
+
+  /// The keys of assets that the files may have, but the workbook does not
+  private var removed: Set<String> = []
+
+  init(saved: (any AssetStore)?) {
+    self.saved = saved
+  }
+
+  /// Keeps `data` and returns the entry of the catalog for it.
+  func add(_ data: Data, name: String) -> AssetCatalog.Entry {
+    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    self.lock.withLock {
+      self.data[digest] = data
+    }
+    return AssetCatalog.Entry(name: name, size: data.count, digest: digest)
+  }
+
+  /// Keeps the data of an asset before it is removed, since saving then removes its file.
+  func keep(_ name: String) throws {
+    let entry = self.add(try self.data(ofAsset: name), name: name)
+    self.lock.withLock {
+      let key = AssetCatalog.key(name)
+      if self.digests[key] == nil {
+        self.kept[key] = entry.digest
+      }
+    }
+  }
+
+  /// To be called when the files were changed by another app or device.
+  func reset() {
+    self.lock.withLock {
+      self.digests = [:]
+      self.kept = [:]
+      self.removed = []
+    }
+  }
+
+  /// To be called when the catalog has changed. Returns the keys of the assets that differ.
+  func update(from old: AssetCatalog, to new: AssetCatalog) -> Set<String> {
+    let names = Set((old.entries + new.entries).filter { old[$0.name] != new[$0.name] }
+      .map { AssetCatalog.key($0.name) })
+    self.lock.withLock {
+      for name in names {
+        if let entry = new[name] {
+          self.digests[name] = entry.digest ?? self.kept[name]
+          self.removed.remove(name)
+        } else {
+          self.digests[name] = nil
+          self.removed.insert(name)
+        }
+      }
+    }
+    return names
+  }
+
+  /// The data of new and changed assets by their keys
+  var newAssets: [String: Data] {
+    return self.lock.withLock {
+      self.digests.compactMapValues { self.data[$0] }
+    }
+  }
+
+  func data(ofAsset name: String) throws -> Data {
+    let key = AssetCatalog.key(name)
+    let (data, isRemoved) = self.lock.withLock {
+      (self.digests[key].flatMap { self.data[$0] }, self.removed.contains(key))
+    }
+    if let data {
+      return data
+    }
+    guard let saved = self.saved, !isRemoved else {
+      throw WorkbookBundle.BundleError.missingPart(.asset(name))
+    }
+    return try saved.data(ofAsset: name)
   }
 }

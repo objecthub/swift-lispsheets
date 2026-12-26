@@ -39,6 +39,13 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   let engine: SchemeEngine
   private(set) var sheets: [EngineSheet] = []
 
+  /// Set when the workbook is created
+  private(set) var loader: TableLoader! = nil
+
+  /// Are tables loaded again when something changes that they were loaded from? Otherwise, they are
+  /// only marked as outdated.
+  var refreshesTables: Bool
+
   /// Have the initializers been evaluated?
   private(set) var hasRun = false
 
@@ -54,6 +61,8 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     self.programs = workbook.programs
     self.libraries = workbook.libraries
     self.assets = assets
+    self.refreshesTables = workbook.settings.tableRefresh == .automatic
+    self.loader = try TableLoader(self)
     try self.defineLoad(in: self.engine.env)
     for sheet in workbook.sheets {
       try self.addSheet(sheet)
@@ -113,6 +122,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
         new.set(content, at: pos)
       }
     }
+    _ = new.setTables(sheet.tables)
     return new
   }
 
@@ -232,7 +242,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// Compiles the first expression, followed by a call that continues with the others. Each
   /// expression is compiled after the previous ones were evaluated, so that their definitions
   /// and imports are in effect. LispKit's own `load` works in the same way.
-  private func evaluateNext(_ exprs: ArraySlice<Expr>, in env: Env) throws -> (Procedure, Exprs) {
+  func evaluateNext(_ exprs: ArraySlice<Expr>, in env: Env) throws -> (Procedure, Exprs) {
     guard let expr = exprs.first else {
       return (Procedure("void", { () -> Expr in .void }), [])
     }
@@ -292,23 +302,73 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
 
   // MARK: - Changes
 
-  /// Makes the formulas pending that depend on the given cells, directly or indirectly.
+  /// Makes the formulas and tables pending that depend on the given cells, directly or indirectly.
   func invalidate(_ cells: [SheetID: Set<CellPosition>]) {
-    var changed: [ObjectIdentifier: Set<CellPosition>] = [:]
+    var changes = EngineChanges()
     for sheet in self.sheets {
-      changed[ObjectIdentifier(sheet)] = cells[sheet.id]
+      changes.add(cells[sheet.id] ?? [], of: sheet)
     }
-    while !changed.isEmpty {
-      var next: [ObjectIdentifier: Set<CellPosition>] = [:]
+    self.invalidate(changes)
+  }
+
+  private func invalidate(_ changes: EngineChanges) {
+    var changes = changes
+    while !changes.isEmpty {
+      var next = EngineChanges()
       for sheet in self.sheets {
-        let cells = sheet.invalidate(dependingOn: changed)
-        if !cells.isEmpty {
-          next[ObjectIdentifier(sheet)] = cells
+        next.add(sheet.invalidate(dependingOn: changes), of: sheet)
+        for table in sheet.tables where table.dependencies.contains(where: { changes.affect($0) }) {
+          if self.refreshesTables {
+            table.invalidate()
+            next.add(tables: [table.definition.name], of: sheet)
+          } else if !table.isOutdated {
+            table.markOutdated()
+          }
         }
       }
-      changed = next
+      changes = next
     }
   }
+
+  // MARK: - Tables
+
+  /// Replaces the tables of a sheet and makes the formulas pending that depend on changed ones.
+  func setTables(_ definitions: [TableDefinition], ofSheet id: SheetID) {
+    if let sheet = self.sheet(id) {
+      var changes = EngineChanges()
+      changes.add(tables: sheet.setTables(definitions), of: sheet)
+      self.invalidate(changes)
+    }
+  }
+
+  /// Makes tables pending, together with what depends on them.
+  func invalidateTables(where condition: (EngineTable) -> Bool) {
+    var changes = EngineChanges()
+    for sheet in self.sheets {
+      for table in sheet.tables where condition(table) {
+        table.invalidate()
+        changes.add(tables: [table.definition.name], of: sheet)
+      }
+    }
+    self.invalidate(changes)
+  }
+
+  /// Has to be called when the data of assets has changed. `names` are their keys (see
+  /// `AssetCatalog.key`).
+  func assetsChanged(_ names: Set<String>) {
+    let isAffected = { (table: EngineTable) in
+      table.definition.source.asset.map { names.contains(AssetCatalog.key($0)) } ?? false
+    }
+    if self.refreshesTables {
+      self.invalidateTables(where: isAffected)
+    } else {
+      for table in self.sheets.flatMap(\.tables) where isAffected(table) && !table.isPending {
+        table.markOutdated()
+      }
+    }
+  }
+
+  // MARK: - Formulas
 
   func invalidateFormulas() {
     for sheet in self.sheets {
@@ -317,7 +377,8 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   }
 
   /// Inserts or deletes rows or columns of a sheet. The references of the formulas of all
-  /// sheets follow the cells. Returns the new source of the formulas that changed.
+  /// sheets follow the cells, but the caller sets the new regions of tables. Returns
+  /// the new source of the formulas that changed.
   func apply(_ change: CSSheetChange,
              toSheet id: SheetID) -> [SheetID: [CellPosition: String]] {
     guard let changed = self.sheet(id) else {
@@ -329,6 +390,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       sources[sheet.id] = sheet.adjustFormulas(for: change, of: changed)
     }
     self.invalidateFormulas()
+    self.invalidateTables { $0.dependsOnWorkbook }
     return sources
   }
 }

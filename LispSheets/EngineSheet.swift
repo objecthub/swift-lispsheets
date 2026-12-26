@@ -6,6 +6,7 @@
 import Foundation
 import LispKit
 import LispKitCS
+import TabularData
 
 ///
 /// A sheet as the interpreter sees it: a grid of LispKit values and formulas, together with
@@ -30,6 +31,9 @@ nonisolated final class EngineSheet: CSSheet {
   private let sheetName: String
   private unowned let workbook: EngineWorkbook
   private var contents: [CellPosition: Content] = [:]
+
+  /// The tables in the order of the document
+  private(set) var tables: [EngineTable] = []
 
   /// The cells whose state may differ from what `takeChanges` returned last
   private var changed: Set<CellPosition> = []
@@ -69,6 +73,10 @@ nonisolated final class EngineSheet: CSSheet {
       case .unavailable(let error):
         throw error
       case .formula(let formula, .none):
+        // If a table has to be loaded, the evaluation should end soon
+        guard !self.workbook.loader.isWaiting else {
+          throw self.workbook.loader.waitingError
+        }
         return .pending(formula)
       case .formula(_, .some(let result)):
         if let error = result.error {
@@ -92,7 +100,20 @@ nonisolated final class EngineSheet: CSSheet {
     return CSArea(columns: c1...c2, rows: r1...r2)
   }
 
+  /// Tables that are regions of the sheet are data frames, too, since their columns have types.
+  override func table(named name: String) throws -> DataFrame? {
+    return try self.table(name).map { try self.workbook.loader.frame(of: $0) }
+  }
+
+  override var tableNames: [String] {
+    return self.tables.map(\.definition.name)
+  }
+
   override func computed(_ result: CSFormulaResult, column: Int, row: Int) {
+    guard !self.workbook.loader.isWaiting else {
+      // The formula is computed again when the table is loaded
+      return
+    }
     let pos = CellPosition(column: column, row: row)
     if case .some(.formula(let formula, _)) = self.contents[pos] {
       self.contents[pos] = .formula(formula, result)
@@ -177,10 +198,12 @@ nonisolated final class EngineSheet: CSSheet {
   }
 
   /// Computes the formula at `pos` if it is pending. Must not be called while LispKit
-  /// evaluates code.
-  func compute(_ pos: CellPosition) {
+  /// evaluates code. Tables that the formula needs are loaded.
+  func compute(_ pos: CellPosition, _ job: EvaluationJob? = nil) {
     if case .some(.formula(let formula, .none)) = self.contents[pos] {
-      _ = self.cs.evaluate(formula, sheet: self, column: pos.column, row: pos.row)
+      _ = self.workbook.loader.evaluate(job) {
+        self.cs.evaluate(formula, sheet: self, column: pos.column, row: pos.row)
+      }
     }
   }
 
@@ -194,32 +217,78 @@ nonisolated final class EngineSheet: CSSheet {
     }
   }
 
-  /// Makes the formulas pending that read one of the cells `changed`, and returns their
-  /// positions.
-  func invalidate(dependingOn changed: [ObjectIdentifier: Set<CellPosition>]) -> Set<CellPosition> {
+  /// Makes the formulas pending that read something of `changes`, and returns their positions.
+  func invalidate(dependingOn changes: EngineChanges) -> Set<CellPosition> {
     var invalidated: Set<CellPosition> = []
     for (pos, content) in self.contents {
-      guard case .formula(let formula, .some(let result)) = content else {
-        continue
-      }
-      let depends = result.dependencies.contains { dependency in
-        guard let cells = changed[ObjectIdentifier(dependency.sheet)] else {
-          return false
-        }
-        if case .cell(_, let column, let row) = dependency {
-          return cells.contains(CellPosition(column: column, row: row))
-        }
-        return cells.contains {
-          dependency.includes(sheet: dependency.sheet, column: $0.column, row: $0.row)
-        }
-      }
-      if depends {
+      if case .formula(let formula, .some(let result)) = content,
+         result.dependencies.contains(where: { changes.affect($0) }) {
         self.contents[pos] = .formula(formula, nil)
         invalidated.insert(pos)
       }
     }
     self.changed.formUnion(invalidated)
     return invalidated
+  }
+
+  // MARK: - Tables
+
+  func table(_ name: String) -> EngineTable? {
+    return self.tables.first { $0.definition.name == name }
+  }
+
+  /// Replaces the tables. Those whose definition is unchanged stay loaded. Returns the names of the
+  /// others, including removed ones.
+  func setTables(_ definitions: [TableDefinition]) -> Set<String> {
+    let old = self.tables
+    self.tables = definitions.map { definition in
+      old.first { $0.definition == definition } ?? EngineTable(definition, sheet: self)
+    }
+    let new = Set(self.tables.map { ObjectIdentifier($0) })
+    let previous = Set(old.map { ObjectIdentifier($0) })
+    return Set((old.filter { !new.contains(ObjectIdentifier($0)) } +
+                  self.tables.filter { !previous.contains(ObjectIdentifier($0)) })
+      .map(\.definition.name))
+  }
+
+  /// Returns the rows of a region whose first row holds the names of the columns. Pending formulas
+  /// in it are computed. Empty rows at the end are left out, so a region can have space for more.
+  func rows(of area: CellArea, _ job: EvaluationJob?) throws -> TableRows {
+    let last = self.contents.keys.lazy.filter { area.contains($0) }.map(\.row).max()
+    guard let last else {
+      throw TableError("The cells \(area) are empty.")
+    }
+    var rows = try (area.rows.lowerBound...last).map { row in
+      try area.columns.map { column in
+        let pos = CellPosition(column: column, row: row)
+        self.compute(pos, job)
+        if job?.isCancelled ?? false {
+          throw CancellationError()
+        }
+        return self.tableValue(at: pos)
+      }
+    }
+    let names = try zip(area.columns, rows.removeFirst()).map { column, value in
+      guard let name = value.string, !name.isEmpty else {
+        throw TableError("The cell \(CellPosition(column: column, row: area.rows.lowerBound)) " +
+                           "has to contain the name of a column.")
+      }
+      return name
+    }
+    return TableRows(names: names, rows: rows)
+  }
+
+  private func tableValue(at pos: CellPosition) -> TableValue {
+    switch self.contents[pos] {
+      case .none:
+        return .missing
+      case .value(let value):
+        return TableValue(self.expr(value))
+      case .formula(_, .some(let result)):
+        return result.value.map { TableValue($0) } ?? .unsupported
+      case .formula(_, .none), .unavailable:
+        return .unsupported
+    }
   }
 
   // MARK: - Rows and columns
@@ -309,4 +378,43 @@ nonisolated struct CellState: Hashable, Sendable {
 
   /// Does the formula need to be computed?
   var isPending = false
+}
+
+///
+/// Cells and tables that have changed
+///
+nonisolated struct EngineChanges {
+  private var cells: [ObjectIdentifier: Set<CellPosition>] = [:]
+  private var tables: [ObjectIdentifier: Set<String>] = [:]
+
+  var isEmpty: Bool {
+    return self.cells.isEmpty && self.tables.isEmpty
+  }
+
+  mutating func add(_ cells: Set<CellPosition>, of sheet: EngineSheet) {
+    if !cells.isEmpty {
+      self.cells[ObjectIdentifier(sheet), default: []].formUnion(cells)
+    }
+  }
+
+  mutating func add(tables: Set<String>, of sheet: EngineSheet) {
+    if !tables.isEmpty {
+      self.tables[ObjectIdentifier(sheet), default: []].formUnion(tables)
+    }
+  }
+
+  /// Did something change that code with this dependency has read?
+  func affect(_ dependency: CSDependency) -> Bool {
+    let sheet = ObjectIdentifier(dependency.sheet)
+    switch dependency {
+      case .table(_, let name):
+        return self.tables[sheet]?.contains(name) ?? false
+      case .cell(_, let column, let row):
+        return self.cells[sheet]?.contains(CellPosition(column: column, row: row)) ?? false
+      case .range:
+        return self.cells[sheet]?.contains {
+          dependency.includes(sheet: dependency.sheet, column: $0.column, row: $0.row)
+        } ?? false
+    }
+  }
 }
