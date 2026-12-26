@@ -59,6 +59,10 @@ nonisolated struct GridSelection: Hashable, Sendable {
     return CellArea(columns: columns, rows: rows)
   }
 
+  var styleArea: StyleArea {
+    return StyleArea(columns: self.columns, rows: self.rows)
+  }
+
   /// The last column and row that the grid needs for showing both ends
   var last: CellPosition {
     return CellPosition(column: max(self.active.column, self.end.column),

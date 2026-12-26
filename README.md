@@ -78,7 +78,8 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **New versions of the format.** `Format/WorkbookFormat.proto` lists the rules for changes.
   Content that a version of the app does not know is kept when it saves the document.
 - **Undo.** Undo changes the document at once, and the engine follows when it is free. Changes of
-  cells remember only these cells, all others the previous version of the workbook.
+  cells, styles and sizes remember only what they replace, all others the previous version of the
+  workbook. Styles and sizes do not concern the engine.
 - **Changes from outside.** When another app or device changes the file, `reload` replaces the
   content. New code needs consent again.
 

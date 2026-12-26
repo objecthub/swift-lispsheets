@@ -57,7 +57,7 @@ final class CellInput {
 
 ///
 /// A workbook: formula bar, the grid of the selected sheet, the tabs of the sheets, and the
-/// programs or tables at the side
+/// programs, the tables or the format of the selected cells at the side
 ///
 struct WorkbookView: View {
 
@@ -67,12 +67,19 @@ struct WorkbookView: View {
     /// Only on macOS; see `CellInput.isFormulaActive` for iOS
     case formula
     case program
+    /// A text field of the format
+    case format
   }
 
   /// What is shown at the side
-  private enum Panel {
+  private enum Panel: Identifiable {
     case programs
     case tables
+    case format
+
+    var id: Self {
+      return self
+    }
   }
 
   /// How much the formula bar shows of a value that cannot be edited as text
@@ -98,6 +105,9 @@ struct WorkbookView: View {
 
   @State private var error: String? = nil
   @State private var panel: Panel? = nil
+  #if os(iOS)
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
   @State private var programDraft = ProgramDraft()
   @State private var reviewsCode = false
   @State private var showsProblems = true
@@ -120,18 +130,43 @@ struct WorkbookView: View {
       self.tabs
     }
     .inspector(isPresented: Binding {
-      self.panel != nil
+      self.panel != nil && !self.isCompact
     } set: { shows in
-      if !shows {
+      if !shows && !self.isCompact {
         self.panel = nil
       }
     }) {
-      self.panelView
+      self.panelView(self.panel)
         .inspectorColumnWidth(min: 280, ideal: 380, max: 700)
     }
+    #if os(iOS)
+    // An inspector is a sheet on an iPhone, too, but this sheet always has the full height
+    .sheet(item: Binding {
+      self.isCompact ? self.panel : nil
+    } set: { panel in
+      if self.isCompact {
+        self.panel = panel
+      }
+    }) { panel in
+      // The formatted cells should be visible, and can still be selected
+      self.panelView(panel)
+        .presentationDetents(panel == .format ? [.medium, .large] : [.large])
+        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        // Otherwise, the user could not scroll without covering the cells
+        .presentationContentInteraction(.scrolls)
+    }
+    #endif
     .onChange(of: self.focus) {
       self.focusChanged()
     }
+    .focusedSceneValue(\.toggleStyle, self.isEditable && self.sheet != nil ? { property in
+      if let sheet = self.sheet {
+        self.perform {
+          try self.model.toggleStyle(property, in: self.selection(sheet).styleArea,
+                                     ofSheet: sheet.id)
+        }
+      }
+    } : nil)
     .toolbar {
       #if os(iOS)
       ToolbarItemGroup {
@@ -168,6 +203,8 @@ struct WorkbookView: View {
           .help("Stop the evaluation")
         }
         self.commandMenu
+        self.toggle("Format", systemImage: "paintbrush", .format)
+          .help("Show or hide the format of the selected cells")
         self.toggle("Tables", systemImage: "tablecells.badge.ellipsis", .tables)
           .help("Show or hide the tables of the sheet")
         self.toggle("Programs", systemImage: "curlybraces", .programs)
@@ -258,9 +295,18 @@ struct WorkbookView: View {
     })
   }
 
+  /// There is no space for a panel at the side
+  private var isCompact: Bool {
+    #if os(iOS)
+    return self.sizeClass == .compact
+    #else
+    return false
+    #endif
+  }
+
   @ViewBuilder
-  private var panelView: some View {
-    switch self.panel {
+  private func panelView(_ panel: Panel?) -> some View {
+    switch panel {
       case .programs:
         ProgramsView(model: self.model, draft: self.programDraft, focus: self.$focus,
                      isEditable: self.isEditable) {
@@ -273,6 +319,15 @@ struct WorkbookView: View {
             self.panel = nil
           }
           .id(sheet.id)
+        } else {
+          ContentUnavailableView("No Sheets", systemImage: "tablecells")
+        }
+      case .format:
+        if let sheet = self.sheet {
+          FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
+                     focus: self.$focus, isEditable: self.isEditable) {
+            self.panel = nil
+          }
         } else {
           ContentUnavailableView("No Sheets", systemImage: "tablecells")
         }
@@ -549,7 +604,7 @@ struct WorkbookView: View {
     switch self.focus {
       case .formula:
         self.moveCursorToEnd()
-      case .program:
+      case .program, .format:
         _ = self.commit(takesFocus: false)
       case .grid:
         break
@@ -648,6 +703,17 @@ struct WorkbookView: View {
       }
       self.perform {
         try await self.model.apply(change, toSheet: sheet.id)
+      }
+    }, resize: { kind, sizes in
+      // Not in a task, since the old sizes would be visible until it runs
+      do {
+        if kind == .columns {
+          try self.model.setColumnWidths(sizes, ofSheet: sheet.id)
+        } else {
+          try self.model.setRowHeights(sizes, ofSheet: sheet.id)
+        }
+      } catch {
+        self.error = error.localizedDescription
       }
     })
     .id(sheet.id)

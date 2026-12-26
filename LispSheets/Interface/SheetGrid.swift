@@ -23,6 +23,9 @@ struct SheetGrid: View {
   let select: (GridSelection, Bool) -> Void
   let change: (CSSheetChange) -> Void
 
+  /// Called when the user changes the sizes of columns or rows; nil is the default size
+  let resize: (GridSelection.Kind, [Int: Double?]) -> Void
+
   @State private var visible = CGRect.zero
   @State private var scrollPosition = ScrollPosition()
   #if os(macOS)
@@ -31,12 +34,27 @@ struct SheetGrid: View {
   #else
   @State private var handleDrag: HandleDrag? = nil
   #endif
+  /// The column or row whose size the user is changing
+  @State private var resizing: Resizing? = nil
   @ScaledMetric private var rowHeaderWidth: CGFloat = 48
 
   private static let headerHeight: CGFloat = 24
 
+  /// The sheet with the size that the user is changing
+  private var resizedSheet: WorkbookSheet {
+    var sheet = self.sheet
+    if let resizing = self.resizing {
+      if resizing.kind == .columns {
+        sheet.layout.columnWidths[resizing.index] = resizing.size
+      } else {
+        sheet.layout.rowHeights[resizing.index] = resizing.size
+      }
+    }
+    return sheet
+  }
+
   var body: some View {
-    let geometry = GridGeometry(self.sheet, selection: self.selection.last)
+    let geometry = GridGeometry(self.resizedSheet, selection: self.selection.last)
     let columns = geometry.columns.indices(from: self.visible.minX, to: self.visible.maxX)
     let rows = geometry.rows.indices(from: self.visible.minY, to: self.visible.maxY)
     VStack(spacing: 0) {
@@ -93,6 +111,13 @@ struct SheetGrid: View {
             .frame(width: geometry.columns.size(of: column), height: SheetGrid.headerHeight)
             .offset(x: geometry.columns.offset(of: column) - self.visible.minX)
         }
+        ForEach(columns, id: \.self) { column in
+          if self.hasResizeHandle(.columns, column) {
+            self.resizeHandle(.columns, column, size: geometry.columns.size(of: column))
+              .offset(x: geometry.columns.offset(of: column + 1) - self.visible.minX -
+                        SheetGrid.resizeHandleSize / 2)
+          }
+        }
       }
     }
     .clipped()
@@ -112,6 +137,13 @@ struct SheetGrid: View {
                       delete: ("Delete Row", .deleteRows(at: row, count: 1)))
             .frame(width: self.rowHeaderWidth, height: geometry.rows.size(of: row))
             .offset(y: geometry.rows.offset(of: row) - self.visible.minY)
+        }
+        ForEach(rows, id: \.self) { row in
+          if self.hasResizeHandle(.rows, row) {
+            self.resizeHandle(.rows, row, size: geometry.rows.size(of: row))
+              .offset(y: geometry.rows.offset(of: row + 1) - self.visible.minY -
+                        SheetGrid.resizeHandleSize / 2)
+          }
         }
       }
     }
@@ -146,6 +178,124 @@ struct SheetGrid: View {
           }
         }
       }
+  }
+
+  // MARK: - Resizing
+
+  /// A drag of the border between two names
+  private struct Resizing {
+    let kind: GridSelection.Kind
+    let index: Int
+    /// Identifies the drag, since it can also end without a notice
+    let location: CGPoint
+    /// The size when the drag started
+    let start: CGFloat
+    var size: Double
+  }
+
+  #if os(macOS)
+  private static let resizeHandleSize: CGFloat = 8
+  #else
+  private static let resizeHandleSize: CGFloat = 28
+  #endif
+
+  /// A handle is on top of the names. On iOS, where it has to be large, only the last selected
+  /// column or row has one, so that the others can still be tapped.
+  private func hasResizeHandle(_ kind: GridSelection.Kind, _ index: Int) -> Bool {
+    #if os(macOS)
+    return self.isEditable
+    #else
+    let indices = kind == .columns ? self.selection.columns : self.selection.rows
+    return self.isEditable && self.selection.kind == kind && index == indices?.upperBound
+    #endif
+  }
+
+  private func resizeHandle(_ kind: GridSelection.Kind,
+                            _ index: Int,
+                            size: CGFloat) -> some View {
+    let isColumn = kind == .columns
+    let width = isColumn ? SheetGrid.resizeHandleSize : self.rowHeaderWidth
+    let height = isColumn ? SheetGrid.headerHeight : SheetGrid.resizeHandleSize
+    // It starts immediately, since a single tap must not reach the names below the handle: it would
+    // change the selection, which may contain several columns
+    let drag = DragGesture(minimumDistance: 0, coordinateSpace: .global).onChanged { drag in
+      let change = isColumn ? drag.translation.width : drag.translation.height
+      let isSameDrag = self.resizing.map {
+        $0.kind == kind && $0.index == index && $0.location == drag.startLocation
+      } ?? false
+      guard isSameDrag || abs(change) >= 2 else {
+        self.resizing = nil
+        return
+      }
+      var resizing = self.resizing
+      if !isSameDrag {
+        resizing = Resizing(kind: kind, index: index, location: drag.startLocation, start: size,
+                            size: size)
+      }
+      if let start = resizing?.start {
+        // Something has to remain that the user can drag again
+        resizing?.size = max(isColumn ? 12 : 8, (start + change).rounded())
+      }
+      self.resizing = resizing
+    }.onEnded { _ in
+      if let resizing = self.resizing {
+        self.resize(kind, Dictionary(uniqueKeysWithValues: self.resizedIndices(kind, index).map {
+          ($0, resizing.size)
+        }))
+      }
+      self.resizing = nil
+    }
+    let taps = TapGesture(count: 2).onEnded {
+      self.fit(kind, self.resizedIndices(kind, index))
+    }
+    return ResizeHandle(isColumn: isColumn,
+                        isDragged: self.resizing.map { $0.kind == kind && $0.index == index } ??
+                          false)
+      .frame(width: width, height: height)
+      .highPriorityGesture(drag.simultaneously(with: taps))
+      .accessibilityHidden(true)
+  }
+
+  /// If the column or row belongs to a selection of whole ones, all of them change.
+  private func resizedIndices(_ kind: GridSelection.Kind, _ index: Int) -> ClosedRange<Int> {
+    let indices = kind == .columns ? self.selection.columns : self.selection.rows
+    if self.selection.kind == kind, let indices, indices.contains(index) {
+      return indices
+    }
+    return index...index
+  }
+
+  /// Fits sizes to the content of the cells. Empty columns and rows get the default size.
+  private func fit(_ kind: GridSelection.Kind, _ indices: ClosedRange<Int>) {
+    let settings = self.model.workbook.settings
+    var sizes: [Int: Double?] = [:]
+    for index in indices {
+      sizes.updateValue(nil, forKey: index)
+    }
+    for (pos, cell) in self.sheet.cells where cell.content != nil {
+      let index = kind == .columns ? pos.column : pos.row
+      guard indices.contains(index) else {
+        continue
+      }
+      let state = self.model.state(of: pos, sheet: self.sheet.id)
+      let style = self.sheet.effectiveStyle(at: pos, workbookStyle: settings.style)
+      let text = CellText(state, style: style, locale: settings.locale)
+      let old = sizes[index].flatMap { $0 } ?? 0
+      if kind == .rows {
+        let width = self.sheet.layout.columnWidths[pos.column].map { CGFloat($0) }
+        let height = text.height(inWidth: width ?? GridGeometry.defaultColumnWidth)
+        if height > GridGeometry.defaultRowHeight {
+          sizes.updateValue(max(old, height), forKey: index)
+        }
+      } else if style.wrap ?? false {
+        // Such text fits into any width, so the column does not become smaller than it is
+        let width = self.sheet.layout.columnWidths[index] ?? GridGeometry.defaultColumnWidth
+        sizes.updateValue(max(old, width), forKey: index)
+      } else {
+        sizes.updateValue(max(old, text.width), forKey: index)
+      }
+    }
+    self.resize(kind, sizes)
   }
 
   // MARK: - Selecting
@@ -330,6 +480,8 @@ struct SheetGrid: View {
             .offset(x: frame.minX, y: frame.minY)
         }
       }
+      BorderLayer(sheet: self.sheet, workbookStyle: settings.style, geometry: geometry,
+                  columns: columns, rows: rows)
       self.selectedArea(geometry)
       #if os(iOS)
       if self.isEditable || !self.selection.isSingleCell {
@@ -339,6 +491,41 @@ struct SheetGrid: View {
     }
     .contentShape(Rectangle())
     .gesture(self.selecting(.cells, geometry))
+  }
+}
+
+///
+/// Shows where the user can drag the border between two names. On macOS, it is visible while the
+/// pointer is over it.
+///
+private struct ResizeHandle: View {
+  let isColumn: Bool
+  let isDragged: Bool
+
+  #if os(macOS)
+  @State private var isHovered = false
+  #endif
+
+  var body: some View {
+    #if os(macOS)
+    Rectangle()
+      .fill(.tint)
+      .frame(width: self.isColumn ? 3 : nil, height: self.isColumn ? nil : 3)
+      .opacity(self.isHovered || self.isDragged ? 1 : 0)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .contentShape(Rectangle())
+      // It needs the shape, since the line is not visible before
+      .pointerStyle(self.isColumn ? .columnResize : .rowResize)
+      .onHover { isHovered in
+        self.isHovered = isHovered
+      }
+    #else
+    Capsule()
+      .fill(.tint)
+      .frame(width: self.isColumn ? 4 : 20, height: self.isColumn ? 16 : 4)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .contentShape(Rectangle())
+    #endif
   }
 }
 
@@ -354,7 +541,8 @@ private struct CellView: View {
   let isSelected: Bool
 
   var body: some View {
-    let text = self.formattedText
+    let text = CellText(self.state, style: self.style, locale: self.locale).text
+    let alignment = self.alignment(text)
     self.text(text)
       .font(self.font)
       .bold(self.style.bold ?? false)
@@ -363,13 +551,12 @@ private struct CellView: View {
       .strikethrough(self.style.strikethrough ?? false)
       .foregroundStyle(self.color)
       .lineLimit(self.style.wrap ?? false ? nil : 1)
-      .padding(.horizontal, 4)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: self.alignment(text))
+      // The frame aligns the text as a whole, and this its lines
+      .multilineTextAlignment(alignment.horizontal == .center ? .center :
+                                alignment.horizontal == .trailing ? .trailing : .leading)
+      .padding(.horizontal, CellText.padding)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
       .background(self.style.background.map { Color($0) } ?? .clear)
-      .border(.separator.opacity(0.5), width: 0.5)
-      .overlay {
-        self.borders
-      }
       .clipped()
       .accessibilityElement()
       .accessibilityLabel(self.position.description)
@@ -377,18 +564,9 @@ private struct CellView: View {
       .accessibilityAddTraits(self.isSelected ? [.isButton, .isSelected] : .isButton)
   }
 
-  /// The text of the value in the format of the cell
-  private var formattedText: String {
-    if let value = self.state?.value, let format = self.style.format,
-       let text = ValueFormatter.shared.text(value, format, locale: self.locale) {
-      return text
-    }
-    return self.state?.text ?? ""
-  }
-
   private func text(_ text: String) -> Text {
     if self.state?.error != nil {
-      return Text("#ERROR")
+      return Text(verbatim: CellText.error)
     }
     if text.isEmpty && self.status != .current {
       return Text(self.status == .calculating ? "…" : "?")
@@ -406,7 +584,7 @@ private struct CellView: View {
   }
 
   private var font: Font {
-    let size = self.style.size.map { CGFloat($0) } ?? 13
+    let size = self.style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
     return self.style.font.map { .custom($0, size: size) } ?? .system(size: size)
   }
 
@@ -438,27 +616,103 @@ private struct CellView: View {
   private var isNumber: Bool {
     return self.state?.value != nil
   }
+}
 
-  @ViewBuilder
-  private var borders: some View {
-    if let borders = self.style.borders {
-      ZStack {
-        self.border(borders.top, .top)
-        self.border(borders.left, .leading)
-        self.border(borders.bottom, .bottom)
-        self.border(borders.right, .trailing)
+///
+/// The borders of the visible cells, and gray lines at the edges without a border. Two neighbors
+/// share an edge, so its line is drawn once, half of it in each cell.
+///
+private struct BorderLayer: View {
+  let sheet: WorkbookSheet
+  let workbookStyle: CellStyle
+  let geometry: GridGeometry
+  let columns: ClosedRange<Int>
+  let rows: ClosedRange<Int>
+
+  @Environment(\.displayScale) private var displayScale
+
+  var body: some View {
+    let first = self.geometry.frame(of: CellPosition(column: self.columns.lowerBound,
+                                                     row: self.rows.lowerBound))
+    let last = self.geometry.frame(of: CellPosition(column: self.columns.upperBound,
+                                                    row: self.rows.upperBound))
+    let area = first.union(last)
+    Canvas { context, _ in
+      context.translateBy(x: -area.minX, y: -area.minY)
+      // Lines with the same style are filled together, since a transparent color, such as the
+      // default one, would be darker where they overlap
+      var lines: [CellBorders.Edge: Path] = [:]
+      var grid = Path()
+      for row in self.rows {
+        for column in self.columns {
+          let pos = CellPosition(column: column, row: row)
+          let frame = self.geometry.frame(of: pos)
+          for side in CellBorders.Side.allCases {
+            // The other sides belong to the cells before
+            if side == .bottom || side == .right || side == .top && row == self.rows.lowerBound ||
+                side == .left && column == self.columns.lowerBound {
+              if let edge = self.sheet.border(side, at: pos, workbookStyle: self.workbookStyle) {
+                lines[edge, default: Path()].addRect(self.line(side, of: frame, width: edge.width))
+              } else {
+                grid.addRect(self.gridLine(side, of: frame))
+              }
+            }
+          }
+        }
       }
+      context.fill(grid, with: .style(.separator.opacity(0.5)))
+      // The order must not depend on what is visible
+      for (edge, path) in lines.sorted(by: { BorderLayer.isBelow($0.key, $1.key) }) {
+        context.fill(path, with: edge.color.map { .color(Color($0)) } ?? .color(.primary))
+      }
+    }
+    .frame(width: area.width, height: area.height)
+    .offset(x: area.minX, y: area.minY)
+    .allowsHitTesting(false)
+    .accessibilityHidden(true)
+  }
+
+  /// Where lines cross, the wider one is on top.
+  private static func isBelow(_ edge: CellBorders.Edge, _ other: CellBorders.Edge) -> Bool {
+    func order(_ edge: CellBorders.Edge) -> (Double, UInt8, UInt8, UInt8, UInt8) {
+      let color = edge.color ?? StyleColor(red: 0, green: 0, blue: 0, alpha: 0)
+      return (edge.width, color.alpha, color.red, color.green, color.blue)
+    }
+    return order(edge) < order(other)
+  }
+
+  /// Moves a coordinate to the next pixel, so that lines are sharp.
+  private func aligned(_ coordinate: CGFloat) -> CGFloat {
+    return (coordinate * self.displayScale).rounded() / self.displayScale
+  }
+
+  /// Returns the gray line at one side of a cell. At the top and left of the sheet, only half of it
+  /// is visible, since the names have a line, too.
+  private func gridLine(_ side: CellBorders.Side, of frame: CGRect) -> CGRect {
+    switch side {
+      case .top, .bottom:
+        let y = self.aligned((side == .top ? frame.minY : frame.maxY) - 0.5)
+        return CGRect(x: frame.minX, y: y, width: frame.width, height: 1)
+      case .left, .right:
+        let x = self.aligned((side == .left ? frame.minX : frame.maxX) - 0.5)
+        return CGRect(x: x, y: frame.minY, width: 1, height: frame.height)
     }
   }
 
-  @ViewBuilder
-  private func border(_ edge: CellBorders.Edge?, _ alignment: Alignment) -> some View {
-    if let edge {
-      let isVertical = alignment == .leading || alignment == .trailing
-      Rectangle()
-        .fill(edge.color.map { AnyShapeStyle(Color($0)) } ?? AnyShapeStyle(.primary))
-        .frame(width: isVertical ? edge.width : nil, height: isVertical ? nil : edge.width)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+  /// Returns the line at one side of a cell. It is longer than the cell, so that corners are
+  /// closed, and it does not leave the sheet at the top and left.
+  private func line(_ side: CellBorders.Side, of frame: CGRect, width: CGFloat) -> CGRect {
+    let half = width / 2
+    func start(_ center: CGFloat) -> CGFloat {
+      return max(0, self.aligned(center - half))
+    }
+    switch side {
+      case .top, .bottom:
+        return CGRect(x: frame.minX - half, y: start(side == .top ? frame.minY : frame.maxY),
+                      width: frame.width + width, height: width)
+      case .left, .right:
+        return CGRect(x: start(side == .left ? frame.minX : frame.maxX), y: frame.minY - half,
+                      width: width, height: frame.height + width)
     }
   }
 }

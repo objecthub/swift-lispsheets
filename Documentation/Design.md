@@ -28,7 +28,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Buttons and a console for commands | Not implemented |
 | Change handlers, listing and removing commands | Implemented |
 | Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
-| Styles | Shown in the grid and written by programs; editing in the app is [designed](#editing-styles-in-the-app) |
+| Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
 
 ### Decisions
 
@@ -227,12 +227,10 @@ An unknown font on another device falls back to the system font, but the name st
 
 ### Editing styles in the app
 
-*This section is decided. Selecting and clearing ranges is implemented; the format panel and what
-follows it are the next step.*
+*This section is implemented.*
 
-Today, the app shows styles, but only programs can change them. Styles are mostly set for ranges. So
-this step has two parts, each with its own pull request: selecting ranges, and a panel for their
-style.
+Users select a range and change its style in a panel. Programs can do the same with
+`range-style-update!`.
 
 **Selecting ranges**
 
@@ -252,10 +250,11 @@ style.
 **Format panel**
 
 - **Where.** A third panel next to Tables and Programs, which the button Format shows. On the iPhone
-  it is a sheet, like the other two. ⌘B, ⌘I and ⌘U also work without the panel.
+  it is a sheet, like the other two, but with half the height, so that the cells stay visible.
+  ⌘B, ⌘I and ⌘U also work without the panel; they are in the menu Format.
 - **Text.** Font, size, bold, italic, underline, strikethrough, color.
 - **Cell.** Background, horizontal and vertical alignment, wrapping, borders (all, outside, inside,
-  or single edges, with color and width).
+  or single edges, with color and width, and a button that clears all).
 - **Value.** Automatic, number, percent, scientific, currency or date, with decimals, thousands
   separators, currency and date pattern, and a preview with the active cell.
 - **What it shows.** How the selected cells look, including the defaults of their row, column, sheet
@@ -266,17 +265,25 @@ style.
 - **A column crosses a formatted row.** The last change wins. The style of a row wins over that of
   its column, so if a row is blue and the user then makes a column red, the app also sets the color
   in their common cell. `range-style-update!` does the same.
-- **Borders between two cells.** Both cells can have a border at their common edge. Removing a
-  border also removes that of the neighbor at this edge; setting one changes only the selected
-  cells.
+- **Borders between two cells.** Two neighbors share the edge between them, and its border is drawn
+  once, centered on the edge, instead of the gray line of the grid. Setting or removing the right
+  border of a cell does the same with the left border of the next cell, also in programs. If only a
+  default of one cell has a border at this edge, or if the defaults differ, the wider border is
+  drawn. If a removed border would still come from a default, the cells get a border with the width
+  0, which hides it.
 - **Undo.** Each change is one step. Trying out colors in the color picker counts as one change.
 - **While a program runs.** The change is applied when the program has ended. Otherwise, the changes
   of the program would have to be discarded.
 
 **Column widths and row heights**
 
-The user drags the border between two names at the top or left; a double click fits the size to the
-content.
+- **On the Mac.** The user drags the border between two names at the top or left. The pointer changes
+  its shape there, and the border is highlighted.
+- **On iPhone and iPad.** A selected whole column or row has a handle for this at its name.
+- **Several at once.** If the column or row belongs to a selection of whole ones, all of them get the
+  same size.
+- **Fitting.** A double click, or a double tap on the handle, fits the size to the content. Empty
+  columns and rows get the default size.
 
 Not part of this step: conditional formats, named styles, copying a format, and editing the default
 style of the workbook.

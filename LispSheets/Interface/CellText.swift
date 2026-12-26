@@ -1,0 +1,101 @@
+//
+//  CellText.swift
+//  LispSheets
+//
+
+import SwiftUI
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
+
+///
+/// The text that a cell shows, and how much space it needs
+///
+struct CellText {
+
+  /// Shown instead of an error; the message is below the grid
+  static let error = "#ERROR"
+
+  static let defaultFontSize: CGFloat = 13
+
+  /// The space at the left and right of the text
+  static let padding: CGFloat = 4
+
+  /// The size of the widest column that fits to its content
+  private static let maxWidth: CGFloat = 600
+
+  /// The value in the format of the cell; empty if there is an error
+  let text: String
+  private let hasError: Bool
+  private let style: CellStyle
+
+  init(_ state: CellState?, style: CellStyle, locale: String?) {
+    self.style = style
+    self.hasError = state?.error != nil
+    if let value = state?.value, let format = style.format,
+       let text = ValueFormatter.shared.text(value, format, locale: locale) {
+      self.text = text
+    } else {
+      self.text = state?.text ?? ""
+    }
+  }
+
+  /// The width of a column for this text in one line
+  var width: Double {
+    let width = self.size(inWidth: .greatestFiniteMagnitude).width
+    return min(width.rounded(.up) + 2 * CellText.padding + 2, CellText.maxWidth)
+  }
+
+  /// The height of a row for this text if the column has the given width
+  func height(inWidth width: CGFloat) -> Double {
+    let isWrapped = self.style.wrap ?? false
+    let width = isWrapped ? max(1, width - 2 * CellText.padding) : .greatestFiniteMagnitude
+    return self.size(inWidth: width).height.rounded(.up) + 4
+  }
+
+  private func size(inWidth width: CGFloat) -> CGSize {
+    let limits = CGSize(width: width, height: .greatestFiniteMagnitude)
+    var text = self.hasError ? CellText.error : self.text
+    if !(self.style.wrap ?? false) {
+      // The cell shows only one line
+      text = String(text.prefix { !$0.isNewline })
+    }
+    return (text as NSString).boundingRect(with: limits, options: [.usesLineFragmentOrigin],
+                                           attributes: [.font: self.font], context: nil).size
+  }
+
+  #if os(macOS)
+  private var font: NSFont {
+    let size = self.style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
+    var font = self.style.font.flatMap { NSFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
+    let manager = NSFontManager.shared
+    if self.style.bold ?? false {
+      font = manager.convert(font, toHaveTrait: .boldFontMask)
+    }
+    if self.style.italic ?? false {
+      font = manager.convert(font, toHaveTrait: .italicFontMask)
+    }
+    return font
+  }
+
+  static let fontFamilies = NSFontManager.shared.availableFontFamilies
+  #else
+  private var font: UIFont {
+    let size = self.style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
+    let font = self.style.font.flatMap { UIFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
+    var traits = font.fontDescriptor.symbolicTraits
+    if self.style.bold ?? false {
+      traits.insert(.traitBold)
+    }
+    if self.style.italic ?? false {
+      traits.insert(.traitItalic)
+    }
+    return font.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: 0) } ??
+      font
+  }
+
+  static let fontFamilies = UIFont.familyNames.sorted()
+  #endif
+}

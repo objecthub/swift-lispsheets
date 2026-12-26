@@ -68,6 +68,7 @@ final class WorkbookModel {
     case unknownCommand(String)
     case programIsWriting
     case changedDuringRun
+    case tooManyCells
 
     var errorDescription: String? {
       switch self {
@@ -100,6 +101,8 @@ final class WorkbookModel {
         case .changedDuringRun:
           return "The workbook was changed while the program was running, so the changes of the " +
             "program were discarded."
+        case .tooManyCells:
+          return "These are too many cells. Select whole columns or rows instead."
       }
     }
   }
@@ -131,6 +134,31 @@ final class WorkbookModel {
       self.sheet = sheet
       self.actionName = actionName
       self.previous = previous
+    }
+  }
+
+  /// The styles and sizes of a sheet that a change of the format has replaced
+  private struct Format {
+    let sheet: SheetID
+    /// Only the cells whose style has changed
+    var cells: [CellPosition: CellStyle?]
+    let styles: SheetStyles
+    let layout: SheetLayout
+  }
+
+  /// Changes of the format that are a single undo step, e.g. while the user tries out colors. The
+  /// action for undoing them has this object as its target, which allows replacing it.
+  private final class FormatStep {
+    let id: AnyHashable?
+    /// The format before the first change
+    let previous: Format
+    /// The version of the document after the last change
+    let version: Int
+
+    init(_ id: AnyHashable?, previous: Format, version: Int) {
+      self.id = id
+      self.previous = previous
+      self.version = version
     }
   }
 
@@ -236,8 +264,11 @@ final class WorkbookModel {
   /// Edits whose change handlers run next. The document contains them already.
   @ObservationIgnored private var edits: [Edit] = []
 
-  /// The targets of the actions that undo edits
-  @ObservationIgnored private let undoableEdits = NSHashTable<Edit>.weakObjects()
+  /// The targets of the actions that undo edits and changes of the format
+  @ObservationIgnored private let undoTargets = NSHashTable<AnyObject>.weakObjects()
+
+  /// The last change of the format
+  @ObservationIgnored private var formatStep: FormatStep? = nil
 
   /// Actions waiting for the engine, in the order in which they were requested
   @ObservationIgnored private var waiting: [() -> Void] = []
@@ -284,9 +315,10 @@ final class WorkbookModel {
   func reload(_ workbook: Workbook, results: [SheetID: SheetResults] = [:]) {
     let code = self.code
     self.undoManager?.removeAllActions(withTarget: self)
-    for edit in self.undoableEdits.allObjects {
-      self.undoManager?.removeAllActions(withTarget: edit)
+    for target in self.undoTargets.allObjects {
+      self.undoManager?.removeAllActions(withTarget: target)
     }
+    self.formatStep = nil
     self.edits = []
     self.waitingEdits = []
     self.assets.reset()
@@ -623,7 +655,7 @@ final class WorkbookModel {
     if let edit {
       edit.version = self.version
       self.edits.append(edit)
-      self.undoableEdits.add(edit)
+      self.undoTargets.add(edit)
       self.undoManager?.registerUndo(withTarget: edit) { [weak self] _ in
         self?.replaceCells(old, actionName)
         // The undo manager does not retain its target, so this closure has to refer to it
@@ -638,6 +670,134 @@ final class WorkbookModel {
     self.interruptRecalculation()
     self.runWaitingActions()
   }
+
+  // MARK: - Styles and sizes
+
+  /// Changes the styles in `area`. If `id` is given and the last change of the document had the
+  /// same one, both are a single undo step. While a program is running that can change the
+  /// document, this waits until it has ended.
+  func changeStyles(in area: StyleArea,
+                    ofSheet sheet: SheetID,
+                    id: AnyHashable? = nil,
+                    _ change: @escaping (inout CellStyle) -> Void) throws {
+    try self.checkSize(of: area)
+    try self.changeFormat(ofSheet: sheet, "Format Cells", id: id) { content, _ in
+      content.changeStyles(in: area, change)
+    }
+  }
+
+  /// Sets borders, or removes them if `edge` is nil (see `WorkbookSheet.setBorders`).
+  func setBorders(_ edges: BorderEdges,
+                  _ edge: CellBorders.Edge?,
+                  in area: StyleArea,
+                  ofSheet sheet: SheetID) throws {
+    try self.checkSize(of: area)
+    try self.changeFormat(ofSheet: sheet, "Format Cells") { content, workbookStyle in
+      content.setBorders(edges, edge, in: area, workbookStyle: workbookStyle)
+    }
+  }
+
+  /// Turns a property such as bold on, or off if all cells in `area` have it.
+  func toggleStyle(_ property: WritableKeyPath<CellStyle, Bool?>,
+                   in area: StyleArea,
+                   ofSheet sheet: SheetID) throws {
+    let styles = self.workbook[sheet: sheet]?
+      .effectiveStyles(in: area, workbookStyle: self.workbook.settings.style) ?? []
+    let isOn = styles.allSatisfy { $0[keyPath: property] ?? false }
+    try self.changeStyles(in: area, ofSheet: sheet) { $0[keyPath: property] = !isOn }
+  }
+
+  /// Sets the widths of columns; nil is the default width.
+  func setColumnWidths(_ widths: [Int: Double?], ofSheet sheet: SheetID) throws {
+    try self.changeFormat(ofSheet: sheet, "Change Column Width") { content, _ in
+      for (column, width) in widths {
+        content.layout.columnWidths[column] = width
+      }
+    }
+  }
+
+  /// Sets the heights of rows; nil is the default height.
+  func setRowHeights(_ heights: [Int: Double?], ofSheet sheet: SheetID) throws {
+    try self.changeFormat(ofSheet: sheet, "Change Row Height") { content, _ in
+      for (row, height) in heights {
+        content.layout.rowHeights[row] = height
+      }
+    }
+  }
+
+  private func checkSize(of area: StyleArea) throws {
+    if let count = area.count, count > WorkbookProcedures.maxCells {
+      throw ModelError.tooManyCells
+    }
+  }
+
+  /// Changes styles or sizes of a sheet, on which no formula depends. So unlike with `change`, the
+  /// engine has nothing to do, and undo does not keep a copy of the workbook. `change` also gets
+  /// the default style of the workbook.
+  private func changeFormat(ofSheet sheet: SheetID,
+                            _ actionName: String,
+                            id: AnyHashable? = nil,
+                            _ change: @escaping (inout WorkbookSheet, CellStyle) -> Void) throws {
+    let index = try self.index(of: sheet)
+    try self.checkUndamaged(.sheet(sheet))
+    // Otherwise, the changes of the program would have to be discarded
+    guard !self.isWriting else {
+      self.waiting.append {
+        // It fails if the sheet was deleted meanwhile
+        try? self.changeFormat(ofSheet: sheet, actionName, id: id, change)
+      }
+      return
+    }
+    let old = self.workbook.sheets[index]
+    var new = old
+    change(&new, self.workbook.settings.style)
+    guard new != old else {
+      return
+    }
+    var previous = Format(sheet: sheet, cells: [:], styles: old.styles, layout: old.layout)
+    for pos in Set(new.cells.keys).union(old.cells.keys)
+        where new.cells[pos]?.style != old.cells[pos]?.style {
+      previous.cells.updateValue(old.cells[pos]?.style, forKey: pos)
+    }
+    if let id, let step = self.formatStep, step.id == id, step.version == self.version,
+       step.previous.sheet == sheet {
+      previous = Format(sheet: sheet,
+                        cells: step.previous.cells.merging(previous.cells) { first, _ in first },
+                        styles: step.previous.styles, layout: step.previous.layout)
+      self.undoManager?.removeAllActions(withTarget: step)
+    }
+    self.workbook.sheets[index] = new
+    let step = FormatStep(id, previous: previous, version: self.version)
+    self.formatStep = step
+    self.undoTargets.add(step)
+    self.undoManager?.registerUndo(withTarget: step) { [weak self] _ in
+      // The undo manager does not retain its target, so this closure has to refer to it
+      self?.restore(step.previous, actionName)
+    }
+    self.undoManager?.setActionName(actionName)
+  }
+
+  private func restore(_ format: Format, _ actionName: String) {
+    guard let index = self.workbook.sheets.firstIndex(where: { $0.id == format.sheet }) else {
+      return
+    }
+    var sheet = self.workbook.sheets[index]
+    var previous = Format(sheet: sheet.id, cells: [:], styles: sheet.styles, layout: sheet.layout)
+    for (pos, style) in format.cells {
+      var cell = sheet.cells[pos] ?? Cell()
+      previous.cells.updateValue(cell.style, forKey: pos)
+      cell.style = style
+      sheet.cells[pos] = cell.isEmpty ? nil : cell
+    }
+    sheet.styles = format.styles
+    sheet.layout = format.layout
+    self.workbook.sheets[index] = sheet
+    self.registerUndo(actionName) { model in
+      model.restore(previous, actionName)
+    }
+  }
+
+  // MARK: - Rows and columns
 
   /// Inserts or deletes rows or columns. Formulas follow the moved cells. Returns when the
   /// document has changed.

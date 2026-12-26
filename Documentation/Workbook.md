@@ -94,7 +94,7 @@ A style is an association list. A hash table works, too.
 | `align` | `left`, `center` or `right` |
 | `valign` | `top`, `middle` or `bottom` |
 | `format` | `number`, `percent`, `scientific`, `currency` or `date`; or a list with one of these and its properties `decimals`, `grouping`, `currency` and `pattern`, e.g. `(number (decimals . 2) (grouping . #t))`, `(currency (currency . "CHF"))` or `(date (pattern . "dd.MM.yyyy"))` |
-| `borders` | A list with `top`, `left`, `bottom`, `right` or `all`, and for each `#t` or a list with `color` and `width`, e.g. `((top . #t) (bottom . ((color . "#C00000") (width . 2))))` |
+| `borders` | A list with `top`, `left`, `bottom`, `right` or `all`, and for each `#t` or a list with `color` and `width`, e.g. `((top . #t) (bottom . ((color . "#C00000") (width . 2))))`. A border with the width 0 hides that of a default. Two neighbors share the border between them, so changing it in one cell also changes it in the other |
 
 The value `default` removes a property, so that the cell gets it from its row, its column, the sheet or
 the workbook.
@@ -105,7 +105,7 @@ the workbook.
 | `(cell-effective-style sheet cell)` | How the cell looks, including the defaults |
 | `(cell-style-set! sheet cell style)` | Replaces the style of a cell |
 | `(cell-style-update! sheet cell style)` | Changes the properties in _style_ and keeps the others |
-| `(range-style-update! sheet range style)` | Does this for all cells. For whole columns or rows, it changes their defaults, and the cells that have a style |
+| `(range-style-update! sheet range style)` | Does this for all cells. For whole columns or rows, it changes their defaults. The last change wins: where a column crosses a row with another style, the common cell gets the new property, too |
 
 Only programs that can write can also read styles and sizes.
 
