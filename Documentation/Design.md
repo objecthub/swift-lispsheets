@@ -28,7 +28,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Buttons and a console for commands | Not implemented |
 | Change handlers, listing and removing commands | Implemented |
 | Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
-| Styles | Shown in the grid and written by programs; not editable in the app |
+| Styles | Shown in the grid and written by programs; editing in the app is [designed](#editing-styles-in-the-app) |
 
 ### Decisions
 
@@ -224,6 +224,62 @@ sheet, column and row with the cell's own style; the later one wins.
 | `borders` | Color and width for each edge |
 
 An unknown font on another device falls back to the system font, but the name stays in the document.
+
+### Editing styles in the app
+
+*This section is decided. Selecting and clearing ranges is implemented; the format panel and what
+follows it are the next step.*
+
+Today, the app shows styles, but only programs can change them. Styles are mostly set for ranges. So
+this step has two parts, each with its own pull request: selecting ranges, and a panel for their
+style.
+
+**Selecting ranges**
+
+- **How.** On the Mac: drag, Shift-click or Shift with the arrow keys. On iPhone and iPad, where
+  dragging scrolls: drag the handles at two corners of the selection.
+- **Whole columns and rows.** A click on the name of a column at the top or of a row at the left
+  selects all of it. The same ways of extending the selection then add neighboring columns or rows.
+  A click on the corner between the names selects the whole sheet. A selection is always one
+  rectangle.
+- **Active cell.** The cell where the selection starts is the active one; for a whole column or row,
+  it is the first cell in it that is visible. The formula bar shows the active cell, and typing
+  changes only this cell.
+- **Clearing.** The Delete key clears all selected cells in one undo step; on iPhone and iPad, there
+  is also a button in the formula bar. Styles stay. Change handlers are called once, with all
+  cleared cells in their range. Cells that were empty before are not among them.
+
+**Format panel**
+
+- **Where.** A third panel next to Tables and Programs, which the button Format shows. On the iPhone
+  it is a sheet, like the other two. ⌘B, ⌘I and ⌘U also work without the panel.
+- **Text.** Font, size, bold, italic, underline, strikethrough, color.
+- **Cell.** Background, horizontal and vertical alignment, wrapping, borders (all, outside, inside,
+  or single edges, with color and width).
+- **Value.** Automatic, number, percent, scientific, currency or date, with decimals, thousands
+  separators, currency and date pattern, and a preview with the active cell.
+- **What it shows.** How the selected cells look, including the defaults of their row, column, sheet
+  and workbook. If they differ in a property, it is shown as mixed.
+- **What it changes.** Only the property that the user touches. For cells, this is their own style;
+  for whole columns, rows or the whole sheet, it is the default style. Clear Format removes the
+  styles of the selection, so that the defaults apply again.
+- **A column crosses a formatted row.** The last change wins. The style of a row wins over that of
+  its column, so if a row is blue and the user then makes a column red, the app also sets the color
+  in their common cell. `range-style-update!` does the same.
+- **Borders between two cells.** Both cells can have a border at their common edge. Removing a
+  border also removes that of the neighbor at this edge; setting one changes only the selected
+  cells.
+- **Undo.** Each change is one step. Trying out colors in the color picker counts as one change.
+- **While a program runs.** The change is applied when the program has ended. Otherwise, the changes
+  of the program would have to be discarded.
+
+**Column widths and row heights**
+
+The user drags the border between two names at the top or left; a double click fits the size to the
+content.
+
+Not part of this step: conditional formats, named styles, copying a format, and editing the default
+style of the workbook.
 
 ### Tables
 
