@@ -39,6 +39,15 @@ nonisolated struct Workbook: Hashable, Sendable {
 
   var unknown = UnknownFields()
 
+  /// The workbook as it is when it is read from a file: the digests of the assets are not known
+  var withoutDigests: Workbook {
+    var workbook = self
+    workbook.assets = AssetCatalog(self.assets.entries.map { entry in
+      AssetCatalog.Entry(name: entry.name, size: entry.size)
+    })
+    return workbook
+  }
+
   subscript(sheet id: SheetID) -> WorkbookSheet? {
     return self.sheets.first { $0.id == id }
   }
@@ -172,6 +181,45 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
   init(id: SheetID = SheetID(), name: String) {
     self.id = id
     self.name = name
+  }
+
+  /// Returns the smallest area around `pos` that is surrounded by empty cells, e.g. for a table. It is
+  /// nil if `pos` and its neighbors are empty.
+  func region(around pos: CellPosition) -> CellArea? {
+    var area = CellArea(columns: pos.column...pos.column, rows: pos.row...pos.row)
+    func hasContent(_ columns: ClosedRange<Int>, _ rows: ClosedRange<Int>) -> Bool {
+      return columns.contains { column in
+        rows.contains { self.cells[CellPosition(column: column, row: $0)]?.content != nil }
+      }
+    }
+    var hasGrown = true
+    while hasGrown {
+      hasGrown = false
+      let (left, right) = (area.columns.lowerBound, area.columns.upperBound)
+      let (top, bottom) = (area.rows.lowerBound, area.rows.upperBound)
+      let columns = max(0, left - 1)...(right + 1)
+      let rows = max(0, top - 1)...(bottom + 1)
+      let grown = CellArea(
+        columns: (left > 0 && hasContent((left - 1)...(left - 1), rows) ? left - 1 : left)...(
+          hasContent((right + 1)...(right + 1), rows) ? right + 1 : right),
+        rows: (top > 0 && hasContent(columns, (top - 1)...(top - 1)) ? top - 1 : top)...(
+          hasContent(columns, (bottom + 1)...(bottom + 1)) ? bottom + 1 : bottom))
+      if grown != area {
+        area = grown
+        hasGrown = true
+      }
+    }
+    // The position itself can be an empty cell next to the area
+    let cells = self.cells.filter { area.contains($0.key) && $0.value.content != nil }.keys
+    guard let first = cells.first else {
+      return nil
+    }
+    return cells.reduce(CellArea(columns: first.column...first.column,
+                                 rows: first.row...first.row)) { area, pos in
+      CellArea(columns: min(area.columns.lowerBound, pos.column)...max(area.columns.upperBound,
+                                                                       pos.column),
+               rows: min(area.rows.lowerBound, pos.row)...max(area.rows.upperBound, pos.row))
+    }
   }
 
   /// Returns how the cell at `pos` looks in a workbook with the given default style.

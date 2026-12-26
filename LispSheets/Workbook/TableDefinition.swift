@@ -111,4 +111,11 @@ nonisolated enum TableSource: Hashable, Sendable {
         return nil
     }
   }
+
+  var isRegion: Bool {
+    if case .region = self {
+      return true
+    }
+    return false
+  }
 }

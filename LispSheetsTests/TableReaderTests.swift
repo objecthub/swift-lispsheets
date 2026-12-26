@@ -1,0 +1,201 @@
+//
+//  TableReaderTests.swift
+//  LispSheetsTests
+//
+
+import Foundation
+import SQLite3
+import Testing
+@testable import LispSheets
+
+/// Tests of reading the sources of tables and of converting them to the types of the columns
+struct TableReaderTests {
+
+  private func csv(_ text: String,
+                   delimiter: String = ",",
+                   hasHeader: Bool = true,
+                   columns: [TableColumn] = []) throws -> TableContent {
+    return try TableContent(TableReader.csv(Data(text.utf8), delimiter: delimiter,
+                                            hasHeader: hasHeader), columns: columns)
+  }
+
+  private func column(_ name: String, _ content: TableContent) throws -> [TableValue] {
+    return content.values[try #require(content.index(of: name))]
+  }
+
+  private func date(_ year: Int, _ month: Int, _ day: Int) throws -> Date {
+    return try #require(Calendar(identifier: .gregorian)
+      .date(from: DateComponents(year: year, month: month, day: day)))
+  }
+
+  // MARK: - CSV
+
+  @Test func readsCSV() throws {
+    let content = try self.csv("""
+      \u{FEFF}region,amount,units,paid,due,code\r
+      "North, East",10.5,1,true,2026-12-25,007\r
+      "a ""b""\nc",2,2,FALSE,2026-12-26,008\r
+      \r
+      ,,,,,\r
+
+      """)
+    #expect(content.columns.map(\.name) == ["region", "amount", "units", "paid", "due", "code"])
+    #expect(content.columns.map(\.type) == [.string, .double, .integer, .boolean, .date, .string])
+    #expect(content.rowCount == 3 && content.invalidRows.isEmpty)
+    #expect(try self.column("region", content) ==
+              [.string("North, East"), .string("a \"b\"\nc"), .missing])
+    #expect(try self.column("amount", content) == [.double(10.5), .double(2), .missing])
+    #expect(try self.column("paid", content) == [.boolean(true), .boolean(false), .missing])
+    #expect(try self.column("due", content).first == .date(try self.date(2026, 12, 25)))
+  }
+
+  @Test func readsCSVWithoutHeader() throws {
+    let content = try self.csv("1;x\n2;y", delimiter: ";", hasHeader: false)
+    #expect(content.columns == [TableColumn("column1", .integer), TableColumn("column2", .string)])
+    let named = try self.csv("1;x\n2;y", delimiter: ";", hasHeader: false,
+                             columns: [TableColumn("id", .integer)])
+    #expect(named.values == [[.integer(1), .integer(2)]])
+  }
+
+  @Test func marksRowsThatDoNotFit() throws {
+    let content = try self.csv("a,b\n1,x\ntwo,y\n3\n4,z,!\n,",
+                               columns: [TableColumn("a", .integer), TableColumn("b", .string)])
+    #expect(content.valid == [true, false, false, false, true])
+    #expect(try self.column("a", content) ==
+              [.integer(1), .missing, .integer(3), .integer(4), .missing])
+  }
+
+  @Test func reportsInvalidCSV() {
+    #expect(throws: TableError.self) { try self.csv("") }
+    #expect(throws: TableError.self) { try self.csv("a\n\"b") }
+    #expect(throws: TableError.self) { try self.csv("a,a\n1,2") }
+    #expect(throws: TableError.self) { try self.csv("a\n1", delimiter: "::") }
+    #expect(throws: TableError.self) { try self.csv("a\n1", columns: [TableColumn("b", .string)]) }
+    #expect(throws: TableError.self) {
+      try self.csv("a,valid?\n1,2", columns: [TableColumn("valid?", .integer)])
+    }
+    #expect(throws: TableError.self) {
+      try TableReader.csv(Data([0x61, 0xff]), delimiter: ",", hasHeader: true)
+    }
+  }
+
+  @Test func acceptsDelimitersAtTheEndOfLines() throws {
+    let content = try self.csv("a,b,\n1,2,\n3,4\n")
+    #expect(content.columns.map(\.name) == ["a", "b"])
+    #expect(content.valid == [true, true])
+  }
+
+  // MARK: - JSON and YAML
+
+  @Test func readsJSON() throws {
+    let content = try TableContent(TableReader.json(Data("""
+      [{"id": 1, "ok": true, "x": 1.5, "tags": ["a", null], "due": "2026-12-25"},
+       {"id": 2.0, "ok": false, "x": 2, "info": {"k": 1}, "due": null}]
+      """.utf8)), columns: [])
+    #expect(Dictionary(uniqueKeysWithValues: content.columns.map { ($0.name, $0.type) }) ==
+              ["id": .integer, "ok": .boolean, "x": .double, "tags": .array, "due": .date,
+               "info": .object])
+    #expect(content.invalidRows.isEmpty)
+    #expect(try self.column("tags", content) == [.array([.string("a"), .missing]), .missing])
+    #expect(try self.column("info", content) == [.missing, .object(["k": .integer(1)])])
+    #expect(throws: TableError.self) { try TableReader.json(Data("{}".utf8)) }
+    #expect(throws: TableError.self) { try TableReader.json(Data("[1]".utf8)) }
+    #expect(throws: TableError.self) { try TableReader.json(Data("[".utf8)) }
+  }
+
+  @Test func readsYAML() throws {
+    let content = try TableContent(TableReader.yaml(Data("""
+      - name: Tea
+        price: 2.5
+        stock: 10
+        sold: true
+      - name: Mate
+        price: 3
+        stock: many
+      """.utf8)), columns: [])
+    #expect(content.columns.map(\.name) == ["name", "price", "stock", "sold"])
+    #expect(try self.column("price", content) == [.double(2.5), .double(3)])
+    #expect(try self.column("sold", content) == [.boolean(true), .missing])
+    // Both types are equally frequent
+    #expect(content.columns[2].type == .integer && content.valid == [true, false])
+    #expect(throws: TableError.self) { try TableReader.yaml(Data("a: 1".utf8)) }
+    #expect(throws: TableError.self) { try TableReader.yaml(Data("a: [".utf8)) }
+  }
+
+  // MARK: - SQLite
+
+  /// Creates a database with SQL statements.
+  static func database(_ sql: String) throws -> Data {
+    let url = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer {
+      try? FileManager.default.removeItem(at: url)
+    }
+    var database: OpaquePointer? = nil
+    #expect(sqlite3_open(url.path(percentEncoded: false), &database) == SQLITE_OK)
+    #expect(sqlite3_exec(database, sql, nil, nil, nil) == SQLITE_OK)
+    #expect(sqlite3_close(database) == SQLITE_OK)
+    return try Data(contentsOf: url)
+  }
+
+  static let shop = """
+    CREATE TABLE "odd ""name" (id INTEGER, note TEXT);
+    CREATE TABLE items (name TEXT, price REAL, active INTEGER, added TEXT, image BLOB);
+    INSERT INTO items VALUES ('Tea', 2.5, 1, '2026-12-25', x'0102'), ('Mate', 3, 0, NULL, NULL);
+    CREATE VIEW cheap AS SELECT name FROM items WHERE price < 3;
+    """
+
+  @Test func readsDatabases() throws {
+    let reader = try DatabaseReader(try TableReaderTests.database(TableReaderTests.shop))
+    #expect(try reader.tableNames() == ["cheap", "items", "odd \"name"])
+    #expect(try reader.rows(ofTable: "odd \"name").names == ["id", "note"])
+    let items = try TableContent(reader.rows(ofTable: "items"), columns: [
+      TableColumn("name", .string), TableColumn("active", .boolean), TableColumn("added", .date),
+      TableColumn("image", .data)
+    ])
+    #expect(items.invalidRows.isEmpty)
+    #expect(items.values == [[.string("Tea"), .string("Mate")], [.boolean(true), .boolean(false)],
+                             [.date(try self.date(2026, 12, 25)), .missing],
+                             [.data(Data([1, 2])), .missing]])
+  }
+
+  @Test func queriesDatabases() throws {
+    let reader = try DatabaseReader(try TableReaderTests.database(TableReaderTests.shop))
+    let rows = try reader.rows("SELECT name, price * ? AS total FROM items WHERE name = ?;",
+                               parameters: [CellValue(2), CellValue("Mate")])
+    #expect(rows.names == ["name", "total"])
+    #expect(rows.rows == [[.string("Mate"), .double(6)]])
+    for query in ["", "SELECT", "SELECT * FROM missing", "DELETE FROM items", "SELECT ?",
+                  "SELECT 1; SELECT 2", "CREATE TABLE t (a)"] {
+      #expect(throws: TableError.self) { try reader.rows(query) }
+    }
+  }
+
+  @Test func stopsQueries() throws {
+    let reader = try DatabaseReader(try TableReaderTests.database(TableReaderTests.shop),
+                                    isCancelled: { true })
+    #expect(throws: TableError.self) {
+      try reader.rows("""
+        WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT max(i) FROM n
+        """)
+    }
+  }
+
+  @Test func rejectsFilesThatAreNoDatabases() {
+    #expect(throws: TableError.self) {
+      try DatabaseReader(Data("This is text, not a database.".utf8)).tableNames()
+    }
+  }
+
+  // MARK: - Regions
+
+  @Test func findsRegions() throws {
+    var sheet = WorkbookSheet(name: "Data")
+    for name in ["B2", "C2", "B3", "C4", "E2", "B6"] {
+      sheet.cells[try #require(CellPosition(name))] = Cell(.value(CellValue(1)))
+    }
+    let area = CellArea("B2:C4")
+    #expect(sheet.region(around: try #require(CellPosition("B2"))) == area)
+    #expect(sheet.region(around: try #require(CellPosition("C3"))) == area)
+    #expect(sheet.region(around: try #require(CellPosition("H9"))) == nil)
+  }
+}

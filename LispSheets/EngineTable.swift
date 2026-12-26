@@ -1,0 +1,704 @@
+//
+//  EngineTable.swift
+//  LispSheets
+//
+
+import Foundation
+import LispKit
+import LispKitCS
+import TabularData
+
+///
+/// A table of a sheet in the interpreter. `TableLoader` loads it, and code sees it as a data
+/// frame. It stays loaded until something changes that it was loaded from. Until it is loaded
+/// again, it is pending, like a formula.
+///
+nonisolated final class EngineTable {
+
+  nonisolated enum State {
+    case pending
+    /// Code that needs the table now is part of a circular reference
+    case loading
+    case loaded(TableContent, DataFrame)
+    case failed(String)
+  }
+
+  let definition: TableDefinition
+  unowned let sheet: EngineSheet
+
+  fileprivate(set) var state: State = .pending {
+    didSet {
+      self.hasChanged = true
+    }
+  }
+
+  /// What was read while the table was loaded, except for its asset
+  fileprivate(set) var dependencies: [CSDependency] = []
+
+  /// The error of the invariant, if it has failed for a row
+  fileprivate(set) var invariantError: String? = nil
+
+  /// Was the invariant not checked because the workbook is not trusted?
+  fileprivate(set) var isUnchecked = false
+
+  /// Has something changed since the table was loaded? Only used if tables are loaded again on
+  /// request only.
+  private(set) var isOutdated = false
+
+  /// May `interfaceState` differ from what `takeChange` returned last?
+  private var hasChanged = true
+
+  init(_ definition: TableDefinition, sheet: EngineSheet) {
+    self.definition = definition
+    self.sheet = sheet
+  }
+
+  /// The name with the name of the sheet, e.g. `Data.Sales`
+  var fullName: String {
+    return self.sheet.name + "." + self.definition.name
+  }
+
+  var isPending: Bool {
+    if case .pending = self.state {
+      return true
+    }
+    return false
+  }
+
+  /// Does loading the table run code of the workbook, or read cells?
+  var dependsOnWorkbook: Bool {
+    return self.definition.source.asset == nil || self.definition.invariant != nil
+  }
+
+  /// Has to be called when something changed that the table was loaded from.
+  func invalidate() {
+    self.state = .pending
+    self.dependencies = []
+    self.invariantError = nil
+    self.isUnchecked = false
+    self.isOutdated = false
+  }
+
+  func markOutdated() {
+    self.isOutdated = true
+    self.hasChanged = true
+  }
+
+  /// Ends the attempt to load the table when the user stops it.
+  func stop() {
+    if self.isPending {
+      self.state = .failed("Loading the table was stopped.")
+    }
+  }
+
+  // MARK: - State for the interface
+
+  /// Returns the state of the table if it may have changed since the last call.
+  func takeChange(previous: TableState?) -> TableState? {
+    guard self.hasChanged else {
+      return nil
+    }
+    self.hasChanged = false
+    return self.interfaceState(previous: previous)
+  }
+
+  private func interfaceState(previous: TableState?) -> TableState {
+    var state = TableState(invariantError: self.invariantError,
+                           isUnchecked: self.isUnchecked,
+                           isOutdated: self.isOutdated)
+    switch self.state {
+      case .pending, .loading:
+        // The old rows are shown until the new ones are known
+        state = previous ?? state
+        state.isPending = true
+      case .loaded(let content, _):
+        state.content = content
+      case .failed(let error):
+        state.error = error
+    }
+    return state
+  }
+}
+
+///
+/// What the interface shows of a table besides its definition
+///
+nonisolated struct TableState: Hashable, Sendable {
+
+  /// The rows; nil if the table was not loaded. They may be outdated while `isPending` is true.
+  var content: TableContent? = nil
+
+  /// Why the table could not be loaded
+  var error: String? = nil
+
+  /// The first error of the invariant
+  var invariantError: String? = nil
+
+  /// Was the invariant not checked, since the workbook is not trusted?
+  var isUnchecked = false
+
+  /// Has the source changed since the table was loaded?
+  var isOutdated = false
+
+  /// Does the table need to be loaded?
+  var isPending = false
+}
+
+///
+/// Loads the tables of a workbook.
+///
+/// LispKitCS asks a sheet for a table while it evaluates code, and must not be used to evaluate
+/// other code at that moment. If the table is not loaded, the evaluation fails at once and what
+/// it has computed since then is ignored. After it has ended, the table is loaded and the
+/// evaluation is repeated. So tables can be loaded in any order.
+///
+nonisolated final class TableLoader {
+
+  private unowned let workbook: EngineWorkbook
+
+  /// Calls what `call` was given within the evaluation of a formula, which records what is read
+  private let formula: CSFormula
+
+  /// A LispKit procedure that applies an invariant to all rows (see `invariantSource`)
+  private let checker: Expr
+
+  /// The code that `formula` evaluates
+  private var body: (() throws -> (Procedure, Exprs))? = nil
+
+  /// The tables that are being loaded; each one is needed by the one before
+  private var loading: [EngineTable] = []
+
+  /// A table that code needs and that is not loaded
+  private var needed: EngineTable? = nil
+
+  /// The table whose loading was cancelled
+  private var interrupted: EngineTable? = nil
+
+  /// Are tables loaded when code needs them? Not while the initializers run.
+  private var isActive = false
+
+  /// Returns a pair: a bytevector with 1 for each row that satisfies the predicate, and #f, or a
+  /// pair with the first row for which the predicate has failed, and the error.
+  private static let invariantSource = """
+    (lambda (predicate columns count)
+      (let ((result (make-bytevector count 0))
+            (failure #f))
+        (do ((row 0 (+ row 1)))
+            ((= row count) (cons result failure))
+          (guard (e (#t (if (not failure) (set! failure (cons row e)))))
+            (if (apply predicate (map (lambda (column) (vector-ref column row)) columns))
+                (bytevector-u8-set! result row 1))))))
+    """
+
+  init(_ workbook: EngineWorkbook) throws {
+    self.workbook = workbook
+    let engine = workbook.engine
+    let env = try engine.makeEnvironment()
+    self.checker = try engine.cs.eval(program: TableLoader.invariantSource,
+                                      options: SchemeEngine.options(.lispkit), in: env)
+    let options = SchemeEngine.options(.lispkit)
+    // The procedure is defined later, since it needs `self`
+    self.formula = try engine.cs.makeFormula("(load-table)", options: options, in: env)
+    env.environment?.define(engine.context.symbols.intern("load-table"),
+                            as: .procedure(Procedure("load-table", { [unowned self]
+                              (_: Arguments) throws -> (Procedure, Exprs) in
+      guard let body = self.body else {
+        throw RuntimeError.custom("error", "there is no table to load", [])
+      }
+      return try body()
+    })))
+    env.environment?.define(engine.context.symbols.intern("check-invariant"), as: self.checker)
+  }
+
+  // MARK: - Requests of code
+
+  /// Does the current evaluation have to be repeated? Its results must be ignored.
+  var isWaiting: Bool {
+    return self.needed != nil
+  }
+
+  /// The error for code that goes on although it needs a table that is not loaded. No user sees
+  /// it, since the evaluation is repeated.
+  var waitingError: RuntimeError {
+    return .custom("error", "a table is not loaded", [])
+  }
+
+  /// Returns the data frame of a table for code. Throws if it is not loaded.
+  func frame(of table: EngineTable) throws -> DataFrame {
+    switch table.state {
+      case .loaded(_, let frame):
+        return frame
+      case .failed(let error):
+        throw RuntimeError.custom("error", "the table $0 is not available: $1",
+                                  [.makeString(table.fullName), .makeString(error)])
+      case .loading:
+        let start = self.loading.firstIndex { $0 === table } ?? 0
+        let names = (self.loading[start...] + [table]).map(\.fullName)
+        throw RuntimeError.custom("error", "circular reference: $0",
+                                  [.makeString(names.joined(separator: " → "))])
+      case .pending:
+        guard self.isActive else {
+          throw RuntimeError.custom("error", "the table $0 is loaded after the initializers " +
+                                      "have run", [.makeString(table.fullName)])
+        }
+        if self.needed == nil {
+          self.needed = table
+        }
+        throw self.waitingError
+    }
+  }
+
+  // MARK: - Loading
+
+  /// Performs `evaluate`, which evaluates code, until all tables are loaded that it needs.
+  /// Returns nil if `job` was cancelled.
+  func evaluate<T>(_ job: EvaluationJob?, _ evaluate: () -> T) -> T? {
+    let wasActive = self.isActive
+    self.isActive = true
+    defer {
+      self.isActive = wasActive
+      self.needed = nil
+    }
+    while true {
+      self.needed = nil
+      let result = evaluate()
+      guard let table = self.needed else {
+        return result
+      }
+      self.needed = nil
+      guard !(job?.isCancelled ?? false) else {
+        return nil
+      }
+      self.load(table, job)
+      if table.isPending {
+        return nil
+      }
+    }
+  }
+
+  /// Loads a table if it is pending. It is still pending if `job` was cancelled meanwhile. If
+  /// `runsCode` is false, only tables from assets can be loaded, without checking invariants.
+  func load(_ table: EngineTable, runsCode: Bool = true, _ job: EvaluationJob?) {
+    guard table.isPending, runsCode || table.definition.source.asset != nil else {
+      return
+    }
+    table.state = .loading
+    self.loading.append(table)
+    defer {
+      self.loading.removeLast()
+    }
+    var dependencies: [CSDependency] = []
+    do {
+      let rows = try self.rows(of: table, &dependencies, job)
+      var content = try TableContent(rows, columns: table.definition.columns)
+      if let invariant = table.definition.invariant {
+        if runsCode {
+          table.invariantError = try self.check(invariant, of: table, &content, &dependencies, job)
+        } else {
+          table.isUnchecked = true
+        }
+      }
+      try self.checkCancelled(job)
+      table.state = .loaded(content, DataFrame(content))
+    } catch let error as RuntimeError {
+      table.state = .failed(error.message)
+    } catch {
+      table.state = .failed(error.localizedDescription)
+    }
+    table.dependencies = dependencies
+    if job?.isCancelled ?? false {
+      table.invalidate()
+      // The tables that need this one end next
+      self.interrupted = self.interrupted ?? table
+    }
+  }
+
+  /// Returns the table whose loading was cancelled since the last call.
+  func takeInterrupted() -> EngineTable? {
+    defer {
+      self.interrupted = nil
+    }
+    return self.interrupted
+  }
+
+  private func checkCancelled(_ job: EvaluationJob?) throws {
+    if job?.isCancelled ?? false {
+      throw CancellationError()
+    }
+  }
+
+  private func rows(of table: EngineTable,
+                    _ dependencies: inout [CSDependency],
+                    _ job: EvaluationJob?) throws -> TableRows {
+    let source = table.definition.source
+    let isCancelled = { job?.isCancelled ?? false }
+    switch source {
+      case .csv(let asset, let delimiter, let hasHeader):
+        return try TableReader.csv(try self.data(asset), delimiter: delimiter,
+                                   hasHeader: hasHeader)
+      case .json(let asset):
+        return try TableReader.json(try self.data(asset))
+      case .yaml(let asset):
+        return try TableReader.yaml(try self.data(asset))
+      case .sqliteTable(let asset, let name):
+        return try DatabaseReader(try self.data(asset), isCancelled: isCancelled)
+          .rows(ofTable: name)
+      case .sqliteQuery(let asset, let query, let parameters):
+        return try DatabaseReader(try self.data(asset), isCancelled: isCancelled)
+          .rows(query, parameters: parameters)
+      case .region(let area):
+        dependencies.append(.range(table.sheet, column1: area.columns.lowerBound,
+                                   row1: area.rows.lowerBound, column2: area.columns.upperBound,
+                                   row2: area.rows.upperBound))
+        return try table.sheet.rows(of: area, job)
+      case .program(let source, let syntax):
+        return try self.rows(ofProgram: source, syntax, in: table.sheet, &dependencies, job)
+      case .other:
+        throw TableError("The source of this table needs a newer version of LispSheets.")
+    }
+  }
+
+  private func data(_ asset: String) throws -> Data {
+    do {
+      return try self.workbook.data(ofAsset: asset)
+    } catch {
+      throw TableError("The asset “\(asset)” cannot be read.")
+    }
+  }
+
+  // MARK: - Code
+
+  /// Calls the procedure that `body` returns, with `sheet` as the current sheet, and adds what the
+  /// code reads to `dependencies`. The interpreter must not evaluate anything else.
+  private func call(in sheet: EngineSheet,
+                    _ dependencies: inout [CSDependency],
+                    _ job: EvaluationJob?,
+                    _ body: @escaping () throws -> (Procedure, Exprs)) throws -> Expr {
+    let result = self.evaluate(job) {
+      // Loading another table in between also uses `body`
+      let outer = self.body
+      self.body = body
+      defer {
+        self.body = outer
+      }
+      return self.workbook.engine.cs.evaluate(self.formula, sheet: sheet)
+    }
+    try self.checkCancelled(job)
+    guard let result else {
+      throw CancellationError()
+    }
+    dependencies.append(contentsOf: result.dependencies)
+    if let error = result.error {
+      throw error
+    }
+    return result.value ?? .void
+  }
+
+  private func rows(ofProgram source: String,
+                    _ syntax: CSSyntax,
+                    in sheet: EngineSheet,
+                    _ dependencies: inout [CSDependency],
+                    _ job: EvaluationJob?) throws -> TableRows {
+    let options = SchemeEngine.options(syntax)
+    let value = try self.call(in: sheet, &dependencies, job) {
+      let exprs = try self.workbook.engine.cs.compile(program: source, options: options)
+      return try self.workbook.evaluateNext(exprs[...], in: sheet.env)
+    }
+    guard case .object(let object) = value, let frame = object as? NativeDataFrame else {
+      throw TableError("The value of the program is not a table.")
+    }
+    return TableRows(frame.frame)
+  }
+
+  /// Marks the rows as not valid that do not satisfy the invariant. Returns the first error,
+  /// with its row, counted from 0 as in formulas.
+  private func check(_ invariant: TableInvariant,
+                     of table: EngineTable,
+                     _ content: inout TableContent,
+                     _ dependencies: inout [CSDependency],
+                     _ job: EvaluationJob?) throws -> String? {
+    let columns = try invariant.columns.map { name in
+      guard let index = content.index(of: name) else {
+        throw TableError("The invariant uses the column “\(name)”, which does not exist.")
+      }
+      return content.values[index]
+    }
+    let count = content.rowCount
+    let context = self.workbook.engine.context
+    do {
+      let value = try self.call(in: table.sheet, &dependencies, job) {
+        let predicate = try self.workbook.engine.cs.makeFormula(
+          invariant.predicate, options: SchemeEngine.options(invariant.syntax),
+          in: table.sheet.env)
+        let arguments = Procedure("columns", { () -> Expr in
+          .makeList(Exprs(columns.map { column in
+            .vector(Collection(kind: .immutableVector,
+                               exprs: Exprs(column.map { $0.expr(in: context) })))
+          }))
+        })
+        let expr = Expr.makeList(self.checker, predicate.expr, .makeList(.procedure(arguments)),
+                                 .makeNumber(count))
+        let code = try Compiler.compile(expr: .makeList(expr), in: table.sheet.env,
+                                        optimize: true)
+        return (Procedure(CSContext.topLevelName, code), [])
+      }
+      guard case .pair(.bytes(let satisfied), let failure) = value else {
+        throw TableError("The invariant could not be checked.")
+      }
+      content.restrict(to: satisfied.value.map { $0 == 1 })
+      guard case .pair(.fixnum(let row), let failure) = failure else {
+        return nil
+      }
+      let message: String
+      if case .error(let error) = failure {
+        message = error.message
+      } else {
+        message = failure.description
+      }
+      return String(localized: "\(message) (row \(String(row)))")
+    } catch let error as RuntimeError {
+      // The invariant is not a procedure
+      content.restrict(to: Array(repeating: false, count: count))
+      return error.message
+    }
+  }
+}
+
+// MARK: - Data frames
+
+nonisolated extension DataFrame {
+
+  /// Creates the data frame that code sees, with the additional column `valid?`.
+  init(_ content: TableContent) {
+    self.init()
+    for (column, values) in zip(content.columns, content.values) {
+      self.append(column: DataFrame.column(column, values))
+    }
+    self.append(column: Column<Bool>(name: TableColumn.validName,
+                                     contents: content.valid.map { Optional($0) }))
+  }
+
+  private static func column(_ column: TableColumn, _ values: [TableValue]) -> AnyColumn {
+    func make<T>(_ type: T.Type) -> AnyColumn {
+      return Column<T>(name: column.name, contents: values.map { $0.any as? T }).eraseToAnyColumn()
+    }
+    switch column.type {
+      case .integer:
+        return make(Int.self)
+      case .double:
+        return make(Double.self)
+      case .boolean:
+        return make(Bool.self)
+      case .string, .other:
+        return make(String.self)
+      case .date:
+        return make(Date.self)
+      case .data:
+        return make(Data.self)
+      case .array:
+        return make([Any?].self)
+      case .object:
+        return make([String: Any?].self)
+    }
+  }
+}
+
+nonisolated extension TableRows {
+
+  /// The rows of a data frame that code has made
+  fileprivate init(_ frame: DataFrame) {
+    let columns = frame.columns.map { column in
+      (0..<column.count).map { TableValue(any: column[$0]) }
+    }
+    self.init(names: frame.columns.map(\.name),
+              rows: (0..<frame.rows.count).map { row in columns.map { $0[row] } })
+    self.types = frame.columns.map { column in
+      switch ObjectIdentifier(column.wrappedElementType) {
+        case ObjectIdentifier(Int.self):
+          return .integer
+        case ObjectIdentifier(Double.self):
+          return .double
+        case ObjectIdentifier(Bool.self):
+          return .boolean
+        case ObjectIdentifier(Date.self):
+          return .date
+        case ObjectIdentifier(Data.self):
+          return .data
+        case ObjectIdentifier([Any?].self):
+          return .array
+        case ObjectIdentifier([String: Any?].self):
+          return .object
+        default:
+          return .string
+      }
+    }
+  }
+}
+
+nonisolated extension TableValue {
+
+  /// The representation in data frames of `(lispkit data-frame)`
+  fileprivate var any: Any? {
+    switch self {
+      case .missing, .unsupported:
+        return nil
+      case .integer(let number):
+        return number
+      case .double(let number):
+        return number
+      case .boolean(let value):
+        return value
+      case .string(let string):
+        return string
+      case .date(let date):
+        return date
+      case .data(let data):
+        return data
+      case .array(let values):
+        return values.map(\.any)
+      case .object(let members):
+        return members.mapValues(\.any)
+    }
+  }
+
+  fileprivate init(any value: Any?) {
+    switch value {
+      case .none:
+        self = .missing
+      case let number as Int:
+        self = .integer(number)
+      case let number as Double:
+        self = .double(number)
+      case let value as Bool:
+        self = .boolean(value)
+      case let string as String:
+        self = .string(string)
+      case let date as Date:
+        self = .date(date)
+      case let data as Data:
+        self = .data(data)
+      case let values as [Any?]:
+        self = .array(values.map { TableValue(any: $0) })
+      case let members as [String: Any?]:
+        self = .object(members.mapValues { TableValue(any: $0) })
+      default:
+        self = .unsupported
+    }
+  }
+
+  /// The value for a predicate, as `data-frame-filter` passes it
+  fileprivate func expr(in context: Context) -> Expr {
+    switch self {
+      case .missing, .unsupported:
+        return .false
+      case .integer(let number):
+        return .makeNumber(number)
+      case .double(let number):
+        return .makeNumber(number)
+      case .boolean(let value):
+        return .makeBoolean(value)
+      case .string(let string):
+        return .makeString(string)
+      case .date(let date):
+        return .object(NativeDateTime(Calendar(identifier: .gregorian)
+          .dateComponents(in: TimeZone.current, from: date)))
+      case .data(let data):
+        return .bytes(MutableBox([UInt8](data)))
+      case .array(let values):
+        return .makeList(Exprs(values.map { $0.expr(in: context) }))
+      case .object(let members):
+        return .makeList(Exprs(members.sorted { $0.key < $1.key }.map {
+          .pair(.symbol(context.symbols.intern($0.key)), $0.value.expr(in: context))
+        }))
+    }
+  }
+
+  /// The value of a cell. Numbers that are neither integers nor floating-point numbers become
+  /// floating-point numbers, as in data frames.
+  init(_ expr: Expr) {
+    switch expr {
+      case .void:
+        self = .missing
+      case .fixnum(let number):
+        self = .integer(Int(number))
+      case .flonum(let number):
+        self = .double(number)
+      case .bignum, .rational:
+        self = (try? expr.asDouble(coerce: true)).map { .double($0) } ?? .unsupported
+      case .true:
+        self = .boolean(true)
+      case .false:
+        self = .boolean(false)
+      case .string(let string):
+        self = .string(string as String)
+      case .symbol(let symbol):
+        self = .string(symbol.identifier)
+      case .bytes(let bytes):
+        self = .data(Data(bytes.value))
+      case .object(let object):
+        let date = (object as? NativeDateTime).flatMap {
+          Calendar(identifier: .gregorian).date(from: $0.value)
+        }
+        self = date.map { .date($0) } ?? .unsupported
+      case .null:
+        self = .array([])
+      case .pair, .vector:
+        self = TableValue(collection: expr, depth: 0)
+      default:
+        self = .unsupported
+    }
+  }
+
+  /// Association lists with symbols as keys become objects, other lists and vectors arrays.
+  private init(collection expr: Expr, depth: Int) {
+    var elements: [Expr] = []
+    if case .vector(let vector) = expr {
+      elements = Array(vector.exprs)
+    } else {
+      var rest = expr
+      while case .pair(let first, let next) = rest {
+        elements.append(first)
+        rest = next
+      }
+      guard case .null = rest else {
+        self = .unsupported
+        return
+      }
+    }
+    // Vectors can contain themselves
+    guard depth < CellValue.maxDepth else {
+      self = .unsupported
+      return
+    }
+    func convert(_ expr: Expr) -> TableValue {
+      switch expr {
+        case .pair, .vector:
+          return TableValue(collection: expr, depth: depth + 1)
+        default:
+          return TableValue(expr)
+      }
+    }
+    var members: [String: TableValue] = [:]
+    for case .pair(.symbol(let key), let value) in elements {
+      members[key.identifier] = convert(value)
+    }
+    if case .pair = expr, !members.isEmpty && members.count == elements.count {
+      self = .object(members)
+    } else {
+      self = .array(elements.map(convert))
+    }
+  }
+}
+
+// MARK: - References
+
+extension TableDefinition {
+  private static let printer = CSPrinter(symbols: SymbolTable())
+
+  /// The expression that refers to the table in formulas, e.g. `Data.Sales`. Names that are no
+  /// plain identifiers are in backquotes.
+  func reference(inSheet sheet: String) -> String {
+    let printer = TableDefinition.printer
+    return printer.identifier(sheet) + "." + printer.identifier(self.name)
+  }
+}

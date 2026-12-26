@@ -81,7 +81,7 @@ final class WorkbookDocument: Document {
                                  assets: self.files, codeTrust: self.codeTrust)
       return
     }
-    if model.workbook != snapshot.workbook {
+    if model.workbook.withoutDigests != snapshot.workbook.withoutDigests {
       model.reload(snapshot.workbook, results: snapshot.results)
     }
   }
@@ -115,7 +115,7 @@ final class WorkbookDocument: Document {
       return WorkbookSnapshot(workbook: self.newWorkbook)
     }
     model.rememberTrust()
-    var snapshot = WorkbookSnapshot(workbook: model.workbook)
+    var snapshot = WorkbookSnapshot(workbook: model.workbook, newAssets: model.newAssets)
     for sheet in model.workbook.sheets {
       let results = model.results(ofSheet: sheet.id)
       snapshot.results[sheet.id] = results.cells.isEmpty ? nil : results
