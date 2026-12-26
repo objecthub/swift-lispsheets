@@ -420,7 +420,7 @@ a program may write.
 | Formulas, invariants, table programs | Yes | Error |
 | Initializers of the workbook and its sheets, and programs they load | Yes | Error |
 | `populate` procedure of a sheet | Yes | Yes |
-| Commands started by the user: menu, button, console | Yes | Yes |
+| Commands started by the user: menu, button, console; change handlers | Yes | Yes |
 
 - A write takes effect at once, and later reads of the same program see it. Formulas that depend on
   the cell become pending.
