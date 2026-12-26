@@ -477,7 +477,7 @@ sheet.
 *This section is a proposal for discussion. Nothing of it is decided or implemented.*
 
 Formulas and tables already follow changed cells, but they cannot write. A change handler is a
-procedure that may write and that the app calls after the user has changed cells, for example to
+procedure that may write and that the app calls after the user has edited cells, for example to
 enter the date in column C when someone fills in column B. Usually, an initializer adds it:
 
 ```scheme
@@ -507,9 +507,10 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 
 Proposed rules:
 
-- **What triggers it.** The user changes the content of cells in the range: by typing, clearing and,
-  once the app has it, pasting. New results of formulas, changed styles, inserted or deleted rows and
-  columns, undo and redo do not trigger it.
+- **What triggers it.** Only direct edits: the user types into cells of the range, clears them or,
+  once the app has it, pastes into them. Changes by a program are not direct edits, even if the user
+  has started it, such as a command. New results of formulas, changed styles, inserted or deleted
+  rows and columns, undo and redo do not trigger it.
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
   cannot call each other endlessly.
 - **One call per edit.** The handler gets two arguments: the sheet, and a list of the changed cells
