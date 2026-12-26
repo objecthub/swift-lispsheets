@@ -4,8 +4,8 @@ A spreadsheet app for macOS, iOS and iPadOS that combines a Scheme interpreter, 
 [LispKit](https://github.com/objecthub/swift-lispkit), with programmable spreadsheets, based
 on [LispKitCS](https://github.com/objecthub/swift-lispkit-cs).
 
-The app is at its beginning: it opens, edits and saves workbooks with sheets, formulas and
-programs. Tables, number formats and programs that write into sheets are still missing.
+The app is at its beginning: it opens, edits and saves workbooks with sheets, formulas, tables and
+programs. Number formats and programs that write into sheets are still missing.
 
 ## Requirements
 
@@ -40,10 +40,10 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 
 ## Structure
 
-- `LispSheets`: the app, one target for all platforms. `SchemeEngine.swift` holds the
-  interpreter, `EngineWorkbook.swift` and `EngineSheet.swift` the workbook as the interpreter
-  sees it; `WorkbookModel.swift` is what the interface uses. `WorkbookDocument.swift` and
-  `WorkbookFiles.swift` connect it with the document system.
+- `LispSheets`: the app, one target for all platforms. `SchemeEngine.swift` holds the interpreter,
+  `EngineWorkbook.swift` and `EngineSheet.swift` the workbook as the interpreter sees it;
+  `EngineTable.swift` loads tables. `WorkbookModel.swift` is what the interface uses.
+  `WorkbookDocument.swift` and `WorkbookFiles.swift` connect it with the document system.
 - `LispSheets/Interface`: the views
 - `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
   (`WorkbookBundle`)
@@ -87,6 +87,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   environments of the sheets, whose initializers run next. Other programs of the workbook run
   when they are loaded, e.g. with `(load "Rates")`. `WorkbookModel.runPrograms()` starts with a
   new interpreter, so nothing remains of old definitions.
+- **Tables.** `TableReader` and `DatabaseReader` read files, `TableContent` converts the rows to the
+  types of the columns, and `TableLoader` runs programs and invariants. Code that needs a table
+  which is not loaded fails, and its evaluation is repeated once the table is loaded.
 - **In the background.** `WorkbookModel` runs programs and formulas as an `EvaluationJob`, on a
   thread of its own with a large stack, one job at a time. Meanwhile, the interface shows
   copies of the results (`WorkbookModel.states`), and cells can still be edited. Changes
@@ -95,10 +98,11 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **Stopping.** `WorkbookModel.stop()` stops the running programs or the recalculation. The
   formula that was being computed is not computed again until it is changed, the programs run,
   or `recalculate()` is called. A primitive procedure that is busy ends first.
-- **Trust.** Formulas can call the same procedures as programs, e.g. `delete-file`. In a
-  workbook from a file (`WorkbookModel(opening:results:assets:codeTrust:)`), nothing runs until
-  `trust()` is called with the user's consent. `CodeTrust` remembers the consent for exactly
-  these programs, libraries and formulas. It does not cover other files that a program loads.
+- **Trust.** Formulas can call the same procedures as programs, e.g. `delete-file`. In a workbook
+  from a file (`WorkbookModel(opening:results:assets:codeTrust:)`), nothing runs until `trust()` is
+  called with the user's consent. Only tables from files are loaded, without checking their
+  invariants. `CodeTrust` remembers the consent for exactly these programs, libraries, tables and
+  formulas. It does not cover other files that a program loads.
 
 ## License
 

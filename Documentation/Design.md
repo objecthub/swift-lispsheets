@@ -22,7 +22,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Environments, initializers, programs, libraries, `load` | Implemented |
 | Values in cells and typed input | Implemented |
 | Document app: opening, saving, undo, trust | Implemented |
-| Tables | Definitions are stored, but not loaded or shown |
+| Tables: sources, types, invariants, refresh, definitions in the app | Implemented |
+| Editing the records of CSV and SQLite tables in the app | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands | Not implemented |
 | Working copy of the assets while code runs | Not implemented; only `load` finds assets |
 | Styles | Stored, but not shown or editable in the app |
@@ -251,7 +252,25 @@ predicates, so no new calling convention is needed. Missing values arrive as `#f
 **Valid rows.** Every table has an additional last column `valid?` of type `boolean`, which the app
 computes when it loads the table. It is true if all values fit their column types and the invariant
 returns true; a table without an invariant only checks the types. An invariant that fails with an
-error makes the row invalid. A value that does not fit its type is read as missing.
+error makes the row invalid, and the app shows the first error. A value that does not fit its type
+is read as missing. A value that is missing in the source fits every type.
+
+**Columns.** A table without declared columns has all columns of its source, with the types that fit
+most of the values. The app offers to take them over into the definition. A declared column that
+the source does not have is an error, except in JSON and YAML, where objects may lack keys. Columns
+of the source that are not declared are ignored.
+
+**Conversions.** Files cannot write all types, so some values are converted:
+
+| Source | Converted |
+| --- | --- |
+| CSV, TSV | Everything is text. Numbers, `true` and `false`, dates in ISO 8601 format, Base64 data, and JSON for arrays and objects are recognized. An empty field is a missing value. Text such as `007` is not taken for a number unless the column is declared so |
+| JSON, YAML | Dates and Base64 data are text |
+| SQLite | Dates are text, booleans are 0 and 1, arrays and objects are JSON |
+| Region, program | Nothing. A cell with an error does not fit any type |
+
+In all sources, an integer fits a column of type `double`, and a number without decimals a column of
+type `integer`.
 
 ```
 self.Sales.valid?                        // the property of all rows
@@ -265,23 +284,28 @@ name needs another name, for example with `AS` in a query.
 
 | Source | Stored in the definition | Editable in the app | Read again when |
 | --- | --- | --- | --- |
-| CSV, TSV, JSON or YAML asset | Asset name and format options | Yes, saved to the asset (CSV and TSV) | The asset changes |
-| Region of the sheet | Area; its first row holds the column names | Yes, as cells | A cell of the region changes |
+| CSV, TSV, JSON or YAML asset | Asset name and format options | Planned, saved to the asset (CSV and TSV) | The asset changes |
+| Region of the sheet | Area; its first row holds the column names. Empty rows at its end are ignored | Yes, as cells | A cell of the region changes |
 | Program | Source text whose last value is a data frame | No | Anything it read from sheets or tables changes, or on request |
-| SQLite table | Asset name, name of the database table | Yes, saved to the database | The database asset changes, or on request |
+| SQLite table | Asset name, name of the database table | Planned, saved to the database | The database asset changes, or on request |
 | SQLite query | Asset name, SQL text, parameters | No | The database asset changes, or on request |
+
+If the setting `tableRefresh` is manual, tables are not read again when their source changes. The
+app marks them as outdated until the user refreshes them.
 
 A YAML asset must contain a list of mappings, one per row, with the column names as keys.
 `(lispkit data-frame)` has no YAML reader, so the app reads the file with YamlKit, the Swift library
 behind `(lispkit yaml)`, and builds the data frame from the result. Reading a file this way does not
 need the interpreter.
 
-**SQLite.** Programs can read and write every database asset. The difference between the two SQLite
-sources only concerns editing in the app. For a database table, the app knows which record each row
-comes from (by its `rowid` or primary key), so it can change, add and delete records. If the
-database rejects a change, for example because of a constraint, the row keeps its old values and the
-app shows the error. The rows of a query can come from several tables or be computed, so there is
-not always a record to change. Views are treated like queries.
+**SQLite.** To load a table, the app opens a temporary copy of the database for reading only. A
+query is a single `SELECT` statement. Programs can read and write every database asset. The
+difference between the two SQLite sources only concerns editing in the app, which is not implemented
+yet. For a database table, the app can know which record each row comes from (by its `rowid` or
+primary key), so it can change, add and delete records. If the database rejects a change, for
+example because of a constraint, the row keeps its old values and the app shows the error. The rows
+of a query can come from several tables or be computed, so there is not always a record to change.
+Views are treated like queries.
 
 Further sources, such as a web address, can be added to `TableSource` later. An older app keeps a
 source it does not know, and shows the table as unavailable.
@@ -291,7 +315,9 @@ source it does not know, and shows the table as unavailable.
 Assets are files that are stored in the workbook bundle, in its folder assets, with subfolders if
 the user wants them. Copying or sending the workbook includes them. To save memory, the document
 model does not contain their data, only a catalog with the name, size and digest of each file. The
-contents are loaded from the bundle when a table or a program asks for them. Renaming an asset
+contents are loaded from the bundle when a table or a program asks for them. Only new assets stay in
+memory, and removed ones, so that the user can undo this. The app adds an asset when the user
+imports a file as a table. Renaming an asset
 updates the tables that use it, but not the text of programs and formulas.
 
 ## Programs and evaluation
@@ -324,6 +350,9 @@ a hash table or a box.
 6. Load the tables and check their invariants.
 7. Compute the formulas, each in the environment of its sheet.
 
+In a workbook that is not trusted, the app still loads tables from assets, since this runs no code.
+It does not check their invariants and says so.
+
 A changed program or library starts again at step 3, with all workbook libraries registered again
 and new environments, so definitions that were removed really disappear.
 
@@ -344,15 +373,21 @@ and call `populate` if the sheet has not been populated yet. It runs in these ca
 ### Loading tables
 
 LispKitCS asks a sheet for a table while a formula is being evaluated, and no code may run inside
-that request. Tables from programs, assets and queries are therefore loaded before the formulas.
+that request. If the table is not loaded, the evaluation fails at once, and the app ignores what it
+has computed since the request. It then loads the table and repeats the evaluation. So the order in
+which tables are loaded does not matter, and a table can depend on formulas that need other tables.
+Usually, nothing has to be repeated, since the app loads the tables before the formulas.
 
 - **Program tables** are evaluated like a formula, which records the cells, ranges and tables they
-  read. The app uses those dependencies to decide when to load the table again.
-- **Order.** If a program table reads a table that is not loaded yet, that table is loaded first and
-  the program is repeated. Two tables that need each other are reported as a circular reference.
-- **Region tables** are loaded with `range->table`, evaluated like a program table, so formulas in
-  the region are computed first. The app then converts the columns to their declared types and adds
-  the column `valid?`.
+  read. The app uses those dependencies to decide when to load the table again. Invariants are
+  evaluated in the same way, so they can read cells, too.
+- **Region tables** consist of the results of their cells. Formulas in the region are computed
+  first. The app then converts the columns to their declared types and adds the column `valid?`.
+- **Circular references.** A table that needs itself, through other tables or formulas, is reported
+  as a circular reference.
+- **Initializers** cannot read tables, since these are loaded afterwards.
+- **Stopping.** If the user stops a table that takes too long, it fails until it is refreshed or its
+  definition changes.
 
 ### Writing cells
 
@@ -699,7 +734,7 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-Steps 1 to 4 are done.
+Steps 1 to 5 are done, except for editing the records of CSV and SQLite tables in the app.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.
