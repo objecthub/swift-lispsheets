@@ -221,6 +221,32 @@ struct WorkbookProceduresTests {
     #expect(try self.input("D3", model) == "#DDEBF7")
   }
 
+  @Test func theLastStyleOfARangeWins() async throws {
+    let model = try await self.run("""
+      (range-style-update! #f "*2" '((background . "#0000FF")))
+      (range-style-update! #f "C*" '((background . "#FF0000")))
+      (cell-set! #f "D1" (cdr (assq 'background (cell-effective-style #f "C2"))))
+      (cell-style-set! #f "A1" '((borders . ((top . ((width . 0)))))))
+      """)
+    #expect(model.commandError == nil)
+    #expect(try self.input("D1", model) == "#FF0000")
+    #expect(model.workbook.sheets[0].cells[try self.position("A1")]?.style?.borders?.top ==
+              CellBorders.Edge(width: 0))
+  }
+
+  @Test func formattingWaitsForPrograms() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(initializer: Self.slowHandler))
+    let id = model.workbook.sheets[0].id
+    try model.setCell("1", at: self.position("A1"), sheet: id)
+    #expect(model.isRunningHandler)
+    try model.toggleStyle(\.bold, in: StyleArea(columns: 0...0, rows: 0...0), ofSheet: id)
+    #expect(model.workbook.sheets[0].cells[try self.position("A1")]?.style == nil)
+    await model.waitUntilIdle()
+    #expect(model.commandError == nil)
+    #expect(try self.input("B1", model) == "2")
+    #expect(model.workbook.sheets[0].cells[try self.position("A1")]?.style?.bold == true)
+  }
+
   @Test func formatsNumbersAndDates() throws {
     func text(_ input: String, _ kind: ValueFormat.Kind,
               _ change: (inout ValueFormat) -> Void = { _ in }) throws -> String? {

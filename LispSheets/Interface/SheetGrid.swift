@@ -23,6 +23,9 @@ struct SheetGrid: View {
   let select: (GridSelection, Bool) -> Void
   let change: (CSSheetChange) -> Void
 
+  /// Called when the user changes the sizes of columns or rows; nil is the default size
+  let resize: (GridSelection.Kind, [Int: Double?]) -> Void
+
   @State private var visible = CGRect.zero
   @State private var scrollPosition = ScrollPosition()
   #if os(macOS)
@@ -31,12 +34,27 @@ struct SheetGrid: View {
   #else
   @State private var handleDrag: HandleDrag? = nil
   #endif
+  /// The column or row whose size the user is changing
+  @State private var resizing: Resizing? = nil
   @ScaledMetric private var rowHeaderWidth: CGFloat = 48
 
   private static let headerHeight: CGFloat = 24
 
+  /// The sheet with the size that the user is changing
+  private var resizedSheet: WorkbookSheet {
+    var sheet = self.sheet
+    if let resizing = self.resizing {
+      if resizing.kind == .columns {
+        sheet.layout.columnWidths[resizing.index] = resizing.size
+      } else {
+        sheet.layout.rowHeights[resizing.index] = resizing.size
+      }
+    }
+    return sheet
+  }
+
   var body: some View {
-    let geometry = GridGeometry(self.sheet, selection: self.selection.last)
+    let geometry = GridGeometry(self.resizedSheet, selection: self.selection.last)
     let columns = geometry.columns.indices(from: self.visible.minX, to: self.visible.maxX)
     let rows = geometry.rows.indices(from: self.visible.minY, to: self.visible.maxY)
     VStack(spacing: 0) {
@@ -93,6 +111,13 @@ struct SheetGrid: View {
             .frame(width: geometry.columns.size(of: column), height: SheetGrid.headerHeight)
             .offset(x: geometry.columns.offset(of: column) - self.visible.minX)
         }
+        ForEach(columns, id: \.self) { column in
+          if self.hasResizeHandle(.columns, column) {
+            self.resizeHandle(.columns, column, size: geometry.columns.size(of: column))
+              .offset(x: geometry.columns.offset(of: column + 1) - self.visible.minX -
+                        SheetGrid.resizeHandleSize / 2)
+          }
+        }
       }
     }
     .clipped()
@@ -112,6 +137,13 @@ struct SheetGrid: View {
                       delete: ("Delete Row", .deleteRows(at: row, count: 1)))
             .frame(width: self.rowHeaderWidth, height: geometry.rows.size(of: row))
             .offset(y: geometry.rows.offset(of: row) - self.visible.minY)
+        }
+        ForEach(rows, id: \.self) { row in
+          if self.hasResizeHandle(.rows, row) {
+            self.resizeHandle(.rows, row, size: geometry.rows.size(of: row))
+              .offset(y: geometry.rows.offset(of: row + 1) - self.visible.minY -
+                        SheetGrid.resizeHandleSize / 2)
+          }
         }
       }
     }
@@ -146,6 +178,130 @@ struct SheetGrid: View {
           }
         }
       }
+  }
+
+  // MARK: - Resizing
+
+  /// A drag of the border between two names
+  private struct Resizing {
+    let kind: GridSelection.Kind
+    let index: Int
+    /// Identifies the drag, since it can also end without a notice
+    let location: CGPoint
+    /// The size when the drag started
+    let start: CGFloat
+    var size: Double
+  }
+
+  #if os(macOS)
+  private static let resizeHandleSize: CGFloat = 8
+  #else
+  private static let resizeHandleSize: CGFloat = 28
+  #endif
+
+  /// A handle is on top of the names. On iOS, where it has to be large, only the last selected
+  /// column or row has one, so that the others can still be tapped.
+  private func hasResizeHandle(_ kind: GridSelection.Kind, _ index: Int) -> Bool {
+    #if os(macOS)
+    return self.isEditable
+    #else
+    let indices = kind == .columns ? self.selection.columns : self.selection.rows
+    return self.isEditable && self.selection.kind == kind && index == indices?.upperBound
+    #endif
+  }
+
+  private func resizeHandle(_ kind: GridSelection.Kind,
+                            _ index: Int,
+                            size: CGFloat) -> some View {
+    let isColumn = kind == .columns
+    let width = isColumn ? SheetGrid.resizeHandleSize : self.rowHeaderWidth
+    let height = isColumn ? SheetGrid.headerHeight : SheetGrid.resizeHandleSize
+    let drag = DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { drag in
+      let change = isColumn ? drag.translation.width : drag.translation.height
+      let isSameDrag = self.resizing.map {
+        $0.kind == kind && $0.index == index && $0.location == drag.startLocation
+      } ?? false
+      var resizing = self.resizing
+      if !isSameDrag {
+        resizing = Resizing(kind: kind, index: index, location: drag.startLocation, start: size,
+                            size: size)
+      }
+      if let start = resizing?.start {
+        // Something has to remain that the user can drag again
+        resizing?.size = max(isColumn ? 12 : 8, (start + change).rounded())
+      }
+      self.resizing = resizing
+    }.onEnded { _ in
+      if let resizing = self.resizing {
+        self.resize(kind, Dictionary(uniqueKeysWithValues: self.resizedIndices(kind, index).map {
+          ($0, resizing.size)
+        }))
+      }
+      self.resizing = nil
+    }
+    let taps = TapGesture(count: 2).onEnded {
+      self.fit(kind, self.resizedIndices(kind, index))
+    }
+    return self.resizeMark(isColumn: isColumn)
+      .frame(width: width, height: height)
+      .contentShape(Rectangle())
+      // A single tap must not change the selection, which may contain several columns
+      .highPriorityGesture(drag.exclusively(before: taps.exclusively(before: TapGesture())))
+      .accessibilityHidden(true)
+  }
+
+  @ViewBuilder
+  private func resizeMark(isColumn: Bool) -> some View {
+    #if os(macOS)
+    Color.clear
+      .pointerStyle(isColumn ? .columnResize : .rowResize)
+    #else
+    Capsule()
+      .fill(.tint)
+      .frame(width: isColumn ? 4 : 20, height: isColumn ? 16 : 4)
+    #endif
+  }
+
+  /// If the column or row belongs to a selection of whole ones, all of them change.
+  private func resizedIndices(_ kind: GridSelection.Kind, _ index: Int) -> ClosedRange<Int> {
+    let indices = kind == .columns ? self.selection.columns : self.selection.rows
+    if self.selection.kind == kind, let indices, indices.contains(index) {
+      return indices
+    }
+    return index...index
+  }
+
+  /// Fits sizes to the content of the cells. Empty columns and rows get the default size.
+  private func fit(_ kind: GridSelection.Kind, _ indices: ClosedRange<Int>) {
+    let settings = self.model.workbook.settings
+    var sizes: [Int: Double?] = [:]
+    for index in indices {
+      sizes.updateValue(nil, forKey: index)
+    }
+    for (pos, cell) in self.sheet.cells where cell.content != nil {
+      let index = kind == .columns ? pos.column : pos.row
+      guard indices.contains(index) else {
+        continue
+      }
+      let state = self.model.state(of: pos, sheet: self.sheet.id)
+      let style = self.sheet.effectiveStyle(at: pos, workbookStyle: settings.style)
+      let text = CellText(state, style: style, locale: settings.locale)
+      let old = sizes[index].flatMap { $0 } ?? 0
+      if kind == .rows {
+        let width = self.sheet.layout.columnWidths[pos.column].map { CGFloat($0) }
+        let height = text.height(inWidth: width ?? GridGeometry.defaultColumnWidth)
+        if height > GridGeometry.defaultRowHeight {
+          sizes.updateValue(max(old, height), forKey: index)
+        }
+      } else if style.wrap ?? false {
+        // Such text fits into any width, so the column does not become smaller than it is
+        let width = self.sheet.layout.columnWidths[index] ?? GridGeometry.defaultColumnWidth
+        sizes.updateValue(max(old, width), forKey: index)
+      } else {
+        sizes.updateValue(max(old, text.width), forKey: index)
+      }
+    }
+    self.resize(kind, sizes)
   }
 
   // MARK: - Selecting
@@ -354,7 +510,7 @@ private struct CellView: View {
   let isSelected: Bool
 
   var body: some View {
-    let text = self.formattedText
+    let text = CellText(self.state, style: self.style, locale: self.locale).text
     self.text(text)
       .font(self.font)
       .bold(self.style.bold ?? false)
@@ -363,7 +519,7 @@ private struct CellView: View {
       .strikethrough(self.style.strikethrough ?? false)
       .foregroundStyle(self.color)
       .lineLimit(self.style.wrap ?? false ? nil : 1)
-      .padding(.horizontal, 4)
+      .padding(.horizontal, CellText.padding)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: self.alignment(text))
       .background(self.style.background.map { Color($0) } ?? .clear)
       .border(.separator.opacity(0.5), width: 0.5)
@@ -377,18 +533,9 @@ private struct CellView: View {
       .accessibilityAddTraits(self.isSelected ? [.isButton, .isSelected] : .isButton)
   }
 
-  /// The text of the value in the format of the cell
-  private var formattedText: String {
-    if let value = self.state?.value, let format = self.style.format,
-       let text = ValueFormatter.shared.text(value, format, locale: self.locale) {
-      return text
-    }
-    return self.state?.text ?? ""
-  }
-
   private func text(_ text: String) -> Text {
     if self.state?.error != nil {
-      return Text("#ERROR")
+      return Text(verbatim: CellText.error)
     }
     if text.isEmpty && self.status != .current {
       return Text(self.status == .calculating ? "…" : "?")
@@ -406,7 +553,7 @@ private struct CellView: View {
   }
 
   private var font: Font {
-    let size = self.style.size.map { CGFloat($0) } ?? 13
+    let size = self.style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
     return self.style.font.map { .custom($0, size: size) } ?? .system(size: size)
   }
 
@@ -453,7 +600,7 @@ private struct CellView: View {
 
   @ViewBuilder
   private func border(_ edge: CellBorders.Edge?, _ alignment: Alignment) -> some View {
-    if let edge {
+    if let edge, edge.width > 0 {
       let isVertical = alignment == .leading || alignment == .trailing
       Rectangle()
         .fill(edge.color.map { AnyShapeStyle(Color($0)) } ?? AnyShapeStyle(.primary))

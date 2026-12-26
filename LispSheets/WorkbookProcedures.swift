@@ -520,8 +520,8 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     return .void
   }
 
-  /// For whole columns or rows, this changes their default style, and the cells with a style of
-  /// their own.
+  /// For whole columns or rows, this changes their default style, and more specific styles that
+  /// would hide the new one.
   private func rangeStyleUpdate(_ sheet: Expr, _ range: Expr, _ style: Expr) throws -> Expr {
     let run = try self.writingRun()
     let area = try self.area(sheet, range)
@@ -537,17 +537,10 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
       throw self.failure("$0 has too many cells", range)
     }
     try run.change(area.sheet) { content in
-      let defaults = area.columns != nil ? \SheetStyles.columns : \SheetStyles.rows
-      for index in indices {
-        var new = content.styles[keyPath: defaults][index] ?? CellStyle()
-        try coder.update(&new, style)
-        content.styles[keyPath: defaults][index] = new.isEmpty ? nil : new
+      try content.changeStyles(in: StyleArea(columns: area.columns, rows: area.rows)) {
+        try coder.update(&$0, style)
       }
     }
-    let styled = try run.content(of: area.sheet).cells.filter {
-      $0.value.style != nil && area.contains($0.key)
-    }
-    try run.changeStyles(of: styled.keys, of: area.sheet) { try coder.update(&$0, style) }
     return .void
   }
 
@@ -834,7 +827,11 @@ nonisolated struct StyleCoder {
               case "color":
                 new.color = try self.color(value)
               case "width":
-                new.width = try self.number(value, above: 0)
+                // A border without width hides that of a default
+                new.width = try value.asDouble(coerce: true)
+                guard new.width.isFinite, new.width >= 0 else {
+                  throw self.failure("$0 is not a valid width", value)
+                }
               default:
                 throw self.failure("$0 is not a property of a border", .makeString(name))
             }

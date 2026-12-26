@@ -55,6 +55,68 @@ struct WorkbookModelTests {
     return model.workbook.sheets[0].cells[try self.position(name)]?.content?.input
   }
 
+  // MARK: - Styles and sizes
+
+  @Test func formattingIsUndoable() async throws {
+    let undoManager = UndoManager()
+    undoManager.groupsByEvent = false
+    let model = try await self.makeModel([("A1", "1"), ("B1", "=A1 + 1")])
+    await model.waitUntilIdle()
+    model.undoManager = undoManager
+    let id = model.workbook.sheets[0].id
+    let original = model.workbook
+    func step(_ change: () throws -> Void) rethrows {
+      undoManager.beginUndoGrouping()
+      try change()
+      undoManager.endUndoGrouping()
+    }
+    let area = StyleArea(columns: 0...2, rows: 0...0)
+    try step { try model.toggleStyle(\.bold, in: area, ofSheet: id) }
+    // No formula depends on it
+    #expect(model.activity == .idle)
+    #expect(try self.text("B1", model) == "2")
+    #expect(model.workbook.sheets[0].cells.values.allSatisfy { $0.style?.bold == true })
+    #expect(model.workbook.sheets[0].cells.count == 3)
+    let bold = model.workbook
+    try step { try model.toggleStyle(\.bold, in: area, ofSheet: id) }
+    #expect(model.workbook.sheets[0].cells.values.allSatisfy { $0.style?.bold == false })
+    undoManager.undo()
+    #expect(model.workbook == bold)
+    try step { try model.setColumnWidths([0: 120, 1: 50], ofSheet: id) }
+    #expect(model.workbook.sheets[0].layout.columnWidths == [0: 120, 1: 50])
+    #expect(undoManager.undoActionName == "Change Column Width")
+    try step { try model.setColumnWidths([0: nil], ofSheet: id) }
+    #expect(model.workbook.sheets[0].layout.columnWidths == [1: 50])
+    let changed = model.workbook
+    (1...3).forEach { _ in undoManager.undo() }
+    #expect(model.workbook == original)
+    #expect(!undoManager.canUndo)
+    (1...3).forEach { _ in undoManager.redo() }
+    #expect(model.workbook == changed)
+    // Nothing changes, so there is nothing to undo
+    try model.setColumnWidths([1: 50], ofSheet: id)
+    #expect(model.workbook == changed)
+  }
+
+  @Test func tryingOutColorsIsOneStep() async throws {
+    let undoManager = UndoManager()
+    let model = try await self.makeModel()
+    model.undoManager = undoManager
+    let id = model.workbook.sheets[0].id
+    let original = model.workbook
+    let cell = StyleArea(columns: 0...0, rows: 0...0)
+    for red in 1...3 {
+      try model.changeStyles(in: cell, ofSheet: id, id: "color") {
+        $0.color = StyleColor(red: UInt8(red), green: 0, blue: 0)
+      }
+    }
+    #expect(model.workbook.sheets[0].cells.values.first?.style?.color?.red == 3)
+    undoManager.undo()
+    #expect(model.workbook == original)
+    undoManager.redo()
+    #expect(model.workbook.sheets[0].cells.values.first?.style?.color?.red == 3)
+  }
+
   private func status(_ name: String, _ model: WorkbookModel) throws -> WorkbookModel.Status {
     return model.status(of: try self.position(name), sheet: model.workbook.sheets[0].id)
   }

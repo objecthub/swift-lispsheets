@@ -1,0 +1,563 @@
+//
+//  FormatView.swift
+//  LispSheets
+//
+
+import SwiftUI
+
+///
+/// What some cells have in common
+///
+nonisolated enum SharedValue<Value: Hashable>: Hashable {
+  case same(Value)
+  case mixed
+
+  init(_ styles: Set<CellStyle>, _ value: (CellStyle) -> Value) {
+    let values = Set(styles.map(value))
+    if let value = values.first, values.count == 1 {
+      self = .same(value)
+    } else {
+      self = .mixed
+    }
+  }
+
+  var value: Value? {
+    if case .same(let value) = self {
+      return value
+    }
+    return nil
+  }
+}
+
+///
+/// Shows and changes how the selected cells look
+///
+struct FormatView: View {
+  let model: WorkbookModel
+  let sheet: WorkbookSheet
+  let selection: GridSelection
+  @FocusState.Binding var focus: WorkbookView.Field?
+  let isEditable: Bool
+  let close: () -> Void
+
+  /// Identifies a color, which the user may change many times while trying out colors
+  private struct ColorID: Hashable {
+    let property: WritableKeyPath<CellStyle, StyleColor?>
+    let area: StyleArea
+  }
+
+  private static let fontSizes: [Double] = [
+    8, 9, 10, 11, 12, 13, 14, 16, 18, 20, 24, 28, 36, 48, 72
+  ]
+
+  #if os(iOS)
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
+  /// The width of new borders; nil removes them
+  @State private var borderWidth: Double? = 1
+  @State private var borderColor: StyleColor? = nil
+  @State private var error: String? = nil
+
+  var body: some View {
+    let area = self.selection.styleArea
+    let styles = self.sheet.effectiveStyles(in: area,
+                                            workbookStyle: self.model.workbook.settings.style)
+    VStack(spacing: 0) {
+      #if os(iOS)
+      // On an iPhone, the panel covers the toolbar
+      if self.sizeClass == .compact {
+        HStack {
+          Text("Format")
+            .font(.headline)
+          Spacer()
+          Button("Done", action: self.close)
+        }
+        .padding([.top, .horizontal])
+      }
+      #endif
+      Form {
+        self.textSection(styles)
+        self.cellSection(styles)
+        self.borderSection
+        self.valueSection(styles)
+        Section {
+          Button("Clear Format") {
+            self.change { $0 = CellStyle() }
+          }
+        }
+      }
+      .formStyle(.grouped)
+      .disabled(!self.isEditable)
+    }
+    .alert("The format could not be changed.",
+           isPresented: Binding(get: { self.error != nil }, set: { _ in self.error = nil })) {
+      Button("OK") {}
+    } message: {
+      Text(self.error ?? "")
+    }
+  }
+
+  // MARK: - Changing styles
+
+  private func perform(_ action: () throws -> Void) {
+    do {
+      try action()
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  private func change(id: AnyHashable? = nil, _ change: @escaping (inout CellStyle) -> Void) {
+    self.perform {
+      try self.model.changeStyles(in: self.selection.styleArea, ofSheet: self.sheet.id, id: id,
+                                  change)
+    }
+  }
+
+  // MARK: - Text
+
+  private func textSection(_ styles: Set<CellStyle>) -> some View {
+    let font = SharedValue(styles, \.font)
+    let size = SharedValue(styles, \.size)
+    return Section("Text") {
+      self.picker("Font", font, options: self.fontOptions(font.value ?? nil)) { font in
+        self.change { $0.font = font }
+      }
+      HStack {
+        self.picker("Size", size, options: self.sizeOptions(size.value ?? nil)) { size in
+          self.change { $0.size = size }
+        }
+        Stepper("Size") {
+          self.changeSize(by: 1)
+        } onDecrement: {
+          self.changeSize(by: -1)
+        }
+        .labelsHidden()
+      }
+      HStack {
+        self.toggle("Bold", systemImage: "bold", \.bold, styles)
+        self.toggle("Italic", systemImage: "italic", \.italic, styles)
+        self.toggle("Underline", systemImage: "underline", \.underline, styles)
+        self.toggle("Strikethrough", systemImage: "strikethrough", \.strikethrough, styles)
+      }
+      self.colorPicker("Color", \.color, styles)
+    }
+  }
+
+  private func fontOptions(_ font: String?) -> [(value: String?, title: String)] {
+    var names = CellText.fontFamilies
+    if let font, !names.contains(font) {
+      // This device does not have it
+      names.insert(font, at: 0)
+    }
+    return [(nil, String(localized: "Default"))] + names.map { ($0, $0) }
+  }
+
+  private func sizeOptions(_ size: Double?) -> [(value: Double?, title: String)] {
+    var sizes = FormatView.fontSizes
+    if let size, !sizes.contains(size) {
+      sizes.append(size)
+      sizes.sort()
+    }
+    return [(nil, String(localized: "Default"))] + sizes.map { ($0, $0.formatted()) }
+  }
+
+  /// Changes the size of all cells to a size next to that of the active one.
+  private func changeSize(by difference: Double) {
+    let size = max(1, (self.activeStyle.size ?? CellText.defaultFontSize) + difference)
+    self.change { $0.size = size }
+  }
+
+  private var activeStyle: CellStyle {
+    return self.sheet.effectiveStyle(at: self.selection.active,
+                                     workbookStyle: self.model.workbook.settings.style)
+  }
+
+  // MARK: - Cell
+
+  private func cellSection(_ styles: Set<CellStyle>) -> some View {
+    Section("Cell") {
+      self.colorPicker("Background", \.background, styles)
+      self.picker("Horizontal", SharedValue(styles, \.align), options: [
+        (nil, String(localized: "Automatic")), (.left, String(localized: "Left")),
+        (.center, String(localized: "Center")), (.right, String(localized: "Right"))
+      ]) { align in
+        self.change { $0.align = align }
+      }
+      self.picker("Vertical", SharedValue(styles) { $0.valign ?? .middle }, options: [
+        (.top, String(localized: "Top")), (.middle, String(localized: "Middle")),
+        (.bottom, String(localized: "Bottom"))
+      ]) { valign in
+        self.change { $0.valign = valign }
+      }
+      self.picker("Wrap Text", SharedValue(styles) { $0.wrap ?? false }, options: [
+        (true, String(localized: "Yes")), (false, String(localized: "No"))
+      ]) { wrap in
+        self.change { $0.wrap = wrap }
+      }
+    }
+  }
+
+  // MARK: - Borders
+
+  private var borderSection: some View {
+    Section {
+      Picker("Line", selection: self.$borderWidth) {
+        Text("None").tag(Double?.none)
+        ForEach([0.5, 1, 2, 3], id: \.self) { width in
+          Text("\(width.formatted()) pt").tag(Double?.some(width))
+        }
+      }
+      if self.borderWidth != nil {
+        ColorRow(title: "Color", color: self.borderColor, isMixed: false) { color in
+          self.borderColor = color
+        }
+      }
+      HStack(spacing: 6) {
+        self.borderButton("All Borders", .all)
+        self.borderButton("Outside Borders", .outside)
+        self.borderButton("Inside Borders", .inside)
+          .disabled(self.selection.isSingleCell)
+        self.borderButton("Top Border", .top)
+        self.borderButton("Left Border", .left)
+        self.borderButton("Bottom Border", .bottom)
+        self.borderButton("Right Border", .right)
+      }
+    } header: {
+      Text("Borders")
+    } footer: {
+      Text(self.borderWidth == nil ? "Choose the borders to remove." :
+             "Choose the borders to set.")
+    }
+  }
+
+  private func borderButton(_ title: LocalizedStringKey, _ edges: BorderEdges) -> some View {
+    Button {
+      self.perform {
+        let edge = self.borderWidth.map { CellBorders.Edge(color: self.borderColor, width: $0) }
+        try self.model.setBorders(edges, edge, in: self.selection.styleArea,
+                                  ofSheet: self.sheet.id)
+      }
+    } label: {
+      BorderIcon(edges: edges)
+        .frame(width: 18, height: 18)
+        .padding(4)
+        .contentShape(Rectangle())
+    }
+    .buttonStyle(.borderless)
+    .help(title)
+    .accessibilityLabel(title)
+  }
+
+  // MARK: - Value
+
+  private func valueSection(_ styles: Set<CellStyle>) -> some View {
+    let format = SharedValue(styles, \.format)
+    let kind = SharedValue(styles) { $0.format?.kind }
+    return Section("Value") {
+      self.picker("Format", kind, options: [
+        (nil, String(localized: "Default")), (.number, String(localized: "Number")),
+        (.percent, String(localized: "Percent")), (.scientific, String(localized: "Scientific")),
+        (.currency, String(localized: "Currency")), (.date, String(localized: "Date"))
+      ]) { kind in
+        self.changeKind(kind)
+      }
+      // The details of different formats cannot be shown, but changing the kind sets all of them
+      if case .same(.some(let format)) = format {
+        if format.kind == .date {
+          FormatField(title: "Pattern", text: format.pattern ?? "", prompt: "dd.MM.yyyy",
+                      focus: self.$focus) { pattern in
+            self.setFormat(format) { $0.pattern = pattern.isEmpty ? nil : pattern }
+          }
+        } else {
+          self.numberDetails(format)
+        }
+        if let state = self.model.state(of: self.selection.active, sheet: self.sheet.id),
+           state.value != nil {
+          LabeledContent("Preview") {
+            Text(verbatim: CellText(state, style: self.activeStyle,
+                                    locale: self.model.workbook.settings.locale).text)
+          }
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func numberDetails(_ format: ValueFormat) -> some View {
+    Stepper {
+      LabeledContent("Decimals") {
+        Text(format.decimals.map { "\($0)" } ?? String(localized: "Automatic"))
+      }
+    } onIncrement: {
+      let decimals = min((format.decimals ?? -1) + 1, ValueFormat.maxDecimals)
+      self.setFormat(format) { $0.decimals = decimals }
+    } onDecrement: {
+      // Below 0, their number is automatic
+      let decimals = format.decimals.flatMap { $0 > 0 ? $0 - 1 : nil }
+      self.setFormat(format) { $0.decimals = decimals }
+    }
+    if format.kind != .scientific {
+      Toggle("Separate Thousands", isOn: Binding {
+        format.grouping ?? (format.kind == .currency)
+      } set: { grouping in
+        self.setFormat(format) { $0.grouping = grouping }
+      })
+    }
+    if format.kind == .currency {
+      FormatField(title: "Currency", text: format.currency ?? "",
+                  prompt: Locale.current.currency?.identifier ?? "CHF",
+                  focus: self.$focus) { currency in
+        let currency = currency.filter { !$0.isWhitespace }.uppercased()
+        self.setFormat(format) { $0.currency = currency.isEmpty ? nil : currency }
+      }
+    }
+  }
+
+  private func setFormat(_ format: ValueFormat, _ change: (inout ValueFormat) -> Void) {
+    var format = format
+    change(&format)
+    self.change { $0.format = format }
+  }
+
+  private func changeKind(_ kind: ValueFormat.Kind?) {
+    let old = self.activeStyle.format
+    let format = kind.map { kind in
+      var format = ValueFormat(kind)
+      if kind != .date {
+        format.decimals = old?.decimals
+        format.grouping = kind == .scientific ? nil : old?.grouping
+      }
+      return format
+    }
+    self.change { $0.format = format }
+  }
+
+  // MARK: - Controls
+
+  /// A menu that shows "Mixed" if the cells differ
+  private func picker<Value: Hashable>(_ title: LocalizedStringKey,
+                                       _ value: SharedValue<Value>,
+                                       options: [(value: Value, title: String)],
+                                       set: @escaping (Value) -> Void) -> some View {
+    Picker(title, selection: Binding { value } set: { new in
+      if new != value, let value = new.value {
+        set(value)
+      }
+    }) {
+      if value == .mixed {
+        Text("Mixed").tag(SharedValue<Value>.mixed)
+      }
+      ForEach(options, id: \.value) { option in
+        Text(verbatim: option.title).tag(SharedValue.same(option.value))
+      }
+    }
+    .pickerStyle(.menu)
+  }
+
+  private func toggle(_ title: LocalizedStringKey,
+                      systemImage: String,
+                      _ property: WritableKeyPath<CellStyle, Bool?>,
+                      _ styles: Set<CellStyle>) -> some View {
+    let value = SharedValue(styles) { $0[keyPath: property] ?? false }
+    return Toggle(title, systemImage: systemImage, isOn: Binding {
+      value.value ?? false
+    } set: { _ in
+      self.perform {
+        try self.model.toggleStyle(property, in: self.selection.styleArea, ofSheet: self.sheet.id)
+      }
+    })
+    .toggleStyle(.button)
+    .labelStyle(.iconOnly)
+    .overlay {
+      if value == .mixed {
+        RoundedRectangle(cornerRadius: 6)
+          .strokeBorder(.secondary, style: StrokeStyle(lineWidth: 1, dash: [3]))
+          .allowsHitTesting(false)
+      }
+    }
+    .help(title)
+    .accessibilityValue(value == .mixed ? Text("Mixed") : Text(value.value ?? false ? "On" : "Off"))
+  }
+
+  private func colorPicker(_ title: LocalizedStringKey,
+                           _ property: WritableKeyPath<CellStyle, StyleColor?>,
+                           _ styles: Set<CellStyle>) -> some View {
+    let value = SharedValue(styles) { $0[keyPath: property] }
+    return ColorRow(title: title, color: value.value ?? nil, isMixed: value == .mixed) { color in
+      self.change(id: ColorID(property: property, area: self.selection.styleArea)) {
+        $0[keyPath: property] = color
+      }
+    }
+  }
+}
+
+///
+/// Shows a color, lets the user choose another one or go back to the default
+///
+private struct ColorRow: View {
+  let title: LocalizedStringKey
+  let color: StyleColor?
+  let isMixed: Bool
+  let set: (StyleColor?) -> Void
+
+  @Environment(\.self) private var environment
+
+  var body: some View {
+    HStack {
+      ColorPicker(selection: Binding {
+        self.color.map { Color($0) } ?? .clear
+      } set: { color in
+        let color = StyleColor(color.resolve(in: self.environment))
+        if color != self.color {
+          self.set(color)
+        }
+      }) {
+        LabeledContent(self.title) {
+          if self.isMixed {
+            Text("Mixed")
+          } else if self.color == nil {
+            Text("Default")
+          }
+        }
+      }
+      if self.isMixed || self.color != nil {
+        Button("Use Default", systemImage: "xmark.circle") {
+          self.set(nil)
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .help("Use the default color")
+      }
+    }
+  }
+}
+
+///
+/// A text of the format, which is applied when the user presses Return or leaves the field
+///
+private struct FormatField: View {
+
+  /// What the user has typed, and what to do with it. The selection can already be a different one
+  /// when the field loses the focus.
+  private struct Draft {
+    var text: String
+    let commit: (String) -> Void
+  }
+
+  let title: LocalizedStringKey
+  let text: String
+  let prompt: String
+  @FocusState.Binding var focus: WorkbookView.Field?
+  let commit: (String) -> Void
+
+  @State private var draft: Draft? = nil
+
+  var body: some View {
+    TextField(self.title, text: Binding { self.draft?.text ?? self.text } set: { text in
+      if self.draft != nil {
+        self.draft?.text = text
+      } else if text != self.text {
+        self.draft = Draft(text: text, commit: self.commit)
+      }
+    }, prompt: Text(verbatim: self.prompt))
+      .autocorrectionDisabled()
+      .focused(self.$focus, equals: .format)
+      .onSubmit {
+        self.finish()
+      }
+      .onChange(of: self.focus) {
+        if self.focus != .format {
+          self.finish()
+        }
+      }
+      .onDisappear {
+        self.finish()
+      }
+  }
+
+  private func finish() {
+    if let draft = self.draft {
+      self.draft = nil
+      draft.commit(draft.text)
+    }
+  }
+}
+
+///
+/// Four cells with the chosen edges
+///
+private struct BorderIcon: View {
+  let edges: BorderEdges
+
+  var body: some View {
+    Canvas { context, size in
+      let rect = CGRect(origin: .zero, size: size).insetBy(dx: 1, dy: 1)
+      func draw(_ start: CGPoint, _ end: CGPoint, _ edge: BorderEdges) {
+        let isChosen = self.edges.contains(edge)
+        let path = Path { path in
+          path.move(to: start)
+          path.addLine(to: end)
+        }
+        context.stroke(path, with: isChosen ? .foreground : .color(.secondary.opacity(0.4)),
+                       lineWidth: isChosen ? 2 : 0.5)
+      }
+      func drawAll(_ edges: [(CGPoint, CGPoint, BorderEdges)]) {
+        // The chosen edges are above the others
+        for (start, end, edge) in edges.filter({ !self.edges.contains($0.2) }) +
+            edges.filter({ self.edges.contains($0.2) }) {
+          draw(start, end, edge)
+        }
+      }
+      let (left, top, right, bottom) = (rect.minX, rect.minY, rect.maxX, rect.maxY)
+      drawAll([
+        (CGPoint(x: left, y: top), CGPoint(x: right, y: top), .top),
+        (CGPoint(x: left, y: top), CGPoint(x: left, y: bottom), .left),
+        (CGPoint(x: left, y: bottom), CGPoint(x: right, y: bottom), .bottom),
+        (CGPoint(x: right, y: top), CGPoint(x: right, y: bottom), .right),
+        (CGPoint(x: left, y: rect.midY), CGPoint(x: right, y: rect.midY), .horizontal),
+        (CGPoint(x: rect.midX, y: top), CGPoint(x: rect.midX, y: bottom), .vertical)
+      ])
+    }
+  }
+}
+
+extension StyleColor {
+  init(_ color: Color.Resolved) {
+    func byte(_ component: Float) -> UInt8 {
+      return UInt8((max(0, min(component, 1)) * 255).rounded())
+    }
+    self.init(red: byte(color.red), green: byte(color.green), blue: byte(color.blue),
+              alpha: byte(color.opacity))
+  }
+}
+
+///
+/// The menu for formatting the selected cells. The window in front provides the action.
+///
+struct FormatCommands: Commands {
+  @FocusedValue(\.toggleStyle) private var toggleStyle
+
+  var body: some Commands {
+    CommandMenu("Format") {
+      self.button("Bold", \.bold, "b")
+      self.button("Italic", \.italic, "i")
+      self.button("Underline", \.underline, "u")
+    }
+  }
+
+  private func button(_ title: LocalizedStringKey,
+                      _ property: WritableKeyPath<CellStyle, Bool?>,
+                      _ key: KeyEquivalent) -> some View {
+    Button(title) {
+      self.toggleStyle?(property)
+    }
+    .keyboardShortcut(key)
+    .disabled(self.toggleStyle == nil)
+  }
+}
+
+extension FocusedValues {
+  /// Toggles a property of the selected cells
+  @Entry var toggleStyle: ((WritableKeyPath<CellStyle, Bool?>) -> Void)?
+}

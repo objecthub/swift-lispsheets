@@ -27,5 +27,8 @@ struct LispSheetsApp: App {
     #if os(macOS)
     .defaultSize(width: 1100, height: 700)
     #endif
+    .commands {
+      FormatCommands()
+    }
   }
 }
