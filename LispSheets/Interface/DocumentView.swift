@@ -681,7 +681,8 @@ struct WorkbookView: View {
       }
       return .handled
     }
-    .onKeyPress(keys: [.delete, .deleteForward]) { _ in
+    // The Delete key of a Mac sends U+007F, which is not `.delete`
+    .onKeyPress(keys: [.delete, .deleteForward, "\u{7F}"]) { _ in
       guard self.isEditable else {
         return .ignored
       }

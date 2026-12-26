@@ -639,7 +639,8 @@ struct WorkbookProceduresTests {
   /// A handler that runs for a while when A1 is edited
   private static let slowHandler = """
     (add-change-handler! #f "A*" (lambda (sheet cells)
-      (cell-set! sheet "B1" (+ 1 (cell-ref #f 0 0)))
+      (let ((value (cell-ref #f 0 0)))
+        (cell-set! sheet "B1" (if (number? value) (+ 1 value) 0)))
       (cell-set! sheet "B2" (map cell-name cells))
       (let loop ((i 0)) (if (< i 1000000) (loop (+ i 1))))))
     """
