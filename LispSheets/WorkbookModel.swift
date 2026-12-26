@@ -1346,7 +1346,9 @@ nonisolated private final class WritingProgram: @unchecked Sendable {
     } catch is CancellationError {
       // The user knows that the program was stopped
     } catch let error as RuntimeError {
-      self.error = self.engine.engine.cs.printableDescription(of: error)
+      // The call trace would mostly show internal procedures
+      self.error = error.printableDescription(context: self.engine.engine.context,
+                                              stackTraceHeader: nil)
     } catch {
       self.error = error.localizedDescription
     }

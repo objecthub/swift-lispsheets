@@ -79,7 +79,9 @@ final class ValueFormatter {
       case (.date, _), (_, .date), (.otherNumber, _):
         return nil
       case (.integer(let number), _):
-        return self.numberFormatter(format, locale).string(from: NSNumber(value: number))
+        // Other numbers are converted to `Double`, which cannot represent all integers
+        return self.numberFormatter(format, locale)
+          .string(from: NSDecimalNumber(decimal: Decimal(number)))
       case (.number(let number), _):
         guard number.isFinite else {
           return nil

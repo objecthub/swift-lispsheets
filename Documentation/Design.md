@@ -360,7 +360,7 @@ a hash table or a box.
    order does not matter. Then create the workbook environment, bind the sheets, and run the
    initializer.
 4. For each sheet, create its environment, copy the workbook definitions, bind the sheets, and run
-   the sheet's initializer with this sheet as `self`.
+   the sheet's initializer with this sheet as `self`, which is `(current-sheet)` in LispKit syntax.
 5. Call `populate` of each sheet that has not been populated yet, if its initializer defines this
    procedure and has not failed. It fills a new sheet and runs only once. The tables are loaded
    before, so that `populate` can read them.

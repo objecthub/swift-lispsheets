@@ -25,6 +25,9 @@ struct WorkbookProceduresTests {
     }
   }
 
+  /// Models only have a weak reference to it
+  private let undoManager = UndoManager()
+
   private func position(_ name: String) throws -> CellPosition {
     return try #require(CellPosition(name))
   }
@@ -46,7 +49,7 @@ struct WorkbookProceduresTests {
   private func makeModel(_ workbook: Workbook) async throws -> WorkbookModel {
     let defaults = try #require(UserDefaults(suiteName: "test." + UUID().uuidString))
     let model = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
-    model.undoManager = UndoManager()
+    model.undoManager = self.undoManager
     await model.waitUntilIdle()
     #expect(model.loadError == nil)
     return model
@@ -81,7 +84,7 @@ struct WorkbookProceduresTests {
   @Test func commandsWriteCells() async throws {
     let model = try await self.run("""
       (cell-set! #f "A1" 5)
-      (cell-set! self "A2" "=A1")
+      (cell-set! (current-sheet) "A2" "=A1")
       (cell-set! (workbook-sheet "Other") "B1" '(1 2))
       (cell-formula-set! #f "A3" "A1 * 2")
       (cell-formula-set! #f "A4" "(+ A1 1)" 'lispkit)
@@ -104,11 +107,11 @@ struct WorkbookProceduresTests {
 
   @Test func programsReadWhatTheyWrite() async throws {
     let model = try await self.run("""
-      (define before (cell-ref #f 1 0))
-      (cell-set! #f "A1" 10)
-      (define after (cell-ref #f 1 0))
-      (cell-set! #f "C1" (list before after (cell-formula #f "B1") (cell-input #f "B1")
-                               (cell-formula #f "A1") (cell-input #f "A1")))
+      (let ((before (cell-ref #f 1 0)))
+        (cell-set! #f "A1" 10)
+        (cell-set! #f "C1" (list before (cell-ref #f 1 0)
+                                 (cell-formula #f "B1") (cell-input #f "B1")
+                                 (cell-formula #f "A1") (cell-input #f "A1"))))
       """, ["A1": "1", "B1": "=A1 + 1"])
     #expect(model.commandError == nil)
     #expect(try self.input("C1", model) == "@(2 11 \"A1 + 1\" \"=A1 + 1\" #f \"10\")")
@@ -141,6 +144,7 @@ struct WorkbookProceduresTests {
   func reportsErrors(_ code: String) async throws {
     let model = try await self.run("(cell-set! #f \"B1\" 2) \(code)", ["A1": "1", "B1": "1"])
     #expect(model.commandError?.command == "Test")
+    #expect(model.commandError?.message.contains("call trace") == false)
     // Nothing has changed
     #expect(try self.input("A1", model) == "1")
     #expect(try self.input("B1", model) == "1")
@@ -264,17 +268,17 @@ struct WorkbookProceduresTests {
                       source: .region(try #require(CellArea("A1:A4"))))
     ]
     let model = try await self.makeModel(workbook)
-    #expect(try self.text("D1", model) == "false")
+    #expect(try self.text("D1", model) == "#f")
     try await self.runCommand(model)
     #expect(model.commandError == nil)
     #expect(try self.input("C1", model) == "@((\"T\") ((\"n\" . integer)) #f (1))")
     try await self.runCommand(model, 1)
-    #expect(try self.text("D1", model) == "true")
+    #expect(try self.text("D1", model) == "#t")
     // The table has an invariant, which cannot be checked while the command runs
     try await self.runCommand(model, 2)
     #expect(model.commandError?.message.contains("has changed") == true)
     #expect(try self.input("A3", model) == "2")
-    #expect(try self.text("D1", model) == "true")
+    #expect(try self.text("D1", model) == "#t")
   }
 
   @Test func programsReadAssets() throws {
@@ -289,7 +293,7 @@ struct WorkbookProceduresTests {
       engine.sheets[0].compute(pos)
       return engine.sheets[0].state(at: pos, previous: nil)?.text
     }
-    #expect(texts == ["(\"a.txt\")", "abc", "#f"])
+    #expect(texts == ["(a.txt)", "abc", "#f"])
   }
 
   // MARK: - Who may write
@@ -429,7 +433,7 @@ struct WorkbookProceduresTests {
   @Test func populatesNewSheets() async throws {
     let model = try await self.makeModel(Workbook())
     var sheet = WorkbookSheet(name: "New")
-    sheet.initializer.source = "populate = sheet => cell-set!(sheet, \"A1\", 42)"
+    sheet.initializer.source = "populate(sheet) := cell-set!(sheet, \"A1\", 42)"
     try model.addSheet(sheet)
     await model.waitUntilIdle()
     #expect(model.outcome.sheets[sheet.id]?.error == nil)
