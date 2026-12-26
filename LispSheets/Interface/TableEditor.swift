@@ -66,7 +66,7 @@ struct TableEditor: View {
           TextField("Name", text: self.$table.name)
             .autocorrectionDisabled()
         } footer: {
-          Text(verbatim: "=\(self.sheet.name).\(self.table.name)")
+          Text(verbatim: "=" + self.table.reference(inSheet: self.sheet.name))
             .font(.caption.monospaced())
         }
         self.source

@@ -177,15 +177,15 @@ nonisolated final class TableLoader {
   /// Are tables loaded when code needs them? Not while the initializers run.
   private var isActive = false
 
-  /// Returns a pair: a bytevector with 1 for each row that satisfies the predicate, and the first
-  /// error or #f.
+  /// Returns a pair: a bytevector with 1 for each row that satisfies the predicate, and #f, or a
+  /// pair with the first row for which the predicate has failed, and the error.
   private static let invariantSource = """
     (lambda (predicate columns count)
       (let ((result (make-bytevector count 0))
             (failure #f))
         (do ((row 0 (+ row 1)))
             ((= row count) (cons result failure))
-          (guard (e (#t (if (not failure) (set! failure e))))
+          (guard (e (#t (if (not failure) (set! failure (cons row e)))))
             (if (apply predicate (map (lambda (column) (vector-ref column row)) columns))
                 (bytevector-u8-set! result row 1))))))
     """
@@ -410,7 +410,8 @@ nonisolated final class TableLoader {
     return TableRows(frame.frame)
   }
 
-  /// Marks the rows as not valid that do not satisfy the invariant. Returns the first error.
+  /// Marks the rows as not valid that do not satisfy the invariant. Returns the first error,
+  /// with its row, counted from 0 as in formulas.
   private func check(_ invariant: TableInvariant,
                      of table: EngineTable,
                      _ content: inout TableContent,
@@ -445,14 +446,16 @@ nonisolated final class TableLoader {
         throw TableError("The invariant could not be checked.")
       }
       content.restrict(to: satisfied.value.map { $0 == 1 })
-      switch failure {
-        case .false:
-          return nil
-        case .error(let error):
-          return error.message
-        default:
-          return failure.description
+      guard case .pair(.fixnum(let row), let failure) = failure else {
+        return nil
       }
+      let message: String
+      if case .error(let error) = failure {
+        message = error.message
+      } else {
+        message = failure.description
+      }
+      return String(localized: "\(message) (row \(String(row)))")
     } catch let error as RuntimeError {
       // The invariant is not a procedure
       content.restrict(to: Array(repeating: false, count: count))
@@ -684,5 +687,18 @@ nonisolated extension TableValue {
     } else {
       self = .array(elements.map(convert))
     }
+  }
+}
+
+// MARK: - References
+
+extension TableDefinition {
+  private static let printer = CSPrinter(symbols: SymbolTable())
+
+  /// The expression that refers to the table in formulas, e.g. `Data.Sales`. Names that are no
+  /// plain identifiers are in backquotes.
+  func reference(inSheet sheet: String) -> String {
+    let printer = TableDefinition.printer
+    return printer.identifier(sheet) + "." + printer.identifier(self.name)
   }
 }

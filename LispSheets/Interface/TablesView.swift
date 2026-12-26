@@ -226,7 +226,7 @@ private struct TableContentView: View {
       } else {
         Spacer()
       }
-      Text(verbatim: "\(self.sheetName).\(self.table.name)")
+      Text(verbatim: self.table.reference(inSheet: self.sheetName))
         .font(.caption.monospaced())
         .foregroundStyle(.secondary)
         .textSelection(.enabled)
@@ -297,7 +297,7 @@ private struct TableContentView: View {
       Color.clear
         .frame(width: TableContentView.numberWidth, height: 1)
       ForEach(content.columns, id: \.name) { column in
-        VStack(alignment: .leading) {
+        VStack(alignment: column.type.isNumber ? .trailing : .leading) {
           Text(verbatim: column.name)
             .fontWeight(.semibold)
           Text(column.type.title)
@@ -306,7 +306,8 @@ private struct TableContentView: View {
         }
         .lineLimit(1)
         .padding(4)
-        .frame(width: TableContentView.columnWidth, alignment: .leading)
+        .frame(width: TableContentView.columnWidth, alignment: column.type.isNumber ? .trailing
+                                                                                    : .leading)
       }
     }
     .font(.callout)
@@ -344,11 +345,15 @@ private struct TableContentView: View {
 
 private extension TableValue {
   var isNumber: Bool {
-    return self.type == .integer || self.type == .double
+    return self.type?.isNumber ?? false
   }
 }
 
 extension ColumnType {
+
+  var isNumber: Bool {
+    return self == .integer || self == .double
+  }
 
   /// The types that the user can choose
   static let choices: [ColumnType] = [.integer, .double, .boolean, .string, .date, .data, .array,

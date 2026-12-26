@@ -252,8 +252,8 @@ predicates, so no new calling convention is needed. Missing values arrive as `#f
 **Valid rows.** Every table has an additional last column `valid?` of type `boolean`, which the app
 computes when it loads the table. It is true if all values fit their column types and the invariant
 returns true; a table without an invariant only checks the types. An invariant that fails with an
-error makes the row invalid, and the app shows the first error. A value that does not fit its type
-is read as missing. A value that is missing in the source fits every type.
+error makes the row invalid, and the app shows the first error with its row. A value that does
+not fit its type is read as missing. A value that is missing in the source fits every type.
 
 ```
 self.Sales.valid?                        // the property of all rows
@@ -275,7 +275,7 @@ of the source that are not declared are ignored.
 | Source | Converted |
 | --- | --- |
 | CSV, TSV | Everything is text. Numbers, `true` and `false`, dates in ISO 8601 format, Base64 data, and JSON for arrays and objects are recognized. An empty field is a missing value. Text such as `007` is not taken for a number unless the column is declared so |
-| JSON, YAML | Dates and Base64 data are text |
+| JSON, YAML | Dates and Base64 data are text. In JSON, `2.0` is an integer, since JSON has only one type for numbers |
 | SQLite | Dates are text, booleans are 0 and 1, arrays and objects are JSON |
 | Region, program | Nothing. A cell with an error does not fit any type |
 

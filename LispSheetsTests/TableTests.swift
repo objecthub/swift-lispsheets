@@ -91,7 +91,6 @@ struct TableTests {
       self.makeSheet("Data", [
         "A1": "=sum(self.Sales.amount)", "A2": "=table-size(Data.Sales)",
         "A3": "=self.Sales.valid?[2]", "A4": "=self.Sales.region[0]", "A5": "=self.Nothing",
-        "A6": "@=(data-frame-column-names self.Sales)",
         "A7": "=sum(self.Sales.units) + A1"
       ], tables: [
         TableDefinition(name: "Sales", columns: TableTests.salesColumns, source: .csv(asset: "s"))
@@ -102,6 +101,17 @@ struct TableTests {
     #expect(try self.text(engine, "A3") == "false")
     #expect(try self.text(engine, "A4") == "North")
     #expect(try self.text(engine, "A5").hasPrefix("error: "))
+  }
+
+  @Test @MainActor func namesAreQuotedInReferences() throws {
+    let table = TableDefinition(name: "Sales", source: .csv(asset: "s"))
+    #expect(table.reference(inSheet: "Data") == "Data.Sales")
+    let reference = table.reference(inSheet: "Q1 Data")
+    #expect(reference == "`Q1 Data`.Sales")
+    let engine = try self.run(self.makeWorkbook(
+      self.makeSheet("Q1 Data", ["A1": "=table-size(\(reference))"], tables: [table])),
+      ["s": TableTests.sales])
+    #expect(try self.text(engine, "A1") == "3")
   }
 
   @Test func invariantsMarkRows() throws {
@@ -122,7 +132,7 @@ struct TableTests {
               [false, true, false])
     #expect(try state("(a, u) => a * u > -10", columns: ["amount", "units"]).content?.valid ==
               [true, true, false])
-    #expect(try state("positive?", .lispkit).invariantError != nil)
+    #expect(try state("positive?", .lispkit).invariantError?.hasSuffix("(row 2)") ?? false)
     #expect(try state("ok?", .lispkit, initializer: "(define (ok? x) #t)").content?.valid ==
               [true, true, false])
     // Reads a formula that needs a table which is not loaded
