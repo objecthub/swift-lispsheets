@@ -255,6 +255,16 @@ returns true; a table without an invariant only checks the types. An invariant t
 error makes the row invalid, and the app shows the first error. A value that does not fit its type
 is read as missing. A value that is missing in the source fits every type.
 
+```
+self.Sales.valid?                        // the property of all rows
+self.Sales.valid?[3]                     // the property of one row
+table-filter(self.Sales, r => r[2])      // the valid rows of a table with two columns
+```
+
+In Scheme, `(data-frame-ref sales 3 "valid?")` reads it. Programs cannot set it, it is not saved,
+and the invariant does not receive it. The name `valid?` is reserved, so a source column of that
+name needs another name, for example with `AS` in a query.
+
 **Columns.** A table without declared columns has all columns of its source, with the types that fit
 most of the values. The app offers to take them over into the definition. A declared column that
 the source does not have is an error, except in JSON and YAML, where objects may lack keys. Columns
@@ -271,16 +281,6 @@ of the source that are not declared are ignored.
 
 In all sources, an integer fits a column of type `double`, and a number without decimals a column of
 type `integer`.
-
-```
-self.Sales.valid?                        // the property of all rows
-self.Sales.valid?[3]                     // the property of one row
-table-filter(self.Sales, r => r[2])      // the valid rows of a table with two columns
-```
-
-In Scheme, `(data-frame-ref sales 3 "valid?")` reads it. Programs cannot set it, it is not saved,
-and the invariant does not receive it. The name `valid?` is reserved, so a source column of that
-name needs another name, for example with `AS` in a query.
 
 | Source | Stored in the definition | Editable in the app | Read again when |
 | --- | --- | --- | --- |
