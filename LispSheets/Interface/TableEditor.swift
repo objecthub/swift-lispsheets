@@ -180,9 +180,9 @@ struct TableEditor: View {
           .task {
             self.databaseTables = (try? self.model.databaseTables(ofAsset: asset)) ?? []
           }
-        case .sqliteQuery(let asset, let query, _):
+        case .sqliteQuery(let asset, _, _):
           self.databaseKind(asset)
-          self.code("Query", Binding { query } set: {
+          self.code("Query", Binding { self.query } set: {
             self.table.source = .sqliteQuery(asset: asset, query: $0)
           })
           self.parameterList
@@ -192,11 +192,11 @@ struct TableEditor: View {
           Text("The first row contains the names of the columns.")
             .font(.caption)
             .foregroundStyle(.secondary)
-        case .program(let source, let syntax):
+        case .program(_, let syntax):
           self.syntaxPicker(Binding { syntax } set: {
-            self.table.source = .program(source, syntax: $0)
+            self.table.source = .program(self.program, syntax: $0)
           })
-          self.code("Program", Binding { source } set: {
+          self.code("Program", Binding { self.program } set: {
             self.table.source = .program($0, syntax: syntax)
           })
           Text("The value of the last expression has to be a table.")
@@ -208,6 +208,27 @@ struct TableEditor: View {
           Text("This source needs a newer version of LispSheets.")
       }
     }
+  }
+
+  // The text editors have to read the current text. If they get the text of the last time the
+  // view was updated, characters are lost and the cursor moves when the user types quickly.
+
+  private var query: String {
+    if case .sqliteQuery(_, let query, _) = self.table.source {
+      return query
+    }
+    return ""
+  }
+
+  private var program: String {
+    if case .program(let source, _) = self.table.source {
+      return source
+    }
+    return ""
+  }
+
+  private var predicate: String {
+    return self.table.invariant?.predicate ?? ""
   }
 
   /// Lets the user choose between a table of a database and a query.
@@ -321,7 +342,7 @@ struct TableEditor: View {
         }
         self.syntaxPicker(Binding { invariant.syntax } set: { self.table.invariant?.syntax = $0 })
         self.code("Predicate",
-                  Binding { invariant.predicate } set: { self.table.invariant?.predicate = $0 })
+                  Binding { self.predicate } set: { self.table.invariant?.predicate = $0 })
         Button("Remove Invariant", role: .destructive) {
           self.table.invariant = nil
         }

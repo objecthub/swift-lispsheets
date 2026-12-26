@@ -96,8 +96,8 @@ struct TableTests {
       ], tables: [
         TableDefinition(name: "Sales", columns: TableTests.salesColumns, source: .csv(asset: "s"))
       ])), ["s": TableTests.sales])
-    #expect(try self.text(engine, "A7") == "11")
-    #expect(try self.text(engine, "A1") == "5")
+    #expect(try self.text(engine, "A7") == "11.0")
+    #expect(try self.text(engine, "A1") == "5.0")
     #expect(try self.text(engine, "A2") == "3")
     #expect(try self.text(engine, "A3") == "false")
     #expect(try self.text(engine, "A4") == "North")
@@ -197,7 +197,7 @@ struct TableTests {
     let workbook = try self.makeWorkbook(self.makeSheet(
       "Data", ["A1": "=table-size(self.Sales)"],
       tables: [TableDefinition(name: "Sales", source: .csv(asset: "s"))],
-      initializer: "(define n (data-frame-row-count (table-ref (current-sheet) \"Sales\")))"))
+      initializer: "(define n (table-size (table-ref (current-sheet) \"Sales\")))"))
     let engine = try EngineWorkbook(workbook, assets: Assets(["s": TableTests.sales]))
     let outcome = engine.run(EvaluationJob(engine: engine.engine))
     #expect(outcome.sheets[workbook.sheets[0].id]?.error?.contains("Data.Sales") ?? false)

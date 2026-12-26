@@ -176,7 +176,8 @@ nonisolated enum TableReader {
       case let number as NSNumber:
         if CFGetTypeID(number) == CFBooleanGetTypeID() {
           return .boolean(number.boolValue)
-        } else if !CFNumberIsFloatType(number), let integer = Int(exactly: number) {
+        } else if let integer = Int(exactly: number) {
+          // JSON has a single type for numbers, so `2.0` is an integer, too
           return .integer(integer)
         }
         return .double(number.doubleValue)
