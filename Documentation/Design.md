@@ -481,11 +481,13 @@ procedure that may write and that the app calls after the user has changed cells
 enter the date in column C when someone fills in column B. Usually, an initializer adds it:
 
 ```scheme
-(add-change-handler! #f "B*"
-  (lambda (sheet cells)
-    (for-each (lambda (cell)
-                (cell-set! sheet (cell-id sheet 2 (cell-id-row cell)) (date-time)))
-              cells)))
+;; `cells` is the list of the changed cells
+(define (enter-date sheet cells)
+  (for-each (lambda (cell)
+              (cell-set! sheet (cell-id sheet 2 (cell-id-row cell)) (date-time)))
+            cells))
+
+(add-change-handler! #f "B*" enter-date)
 ```
 
 | Procedure | Description |
