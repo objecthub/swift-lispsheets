@@ -175,7 +175,10 @@ workbook:
   new results of formulas, changed styles, inserted or deleted rows and columns, undo and redo do not.
 - An edit and everything that its handlers write are one undo step. If a handler fails or is stopped,
   the edit stays, but the changes of all of its handlers are discarded.
-- What the user enters while a handler is running is put into the sheet when it has ended.
+- If the user edits several cells before the handlers can run, e.g. while the initializers run, what
+  the handlers write are separate undo steps.
+- What the user enters while a handler is running is put into the sheet when it has ended, and then
+  calls handlers, too. Stop ends the handlers of one edit.
 - The range does not follow when rows or columns are inserted or deleted.
 
 The rules for adding and removing commands also apply to handlers.

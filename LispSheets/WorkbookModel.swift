@@ -971,7 +971,7 @@ final class WorkbookModel {
       guard let engine = self.engine else {
         throw ModelError.notLoaded
       }
-      guard let procedure = engine.procedure(of: command) else {
+      guard let procedure = engine.hooks.procedure(of: command) else {
         throw ModelError.unknownCommand(command.name)
       }
       guard let sheet = engine.sheet(command.sheet ?? id) else {

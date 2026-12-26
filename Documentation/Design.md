@@ -521,7 +521,9 @@ Rules:
 - **Level.** A handler always belongs to one sheet, which is the current sheet while it runs. The
   workbook's initializer can add handlers to several sheets with a loop over `(workbook-sheets)`.
 - **Writing.** A handler can do what a command can, with the same limits.
-- **Undo.** The edit and everything that its handlers write are one undo step.
+- **Undo.** The edit and everything that its handlers write are one undo step. The exception are
+  several edits before the handlers can run, e.g. while the initializers run: then, what the handlers
+  write are separate steps.
 - **Errors.** If a handler fails or is stopped, the writes of all handlers of this edit are
   discarded. The edit stays, and the app shows the error.
 - **Trust.** Handlers do not run in a workbook that is not trusted.

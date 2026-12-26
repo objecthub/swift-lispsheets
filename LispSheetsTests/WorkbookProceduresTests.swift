@@ -454,14 +454,14 @@ struct WorkbookProceduresTests {
                                WorkbookCommand(name: "Sheet", sheet: ids[0])])
     #expect(try self.text("A1", model) == "(Sheet)")
     try await self.runCommand(model, 0)
-    #expect(try self.text("B3", model) == "(All Fail)")
-    #expect(try self.text("B4", model) == "(Sheet)")
+    #expect(try self.text("B3", model) == "[\"All\", \"Fail\"]")
+    #expect(try self.text("B4", model) == "[\"Sheet\"]")
     try await self.runCommand(model, 2)
     #expect(model.commandError?.command == "Fail")
     #expect(model.commands.count == 4)
     try await self.runCommand(model, 3)
-    #expect(try self.text("B1", model) == "(Sheet New)")
-    #expect(try self.text("B2", model) == "(#t #f)")
+    #expect(try self.text("B1", model) == "[\"Sheet\", \"New\"]")
+    #expect(try self.text("B2", model) == "[true, false]")
     #expect(model.commands.map(\.name) == ["All", "Other", "Fail", "New"])
   }
 
@@ -476,7 +476,7 @@ struct WorkbookProceduresTests {
   }
 
   @Test func handlersRunAfterEdits() async throws {
-    let model = try await self.makeModel(try self.makeWorkbook(["B2": "1", "D2": "=C2 + 1"],
+    let model = try await self.makeModel(try self.makeWorkbook(["B2": "1", "C2": "0", "D2": "=C2 + 1"],
                                                                initializer: """
       (add-change-handler! #f "B*" (lambda (sheet cells)
         (for-each (lambda (cell)
@@ -496,7 +496,7 @@ struct WorkbookProceduresTests {
     #expect(!model.isRunningHandler)
     #expect(try self.text("C2", model) == "70")
     #expect(try self.text("D2", model) == "71")
-    #expect(try self.text("E1", model) == "(70 (B2))")
+    #expect(try self.text("E1", model) == "[70, [\"B2\"]]")
     let changed = model.workbook
     // The edit and the changes of the handlers are one step, and undo calls no handlers
     #expect(model.undoManager?.undoActionName == "Edit Cell")
@@ -592,7 +592,7 @@ struct WorkbookProceduresTests {
     await model.waitUntilIdle()
     #expect(try self.input("B1", model, sheet: 1) == "other")
     try await self.runCommand(model, 1)
-    #expect(try self.text("C2", model) == "(#f #t #f)")
+    #expect(try self.text("C2", model) == "[false, true, false]")
   }
 
   @Test func failedHandlersKeepTheEdit() async throws {
@@ -636,7 +636,7 @@ struct WorkbookProceduresTests {
     await model.waitUntilIdle()
     #expect(try self.input("A1", model) == "1")
     #expect(try self.input("A2", model) == "2")
-    #expect(try self.text("B2", model) == "(A2)")
+    #expect(try self.text("B2", model) == "[\"A2\"]")
     #expect(try self.input("B1", model) == "4")
     #expect(try self.text("C1", model) == "2")
     #expect(model.commandError == nil)
