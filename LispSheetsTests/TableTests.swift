@@ -178,6 +178,25 @@ struct TableTests {
     #expect(content.values == [[.integer(3), .integer(4)]])
   }
 
+  @Test func programsUseDefinitionsOfInitializers() throws {
+    var workbook = try self.makeWorkbook(self.makeSheet(
+      "Data", ["A1": "2", "B1": "=sum(self.Squares.x)", "B2": "=sum(self.Multiples.z)"],
+      tables: [
+        TableDefinition(name: "Squares", source: .program("squares", syntax: .cs)),
+        TableDefinition(name: "Multiples", source: .program("multiples(A1)", syntax: .cs))
+      ], initializer: """
+        (define (multiples n)
+          (make-table '("z") (map (lambda (i) (list (* i n))) '(1 2 3))))
+        """))
+    workbook.initializer.syntax = .lispkit
+    workbook.initializer.source = """
+      (define squares (make-table '("x") (map (lambda (i) (list (* i i))) '(1 2 3))))
+      """
+    let engine = try self.run(workbook)
+    #expect(try self.text(engine, "B1") == "14")
+    #expect(try self.text(engine, "B2") == "12")
+  }
+
   @Test func reportsCircularReferences() throws {
     let engine = try self.run(self.makeWorkbook(
       self.makeSheet("Data", ["A1": "x", "A2": "=table-size(self.Loop)",

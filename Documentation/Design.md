@@ -290,6 +290,19 @@ type `integer`.
 | SQLite table | Asset name, name of the database table | Planned, saved to the database | The database asset changes, or on request |
 | SQLite query | Asset name, SQL text, parameters | No | The database asset changes, or on request |
 
+**Data frames of initializers.** The program of a table can use the definitions of the initializers.
+If the workbook's initializer defines the variable `squares`, the program `squares` makes this data
+frame a table:
+
+```scheme
+(define squares
+  (make-table '("x") (map (lambda (i) (list (* i i))) '(1 2 3))))
+```
+
+Such a table is only computed again when the initializers run again. If the data depends on cells,
+the initializer should define a function, which the program of the table calls, as in
+`multiples(A1)`. The app then knows which cells the table needs.
+
 If the setting `tableRefresh` is manual, tables are not read again when their source changes. The
 app marks them as outdated until the user refreshes them.
 
