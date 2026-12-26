@@ -542,6 +542,7 @@ private struct CellView: View {
 
   var body: some View {
     let text = CellText(self.state, style: self.style, locale: self.locale).text
+    let alignment = self.alignment(text)
     self.text(text)
       .font(self.font)
       .bold(self.style.bold ?? false)
@@ -550,8 +551,11 @@ private struct CellView: View {
       .strikethrough(self.style.strikethrough ?? false)
       .foregroundStyle(self.color)
       .lineLimit(self.style.wrap ?? false ? nil : 1)
+      // The frame aligns the text as a whole, and this its lines
+      .multilineTextAlignment(alignment.horizontal == .center ? .center :
+                                alignment.horizontal == .trailing ? .trailing : .leading)
       .padding(.horizontal, CellText.padding)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: self.alignment(text))
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
       .background(self.style.background.map { Color($0) } ?? .clear)
       .clipped()
       .accessibilityElement()
