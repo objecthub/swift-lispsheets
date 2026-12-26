@@ -39,7 +39,7 @@ nonisolated struct CellStyle: Hashable, Sendable {
   var wrap: Bool? = nil
   var format: ValueFormat? = nil
   var borders: CellBorders? = nil
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   var isEmpty: Bool {
     return self == CellStyle()
@@ -63,9 +63,6 @@ nonisolated struct CellStyle: Hashable, Sendable {
       var merged = self.borders ?? CellBorders()
       merged.merge(borders)
       self.borders = merged
-    }
-    for member in other.unknown.members {
-      self.unknown[member.key] = member.value
     }
   }
 }
@@ -94,7 +91,16 @@ nonisolated struct StyleColor: Hashable, Sendable, CustomStringConvertible {
           let value = UInt32(text.dropFirst(), radix: 16) else {
       return nil
     }
-    let rgba = digits.count == 6 ? value << 8 | 0xFF : value
+    self.init(rgba: digits.count == 6 ? value << 8 | 0xFF : value)
+  }
+
+  /// The components as `0xRRGGBBAA`
+  var rgba: UInt32 {
+    return UInt32(self.red) << 24 | UInt32(self.green) << 16 | UInt32(self.blue) << 8 |
+      UInt32(self.alpha)
+  }
+
+  init(rgba: UInt32) {
     self.init(red: UInt8(rgba >> 24),
               green: UInt8(rgba >> 16 & 0xFF),
               blue: UInt8(rgba >> 8 & 0xFF),
@@ -132,7 +138,7 @@ nonisolated struct ValueFormat: Hashable, Sendable {
   var currency: String? = nil
   /// The pattern for dates, e.g. `dd.MM.yyyy`
   var pattern: String? = nil
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   init(_ kind: Kind) {
     self.kind = kind
@@ -145,22 +151,19 @@ nonisolated struct CellBorders: Hashable, Sendable {
     /// Without a color, the border follows light and dark mode
     var color: StyleColor? = nil
     var width: Double = 1
-    var unknown = JSONObject()
+    var unknown = UnknownFields()
   }
 
   var top: Edge? = nil
   var left: Edge? = nil
   var bottom: Edge? = nil
   var right: Edge? = nil
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   mutating func merge(_ other: CellBorders) {
     self.top = other.top ?? self.top
     self.left = other.left ?? self.left
     self.bottom = other.bottom ?? self.bottom
     self.right = other.right ?? self.right
-    for member in other.unknown.members {
-      self.unknown[member.key] = member.value
-    }
   }
 }

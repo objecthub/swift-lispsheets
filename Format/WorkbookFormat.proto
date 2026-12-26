@@ -1,0 +1,396 @@
+//
+// The format of the .pb files in workbook documents (see WorkbookBundle.swift).
+//
+// After changing this file, run Scripts/generate-format.sh, which updates
+// LispSheets/Workbook/WorkbookFormat.pb.swift.
+//
+// Rules for changes, so that all versions of the app can read each other's documents:
+//
+// - Never change the number, type or meaning of a field. Reserve the numbers of removed fields.
+// - Older versions of the app keep new fields when they save a document, except for new fields
+//   of ColumnWidth, RowHeight, ColumnStyle, RowStyle, Row and the messages inside a Value or an Object.
+// - A change that older versions must not ignore needs a higher Workbook.minimum_reader.
+//
+
+syntax = "proto3";
+
+package lispsheets;
+
+option swift_prefix = "Proto";
+
+// workbook.pb: what a workbook consists of. The items are in files of their own.
+message Workbook {
+  // The version of the format that was written
+  uint32 version = 1;
+  // The oldest version of the format that an app must know to read the document
+  uint32 minimum_reader = 2;
+  // The app that wrote the document
+  string generator = 3;
+  Program initializer = 4;
+  repeated Program programs = 5;
+  // Identifiers
+  repeated string libraries = 6;
+  // Identifiers in the order of the tabs
+  repeated string sheets = 7;
+  Settings settings = 8;
+}
+
+enum Syntax {
+  SYNTAX_CS = 0;
+  SYNTAX_LISPKIT = 1;
+}
+
+// A program without its source, which is a text file
+message Program {
+  string id = 1;
+  string name = 2;
+  Syntax syntax = 3;
+}
+
+message Settings {
+  enum TableRefresh {
+    TABLE_REFRESH_AUTOMATIC = 0;
+    TABLE_REFRESH_MANUAL = 1;
+  }
+
+  optional string locale = 1;
+  Style style = 2;
+  TableRefresh table_refresh = 3;
+}
+
+// sheets/<id>/sheet.pb. Columns and rows are counted from 0.
+message Sheet {
+  string name = 1;
+  bool is_populated = 2;
+  Program initializer = 3;
+  repeated ColumnWidth column_widths = 4;
+  repeated RowHeight row_heights = 5;
+  uint32 frozen_columns = 6;
+  uint32 frozen_rows = 7;
+  // The default style of the sheet
+  Style style = 8;
+  repeated ColumnStyle column_styles = 9;
+  repeated RowStyle row_styles = 10;
+  // The distinct styles of the cells
+  repeated Style cell_styles = 11;
+  repeated Row rows = 12;
+  repeated Table tables = 13;
+}
+
+message ColumnWidth {
+  uint32 column = 1;
+  double width = 2;
+}
+
+message RowHeight {
+  uint32 row = 1;
+  double height = 2;
+}
+
+message ColumnStyle {
+  uint32 column = 1;
+  Style style = 2;
+}
+
+message RowStyle {
+  uint32 row = 1;
+  Style style = 2;
+}
+
+// The cells of a row that have content or a style
+message Row {
+  uint32 row = 1;
+  repeated Cell cells = 2;
+}
+
+message Cell {
+  uint32 column = 1;
+  // An index into Sheet.cell_styles
+  optional uint32 style = 2;
+  oneof content {
+    Value value = 3;
+    Code formula = 4;
+  }
+  // What the user typed, if it differs from the standard form of the value
+  optional string input = 5;
+  // The objects to which the value refers
+  repeated Object objects = 6;
+}
+
+message Code {
+  string source = 1;
+  Syntax syntax = 2;
+}
+
+// A LispKit value. Vectors and hash tables are always stored as objects, because they can contain
+// themselves. Strings, bytevectors, bitsets and uninterned symbols are objects only if the value
+// refers to them more than once.
+message Value {
+  enum Constant {
+    CONSTANT_EMPTY_LIST = 0;
+    CONSTANT_VOID = 1;
+    CONSTANT_UNDEFINED = 2;
+    CONSTANT_END_OF_FILE = 3;
+  }
+
+  oneof kind {
+    Constant constant = 1;
+    bool boolean = 2;
+    sint64 integer = 3;
+    // Decimal digits of an integer with more than 64 bits
+    string big_integer = 4;
+    Fraction fraction = 5;
+    double real = 6;
+    Complex complex = 7;
+    // A UTF-16 code unit
+    uint32 character = 8;
+    string string = 9;
+    string symbol = 10;
+    string uninterned_symbol = 11;
+    bytes bytevector = 12;
+    List list = 13;
+    // An index into the list of objects next to the value
+    uint32 object = 14;
+    // ISO 8601, with the identifier of the time zone in brackets (RFC 9557)
+    string date_time = 15;
+    Json json = 16;
+    // Multiple values, as a list
+    Value multiple_values = 17;
+    Tagged tagged = 18;
+    // Bit n, counted from the lowest bit of the first byte, is set if the bitset contains n;
+    // zero bytes at the end are omitted
+    bytes bitset = 19;
+  }
+}
+
+// An object with an identity: all places that refer to it see its changes
+message Object {
+  oneof kind {
+    string string = 1;
+    bytes bytevector = 2;
+    string uninterned_symbol = 3;
+    Vector vector = 4;
+    HashTable hash_table = 5;
+    // Like Value.bitset
+    bytes bitset = 6;
+  }
+}
+
+// A value together with its objects
+message Literal {
+  Value value = 1;
+  repeated Object objects = 2;
+}
+
+message Fraction {
+  // Integers
+  Value numerator = 1;
+  Value denominator = 2;
+}
+
+message Complex {
+  double real = 1;
+  double imaginary = 2;
+}
+
+message List {
+  repeated Value elements = 1;
+  // What follows the last element, if that is not the empty list
+  Value tail = 2;
+}
+
+message Vector {
+  enum Kind {
+    KIND_MUTABLE = 0;
+    KIND_IMMUTABLE = 1;
+    KIND_ARRAY = 2;
+  }
+
+  Kind kind = 1;
+  repeated Value elements = 2;
+}
+
+message HashTable {
+  enum Equivalence {
+    EQUIVALENCE_EQUAL = 0;
+    EQUIVALENCE_EQV = 1;
+    EQUIVALENCE_EQ = 2;
+  }
+
+  message Entry {
+    Value key = 1;
+    Value value = 2;
+  }
+
+  Equivalence equivalence = 1;
+  bool is_immutable = 2;
+  repeated Entry entries = 3;
+}
+
+message Json {
+  message Elements {
+    repeated Json elements = 1;
+  }
+
+  message Members {
+    // Sorted by name
+    repeated Member members = 1;
+  }
+
+  message Member {
+    string name = 1;
+    Json value = 2;
+  }
+
+  // Without a kind, the value is null
+  oneof kind {
+    bool boolean = 1;
+    sint64 integer = 2;
+    double number = 3;
+    string string = 4;
+    Elements array = 5;
+    Members object = 6;
+  }
+}
+
+message Tagged {
+  Value tag = 1;
+  Value value = 2;
+}
+
+// How a cell looks. Missing properties come from the row, column, sheet or workbook. Colors are
+// 0xRRGGBBAA.
+message Style {
+  enum Alignment {
+    ALIGNMENT_LEFT = 0;
+    ALIGNMENT_CENTER = 1;
+    ALIGNMENT_RIGHT = 2;
+  }
+
+  enum VerticalAlignment {
+    VERTICAL_ALIGNMENT_TOP = 0;
+    VERTICAL_ALIGNMENT_MIDDLE = 1;
+    VERTICAL_ALIGNMENT_BOTTOM = 2;
+  }
+
+  optional string font = 1;
+  optional double size = 2;
+  optional bool bold = 3;
+  optional bool italic = 4;
+  optional bool underline = 5;
+  optional bool strikethrough = 6;
+  optional fixed32 color = 7;
+  optional fixed32 background = 8;
+  optional Alignment align = 9;
+  optional VerticalAlignment valign = 10;
+  optional bool wrap = 11;
+  ValueFormat format = 12;
+  Borders borders = 13;
+}
+
+message ValueFormat {
+  enum Kind {
+    KIND_NUMBER = 0;
+    KIND_PERCENT = 1;
+    KIND_SCIENTIFIC = 2;
+    KIND_CURRENCY = 3;
+    KIND_DATE = 4;
+  }
+
+  Kind kind = 1;
+  optional uint32 decimals = 2;
+  optional bool grouping = 3;
+  optional string currency = 4;
+  optional string pattern = 5;
+}
+
+message Borders {
+  message Edge {
+    optional fixed32 color = 1;
+    double width = 2;
+  }
+
+  Edge top = 1;
+  Edge left = 2;
+  Edge bottom = 3;
+  Edge right = 4;
+}
+
+message Table {
+  enum ColumnType {
+    COLUMN_TYPE_UNSPECIFIED = 0;
+    COLUMN_TYPE_INTEGER = 1;
+    COLUMN_TYPE_DOUBLE = 2;
+    COLUMN_TYPE_BOOLEAN = 3;
+    COLUMN_TYPE_STRING = 4;
+    COLUMN_TYPE_DATE = 5;
+    COLUMN_TYPE_DATA = 6;
+    COLUMN_TYPE_ARRAY = 7;
+    COLUMN_TYPE_OBJECT = 8;
+  }
+
+  message Column {
+    string name = 1;
+    ColumnType type = 2;
+  }
+
+  message Invariant {
+    // The names of the columns that the predicate receives
+    repeated string columns = 1;
+    Code predicate = 2;
+  }
+
+  string id = 1;
+  string name = 2;
+  repeated Column columns = 3;
+  Invariant invariant = 4;
+  TableSource source = 5;
+}
+
+message TableSource {
+  message DelimitedFile {
+    string asset = 1;
+    string delimiter = 2;
+    // Does the first line hold the names of the columns?
+    bool header = 3;
+  }
+
+  message SQLiteTable {
+    string asset = 1;
+    string table = 2;
+  }
+
+  message SQLiteQuery {
+    string asset = 1;
+    string query = 2;
+    repeated Literal parameters = 3;
+  }
+
+  oneof kind {
+    DelimitedFile csv = 1;
+    // The name of an asset
+    string json_asset = 2;
+    // The name of an asset
+    string yaml_asset = 3;
+    SQLiteTable sqlite_table = 4;
+    SQLiteQuery sqlite_query = 5;
+    // An area of the sheet, e.g. A1:D20
+    string region = 6;
+    Code program = 7;
+  }
+}
+
+// cache/<id>.pb: the last shown results of the formulas of a sheet
+message Results {
+  message Cell {
+    uint32 column = 1;
+    uint32 row = 2;
+    oneof outcome {
+      // The text that the cell shows
+      string value = 3;
+      string error = 4;
+    }
+  }
+
+  repeated Cell cells = 1;
+}

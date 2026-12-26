@@ -1,0 +1,711 @@
+# Design of workbooks
+
+This document describes what a workbook is, how it is stored, and how its code is evaluated. It also
+covers parts that do not exist yet; [Status](#status) lists them. Pull requests that change the
+design change this document, too.
+
+## Summary
+
+A workbook is one document, stored as a package: protocol buffer files for the workbook and its
+sheets, text files for its code, and its assets. The same Swift code reads and writes it on macOS,
+iOS and iPadOS. The app keeps the document model on the main actor; the interpreter has its own
+cells, which refer to the same values, so a document can be saved while a program runs.
+
+The app has sheet classes of its own. `CSGridSheet` of LispKitCS cannot hold styles, typed tables or
+a separate environment per sheet, and it is final. LispKitCS itself is unchanged.
+
+### Status
+
+| Part | State |
+| --- | --- |
+| Document model, bundle, file format | Implemented |
+| Environments, initializers, programs, libraries, `load` | Implemented |
+| Values in cells and typed input | Implemented |
+| Document app: opening, saving, undo, trust | Implemented |
+| Tables | Definitions are stored, but not loaded or shown |
+| Writing from programs: `(lispsheets workbook)`, `populate`, commands | Not implemented |
+| Working copy of the assets while code runs | Not implemented; only `load` finds assets |
+| Styles | Stored, but not shown or editable in the app |
+
+### Decisions
+
+| # | Question | Answer | Why |
+| --- | --- | --- | --- |
+| 1 | When may programs write cells? | In a sheet's `populate` procedure, and in commands the user starts. Not in formulas, and not at the top level of a program | Programs run each time a workbook opens. Top-level writes would overwrite the user's edits |
+| 2 | What happens to invalid table records? | They stay in the table, are marked in the interface, have the value false in the column `valid?`, and are listed by `table-invalid-rows` | Dropping records silently would hide errors in the data |
+| 3 | Which OS versions? | 27 or later | Apple's new `Document` protocol needs 27, and its predecessor is [no longer supported for new document types](https://developer.apple.com/documentation/swiftui/updating-your-document-based-app) |
+| 4 | File extension | `.lispsheets` | It matches the name of the app |
+
+## Document model
+
+The model consists of Swift values. The values of cells are private copies of LispKit expressions,
+which belong to no interpreter. Sheets, tables and programs have a stable ID, so renaming one
+changes no file paths.
+
+```mermaid
+flowchart TB
+  subgraph Workbook
+    Programs["Programs and libraries<br>definitions for all sheets"]
+    Assets["Assets<br>CSV, JSON, YAML, SQLite, images"]
+    subgraph Sheet["Sheet (one or more)"]
+      Grid["Grid<br>cells with a value or a formula, and a style"]
+      Initializer["Initializer<br>definitions of this sheet"]
+      Tables["Tables<br>schema, invariant, source"]
+    end
+  end
+  Programs -- define --> Sheet
+  Assets -- feed --> Tables
+```
+
+The types below are shortened.
+
+```swift
+struct Workbook: Sendable {
+  var initializer: WorkbookProgram // run each time the workbook opens
+  var programs: [WorkbookProgram]  // run only when loaded: (load "Rates")
+  var libraries: [WorkbookLibrary] // can be imported by all code of the workbook
+  var sheets: [WorkbookSheet]      // in the order of the tabs
+  var assets: AssetCatalog         // names, sizes, digests; the data stays in files
+  var settings: WorkbookSettings   // locale, default style, table refresh policy
+}
+
+struct WorkbookSheet: Identifiable, Sendable {
+  let id: SheetID
+  var name: String                 // unique; formulas refer to it, e.g. Data.A1
+  var cells: [CellPosition: Cell]  // sparse
+  var layout: SheetLayout          // column widths, row heights, frozen rows and columns
+  var styles: SheetStyles          // defaults of the sheet, its columns and its rows
+  var initializer: WorkbookProgram // run as part of the sheet population process
+  var isPopulated: Bool            // has `populate` run successfully?
+  var tables: [TableDefinition]
+}
+
+struct WorkbookProgram: Identifiable, Sendable {
+  let id: ProgramID
+  var name: String                 // unique among the programs of the workbook
+  var syntax: CSSyntax             // .cs or .lispkit
+  var source: String
+}
+
+struct WorkbookLibrary: Identifiable, Sendable {
+  let id: LibraryID
+  var source: String               // (define-library (budget tax) ...)
+}
+```
+
+### Initializer and programs
+
+Each workbook and each sheet always has one initializer. Its source is empty in a new workbook or
+sheet. The workbook's initializer is the only workbook program that runs by itself. It sets up the
+definitions that all sheets share, and loads other programs by name where it needs them:
+
+```scheme
+(import (budget tax))
+(load "Rates")
+(if (asset-exists? "Shop.sqlite")
+    (load "Shop queries"))
+```
+
+- **`load` of the app.** The app binds its own `load` in the environments of the workbook and its
+  sheets. It looks for a program of that name first, then for an asset file. It accepts programs in
+  both syntaxes and evaluates them in the environment of the code that calls it. LispKit's `load`
+  reads LispKit syntax only and evaluates in the interaction environment.
+- **Sheet initializers** can load programs, too. The definitions are then visible in that sheet
+  only.
+- **Renaming** a program does not change `load` calls in other code. A call with an unknown name is
+  reported as an error.
+
+### Libraries
+
+A workbook can contain its own libraries, in the usual LispKit form
+`(define-library (budget tax) …)`. The name is part of the source, so it is not stored a second
+time. Workbook programs, sheet initializers and other libraries of the workbook import them like any
+other library: `(import (budget tax))` in LispKit, `import budget.tax` in LispKit CS.
+
+- **Syntax.** Libraries are written in LispKit syntax, because LispKit CS has no form that defines a
+  library. Their procedures can be called from both syntaxes.
+- **Names.** Two libraries of a workbook cannot have the same name. Names starting with `lispkit`,
+  `lispsheets` or `scheme` are rejected, so a workbook cannot replace these built-in libraries.
+  Names starting with `srfi` are allowed, so a workbook can provide an SRFI that LispKit does not
+  have. If LispKit has the same SRFI, or adds it later, the workbook's own version is used in that
+  workbook.
+- **Scope.** A library belongs to its workbook only. It does not see sheets or cell references;
+  procedures receive sheets, ranges and values as arguments, or import `(lispsheets workbook)`. The
+  rules for writing cells apply to them, too.
+
+### Cells
+
+A cell has content and, independently, a style. An empty cell can have a style.
+
+```swift
+struct Cell: Sendable {
+  var content: CellContent?
+  var style: CellStyle?
+}
+
+enum CellContent: Hashable, Sendable {
+  // `input` is what the user typed, if it differs from the standard form of the value
+  case value(CellValue, input: String?)
+  case formula(String, syntax: CSSyntax)     // without = or @=
+  case unavailable(UnknownFields)            // from a newer version of the app, kept as it is
+}
+
+// A private copy of a serializable LispKit expression
+struct CellValue: Hashable, @unchecked Sendable {
+  private let expr: Expr
+  init(copying expr: Expr) throws            // throws if the value cannot be stored
+  func expr(in context: Context) -> Expr     // returns a copy
+}
+```
+
+**One representation.** The document model and the interpreter use the same cell values. A value is
+serialized only when the workbook is saved. The results of formulas are not part of the model. They
+can be any LispKit value, even a procedure, and stay in the interpreter; the grid shows their text.
+
+**Copies.** A value is copied when it is stored in a cell and again when code reads it. The stored
+copy never changes, so the grid, saving and programs can use it from different threads. Values that
+cannot change, such as numbers, are not copied. Symbols are looked up again in the context that
+reads them. A copy has the same structure as the original: a vector or hash table can contain
+itself, and an object to which a value refers twice is one object in the copy, too.
+
+**Values that can be stored.** A cell can hold the values that LispKit can serialize: numbers,
+booleans, characters, strings, symbols, bytevectors, bitsets, lists, vectors, hash tables,
+date-times and JSON values, in any combination. Lists can be nested 100 levels deep; there is no
+such limit for vectors and hash tables.
+
+**Typed input.** The app keeps the text the user typed if it differs from the standard form, so
+`1.50` or `@"x y z"` is still there when the cell is edited again. The text is dropped when a
+program sets the cell.
+
+For all other cells, the document does not store a text for editing, since it follows from the value.
+The app generates it when a cell is selected, checks that typing it gives the same value, and keeps
+it until another cell is selected or the workbook changes. This includes a prefix where one is
+needed: the string `1e5` becomes `'1e5`, because `1e5` is a number. Some values cannot be edited as
+text, but only replaced: those without a literal, such as hash tables, and those whose literal is
+longer than 2,000 characters, such as a list with a thousand numbers. The formula bar then shows the
+beginning of the value. Strings and what the user typed can have any length.
+
+| Typed | Content of the cell |
+| --- | --- |
+| `x y z` | The string `x y z` |
+| `"x y z"` | A string that includes the quotes |
+| `'123`, `'@home` | Always a string: `123`, `@home` |
+| `12`, `1.50`, `true` | A number or a boolean |
+| `2026-12-25` | A date-time, midnight in the current time zone |
+| `=sum(B2:B9)` | A formula in LispKit CS |
+| `@=(sum B2:B9)` | A formula in LispKit syntax |
+| `@sym`, `@3/7`, `@(1 2 3)`, `@"x y z"` | The value of any LispKit expression, which is read and not evaluated |
+| `@ =`, `@\|=\|` | The symbol `=`, since `@=` starts a formula |
+
+**Images and drawings.** LispKit cannot serialize them, so a formula computes them. When the user
+pastes, drops or inserts an image, the app stores the file in the assets and enters a formula that
+loads it, such as `=load-image("Logo.png")`. The file stays a normal image file, and several cells
+can use it.
+
+Numbers keep their type, so `3` and `3.0`, fractions and large integers survive saving. A value that
+LispKit cannot serialize, such as an open database, is rejected when a program tries to store it. A
+formula may still compute such a value, since results are not part of the document.
+
+### Styles
+
+Every property of a style is optional. A cell's look is the merge of the defaults of the workbook,
+sheet, column and row with the cell's own style; the later one wins.
+
+| Property | Values |
+| --- | --- |
+| `font`, `size` | Font family; size in points |
+| `bold`, `italic`, `underline`, `strikethrough` | Boolean |
+| `color`, `background` | sRGB with alpha, or absent for the automatic color in light and dark mode |
+| `align`, `valign`, `wrap` | Left, center, right; top, middle, bottom; boolean |
+| `format` | Number and date format: kind, decimals, grouping, currency, date pattern |
+| `borders` | Color and width for each edge |
+
+An unknown font on another device falls back to the system font, but the name stays in the document.
+
+### Tables
+
+A table is a definition; its rows come from its source. LispKit programs see it as a data frame of
+`(lispkit data-frame)`.
+
+```swift
+struct TableDefinition: Identifiable, Sendable {
+  let id: TableID
+  var name: String                 // e.g. Sales; unique in its sheet. In sheet Data, formulas use Data.Sales
+  var columns: [TableColumn]       // name and type
+  var invariant: TableInvariant?   // predicate and the columns it receives
+  var source: TableSource
+}
+
+enum ColumnType { case integer, double, boolean, string, date, data, array, object }
+
+struct TableInvariant: Sendable {
+  var columns: [String]
+  var predicate: String            // e.g. (amount, units) => amount >= 0 and units > 0
+  var syntax: CSSyntax
+}
+```
+
+The invariant names the columns that its predicate receives. That is how `data-frame-filter` calls
+predicates, so no new calling convention is needed. Missing values arrive as `#f`, as they do there.
+
+**Valid rows.** Every table has an additional last column `valid?` of type `boolean`, which the app
+computes when it loads the table. It is true if all values fit their column types and the invariant
+returns true; a table without an invariant only checks the types. An invariant that fails with an
+error makes the row invalid. A value that does not fit its type is read as missing.
+
+```
+self.Sales.valid?                        // the property of all rows
+self.Sales.valid?[3]                     // the property of one row
+table-filter(self.Sales, r => r[2])      // the valid rows of a table with two columns
+```
+
+In Scheme, `(data-frame-ref sales 3 "valid?")` reads it. Programs cannot set it, it is not saved,
+and the invariant does not receive it. The name `valid?` is reserved, so a source column of that
+name needs another name, for example with `AS` in a query.
+
+| Source | Stored in the definition | Editable in the app | Read again when |
+| --- | --- | --- | --- |
+| CSV, TSV, JSON or YAML asset | Asset name and format options | Yes, saved to the asset (CSV and TSV) | The asset changes |
+| Region of the sheet | Area; its first row holds the column names | Yes, as cells | A cell of the region changes |
+| Program | Source text whose last value is a data frame | No | Anything it read from sheets or tables changes, or on request |
+| SQLite table | Asset name, name of the database table | Yes, saved to the database | The database asset changes, or on request |
+| SQLite query | Asset name, SQL text, parameters | No | The database asset changes, or on request |
+
+A YAML asset must contain a list of mappings, one per row, with the column names as keys.
+`(lispkit data-frame)` has no YAML reader, so the app reads the file with YamlKit, the Swift library
+behind `(lispkit yaml)`, and builds the data frame from the result. Reading a file this way does not
+need the interpreter.
+
+**SQLite.** Programs can read and write every database asset. The difference between the two SQLite
+sources only concerns editing in the app. For a database table, the app knows which record each row
+comes from (by its `rowid` or primary key), so it can change, add and delete records. If the
+database rejects a change, for example because of a constraint, the row keeps its old values and the
+app shows the error. The rows of a query can come from several tables or be computed, so there is
+not always a record to change. Views are treated like queries.
+
+Further sources, such as a web address, can be added to `TableSource` later. An older app keeps a
+source it does not know, and shows the table as unavailable.
+
+### Assets
+
+Assets are files that are stored in the workbook bundle, in its folder assets, with subfolders if
+the user wants them. Copying or sending the workbook includes them. To save memory, the document
+model does not contain their data, only a catalog with the name, size and digest of each file. The
+contents are loaded from the bundle when a table or a program asks for them. Renaming an asset
+updates the tables that use it, but not the text of programs and formulas.
+
+## Programs and evaluation
+
+Each open workbook has one LispKit context of its own, with these environments:
+
+- **One workbook environment**, in which the workbook's initializer runs.
+- **One environment per sheet**, in which the sheet's initializer, formulas and table programs run.
+
+Loaded libraries belong to the context, so all sheets share a library and its internal state. Two
+open workbooks share nothing.
+
+Each sheet has its own LispKit environment, so two sheets can define a function of the same name.
+LispKit environments have no parent, so the app copies the definitions made by the initializer, and
+by the programs it loads, into each sheet's environment. A variable that a workbook program
+reassigns later with `set!` is therefore not updated in the sheets; shared mutable state belongs in
+a hash table or a box.
+
+### Opening a workbook
+
+1. Read the document and show the last known results.
+2. If the code is not trusted, stop here and ask the user.
+3. Register the workbook's libraries. LispKit loads each one when it is first imported, so their
+   order does not matter. Then create the workbook environment, bind the sheets, and run the
+   initializer.
+4. For each sheet, create its environment, copy the workbook definitions, bind the sheets, and run
+   the sheet's initializer with this sheet as `self`.
+5. Call `populate` of each sheet that has not been populated yet, if its initializer defines this
+   procedure. It fills a new sheet and runs only once.
+6. Load the tables and check their invariants.
+7. Compute the formulas, each in the environment of its sheet.
+
+A changed program or library starts again at step 3, with all workbook libraries registered again
+and new environments, so definitions that were removed really disappear.
+
+### Sheet population process
+
+Steps 4 and 5 are the population process of a sheet: create its environment, run its initializer,
+and call `populate` if the sheet has not been populated yet. It runs in these cases:
+
+- **The workbook opens.** The process runs for every sheet. All initializers run before the first
+  `populate`, so `populate` can read cells of other sheets whose formulas need the definitions of
+  those sheets.
+- **A sheet is added while the workbook is open**, by the user or with `sheet-add!`. The process
+  runs for this sheet only, and `sheet-add!` returns after it has finished. The new sheet is then
+  available by name in the environments of the workbook and of all other sheets.
+- **A sheet is duplicated.** The copy gets its own environment and runs its initializer. It takes
+  over `isPopulated` from the original, so `populate` does not overwrite the copied cells.
+
+### Loading tables
+
+LispKitCS asks a sheet for a table while a formula is being evaluated, and no code may run inside
+that request. Tables from programs, assets and queries are therefore loaded before the formulas.
+
+- **Program tables** are evaluated like a formula, which records the cells, ranges and tables they
+  read. The app uses those dependencies to decide when to load the table again.
+- **Order.** If a program table reads a table that is not loaded yet, that table is loaded first and
+  the program is repeated. Two tables that need each other are reported as a circular reference.
+- **Region tables** are loaded with `range->table`, evaluated like a program table, so formulas in
+  the region are computed first. The app then converts the columns to their declared types and adds
+  the column `valid?`.
+
+### Writing cells
+
+LispKitCS only offers reading, because every formula must see an unchanged sheet while it is
+computed. Writing is therefore a library of the app, `(lispsheets workbook)`, which works only while
+a program may write.
+
+| Code | Reads | Writes |
+| --- | --- | --- |
+| Formulas, invariants, table programs | Yes | Error |
+| Initializers of the workbook and its sheets, and programs they load | Yes | Error |
+| `populate` procedure of a sheet | Yes | Yes |
+| Commands started by the user: menu, button, console | Yes | Yes |
+
+- A write takes effect at once, and later reads of the same program see it. Formulas that depend on
+  the cell become pending.
+- All writes of one run are a single undo step. If the run fails or is stopped, its writes to sheets
+  are undone; changes to assets are not.
+- If a program that may write reads a pending formula, that formula still cannot write.
+
+### Library `(lispsheets workbook)`
+
+A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifier or a name such as
+`"B3"`; a `range` is a range or a name such as `"A1:C9"`.
+
+| Area | Procedures |
+| --- | --- |
+| Workbook | `workbook-sheets`, `workbook-sheet`, `sheet-add!`, `sheet-rename!`, `sheet-delete!` |
+| Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
+| Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!` |
+| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!` |
+| Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
+| Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!`, `table-define!`, `table-delete!` |
+| Assets | `asset-names`, `asset-exists?`, `asset-path`, `asset-read`, `asset-write!`, `asset-delete!` |
+| Commands | `define-command` (a name for the menu and a procedure without arguments) |
+
+Reading cells, ranges and tables stays with `(lispkit cs)`: `A1`, `cell-ref`, `range-values`,
+`Data.Sales`. Styles are association lists, and changing a style recomputes nothing, since formulas
+do not depend on styles.
+
+```scheme
+(define (populate sheet)
+  (range-set! sheet "A1:B1" '(("Region" "Total")))
+  (range-style-update! sheet "A1:B1" '((bold . #t) (background . "#DDEBF7")))
+  (cell-formula-set! sheet "B2" "sum(self.Sales.amount)"))
+
+(define-command "Mark large totals"
+  (lambda ()
+    (if (> (cell-ref #f 1 1) 1000)
+        (cell-style-update! #f "B2" '((color . "#C00000"))))))
+```
+
+### Programs and asset files
+
+Programs work on a private copy of the assets, never on the files in the document. While code runs,
+the copy is LispKit's current directory, so `(load-csv-data-frame "Products.csv")` and
+`cs-load("Tools.lcs")` find assets by name. `open-database` does not use that directory and needs
+`(open-database (asset-path "Shop.sqlite"))`.
+
+When a run ends, the app compares the copy with the catalog and adds new and changed files to the
+document.
+
+## Bundle format
+
+A workbook is a folder that Finder and Files show as one file. Its type,
+`net.objecthub.lispsheets.workbook`, is exported by the app and conforms to `com.apple.package`.
+Programs, libraries and assets are ordinary files. Everything else is stored as [protocol
+buffers](https://protobuf.dev). Unordered content is sorted, so saving an unchanged part gives the
+same bytes.
+
+```
+Sales.lispsheets/
+  workbook.pb                   format version, order of sheets, list of programs, settings
+  programs/
+    p-7f3a.lcs, p-c81d.scm      the initializer and the other programs (.lcs or .scm)
+  libraries/
+    l-2b9e.sld                  one file per workbook library
+  sheets/
+    s-91c2/
+      sheet.pb                  name, layout, cells, styles, table definitions, isPopulated
+      initializer.lcs           the sheet's initializer; can be empty
+  assets/
+    Orders.csv                  under the names the user gave them
+    Shop.sqlite
+  cache/
+    s-91c2.pb                   last shown results; can be deleted at any time
+```
+
+### Schema
+
+The schema is the file [`Format/WorkbookFormat.proto`](../Format/WorkbookFormat.proto). This is the
+part about cells, shortened:
+
+```proto
+message Sheet {
+  string name = 1;
+  bool is_populated = 2;
+  // ... layout, default styles
+  repeated Style cell_styles = 11;   // the distinct styles of the cells
+  repeated Row rows = 12;            // only rows that have cells
+  repeated Table tables = 13;
+}
+
+message Cell {
+  uint32 column = 1;
+  optional uint32 style = 2;         // an index into cell_styles
+  oneof content {
+    Value value = 3;
+    Code formula = 4;                // source and syntax
+  }
+  optional string input = 5;         // what the user typed, if it differs
+  repeated Object objects = 6;       // the objects to which the value refers
+}
+
+message Value {
+  oneof kind {
+    bool boolean = 2;
+    sint64 integer = 3;
+    double real = 6;
+    string string = 9;
+    string symbol = 10;
+    List list = 13;
+    uint32 object = 14;              // an index into objects
+    string date_time = 15;           // ISO 8601 with time zone
+    // ... one field for each other kind of LispKit value
+  }
+}
+
+message Object {
+  oneof kind {
+    string string = 1;
+    bytes bytevector = 2;
+    string uninterned_symbol = 3;
+    Vector vector = 4;               // its elements are values, so they can refer to objects
+    HashTable hash_table = 5;
+    bytes bitset = 6;
+  }
+}
+```
+
+The Swift code for reading and writing is generated from the schema and checked in, so building the
+app does not need the generator. It uses Apple's
+[SwiftProtobuf](https://github.com/apple/swift-protobuf) package.
+
+### Serializing cell values
+
+A value and the objects to which it refers are stored in the same `Cell` message. Values refer to
+objects by their index in the list `objects`, so a vector or hash table can contain itself, and an
+object that occurs twice is still one object after reading the document.
+
+| Part of a value | Where it is stored |
+| --- | --- |
+| Numbers, booleans, characters, symbols, date-times, JSON values, lists | In the value itself, since they have no identity that has to be kept |
+| Vectors and hash tables | Always in the list of objects |
+| Strings, bytevectors, bitsets and uninterned symbols | In the value itself, or in the list of objects if the value refers to them more than once |
+
+A vector whose first element is 1 and whose second element is the vector itself is stored like this:
+
+```
+value   { object: 0 }
+objects { vector { elements { integer: 1 }  elements { object: 0 } } }
+```
+
+**Writing.** An object gets its index when the encoder reaches it for the first time. The content of
+vectors and hash tables is written later, when the index is already known, so a reference back to
+an object ends there and does not start an endless recursion. The entries of hash tables are sorted
+by their encoded keys, so equal values give the same bytes. Two cell values are compared by these
+bytes.
+
+**Reading** takes three steps:
+
+1. Create all objects. Vectors and hash tables are still empty.
+2. Fill the vectors and hash tables. All objects exist now, so every index can be resolved.
+3. Copy the result into the cell value. This checks the limits, computes the buckets of the hash
+   tables, since their keys are complete only now, and makes those tables immutable that were
+   immutable before.
+
+**Copying** a value for a cell or for a program works the same way: it creates the copy of a vector
+or hash table empty, remembers it, and fills it later. Two cells never share an object.
+
+**Difference from LispKit's `serialize`.** Both keep a list of objects. LispKit writes CBOR that only
+LispKit can read, and its structure follows LispKit's internal types. The app has its own schema, so
+documents stay readable when LispKit changes. It accepts the same types of values.
+
+### Why not JSON
+
+The first version of the format used JSON. It is readable, shows small differences under version
+control, and can be repaired by hand. It has no form for most LispKit values, though, so these would
+need an encoding of their own inside JSON. With protocol buffers, one schema describes values and
+document, fields that an older app does not know are kept without extra code, and files are smaller.
+Programs and libraries, for which differences matter most, stay text files.
+
+### Compatibility
+
+- **Newer documents.** `version` is the version that wrote the file, `minimum_reader` the oldest one
+  that can read it. An app below `minimum_reader` refuses to open the document and names the version
+  needed.
+- **Unknown parts.** Unknown files, and unknown fields of all larger messages, are kept and written
+  back. A cell with an unknown kind of content is shown as unavailable and also written back.
+- **Damaged parts.** `workbook.pb` must be readable. Any other damaged file is reported and shown as
+  unavailable, and its original bytes are kept when saving, so one bad sheet does not make the
+  workbook unusable.
+- **Names.** Asset names are compared without regard to case and Unicode normalization, and may not
+  contain `/`, `:` or start with a period, so a bundle works on every file system. Paths that lead
+  out of `assets/` and symbolic links are rejected.
+- **Changes of the schema.** The number, type and meaning of a field never change, and numbers of
+  removed fields are not used again. A change that older apps must not ignore raises
+  `minimum_reader`. The format does not depend on LispKit's own serialization, so LispKit can change
+  that freely. A test with stored files of the first version guards this.
+
+### Details
+
+- **Dates.** A date is stored as ISO 8601 text, with the name of its time zone if it has one:
+  `2026-07-01T08:30:00+02:00[Europe/Zurich]`.
+- **Digests.** The digest of an asset is computed when its data is first read, not when the workbook
+  opens.
+- **Asset names.** Names are compared without regard to case. A name cannot be used for both a file
+  and a folder.
+- **Damaged parts.** A damaged part is reported and its file is not overwritten. If `sheet.pb` is
+  damaged, the sheet counts as populated, so `populate` cannot overwrite its cells.
+- **New interpreter for each run.** When the programs run again, the workbook gets a new LispKit
+  context, not just new environments. Removed libraries and their internal state disappear this way,
+  too.
+- **Assets with programs.** `load` accepts assets with the extension `.scm` or `.lcs`. Their content
+  is part of the code that the user is asked to trust.
+- **Typed dates.** A date typed in ISO 8601 format, such as `2026-12-25`, gives a LispKit date-time.
+  Without a time, it is midnight in the current time zone. `'2026-12-25` stays text.
+- **Changed parts.** The model does not record them. Saving compares the workbook with the version
+  that was read or written last, and encodes the parts that differ.
+- **Unreadable files.** The app shows the reason and never overwrites such a file. If the file of an
+  open workbook becomes unreadable, the workbook stays open. It can still be saved, unless a newer
+  version of the app wrote the file.
+- **Undo.** Changes of cells remember only these cells. All other changes remember the previous
+  version of the workbook.
+
+## Reading and writing the bundle
+
+`WorkbookBundle` is the only code that knows the layout. It works on a `FileWrapper` tree and uses
+neither the interpreter nor SwiftUI, so it can be tested with folders on disk.
+
+```swift
+struct WorkbookBundle {
+  enum Part: Hashable, Sendable {
+    case manifest
+    case program(ProgramID), library(LibraryID)
+    case sheet(SheetID), sheetInitializer(SheetID)
+    case asset(String)
+    case results(SheetID)
+  }
+
+  init()                                             // an empty bundle
+  init(_ root: FileWrapper) throws                   // reads the manifest only
+
+  // Reading
+  var parts: [Part] { get }
+  func manifest() throws -> WorkbookManifest
+  func sheet(_ id: SheetID) throws -> WorkbookSheet
+  func data(of part: Part) throws -> Data
+  func workbook() throws -> (workbook: Workbook, problems: [BundleProblem])
+
+  // Writing
+  mutating func update(_ parts: Set<Part>, from workbook: Workbook,
+                       assets: AssetStore?) throws
+  mutating func setData(_ data: Data, of part: Part) throws
+  mutating func remove(_ part: Part)
+  var root: FileWrapper { get }                      // unchanged files are reused
+}
+```
+
+### Reading
+
+| When | What is read |
+| --- | --- |
+| Opening | Manifest, programs, libraries, sheets, results, and the names of the assets |
+| Preparing to run code | All assets, copied to the private working folder |
+| Showing a table from an asset in an untrusted workbook | That asset only; no code runs |
+| Quick Look or a list of workbooks | Manifest and one sheet, or its results |
+
+### Saving
+
+Saving compares the workbook with the version that was read or written last. Editing a cell rewrites
+the file of its sheet; the files of the other sheets and all assets stay as they are.
+
+1. On the main actor, take a snapshot of the workbook, which is a value and cheap to copy.
+2. In the background, start from the bundle that was last read or written, encode the changed parts,
+   and reuse every other file as it is.
+3. Hand the new tree to the system, which replaces the document in a coordinated way.
+4. Remember the snapshot as the last version.
+
+Save As and duplicates get every part. Unchanged parts are not encoded again, though the system may
+still copy their files.
+
+**Databases.** SQLite may keep recent changes in a second file, so copying only the main file can
+lose data. The app therefore writes a database asset with SQLite's backup function, and never stores
+`-wal`, `-shm` or `-journal` files.
+
+**Autosave during a program.** The snapshot comes from the model, not from the interpreter. It holds
+the state before the run, and never half of a program's writes.
+
+### Connecting to the app
+
+```swift
+@Observable final class WorkbookDocument: Document {
+  static let readableContentTypes: [UTType] = [.lispSheetsWorkbook]
+  private(set) var model: WorkbookModel?
+
+  func reader(configuration: sending ReadConfiguration)
+    -> sending FileWrapperDocumentReader<WorkbookSnapshot>
+  func writer(configuration: sending WriteConfiguration)
+    -> sending FileWrapperDocumentWriter<WorkbookSnapshot>    // gets the previous wrapper
+  @MainActor func snapshot(contentType: UTType) async throws -> sending WorkbookSnapshot
+  @MainActor func apply(snapshot: sending WorkbookSnapshot,
+                        previous: sending WorkbookSnapshot?) async throws
+}
+```
+
+[`FileWrapperDocumentWriter`](https://developer.apple.com/documentation/swiftui/filewrapperdocumentwriter)
+receives the wrapper of the last read or write, which is what step 2 of saving needs. SwiftUI only
+autosaves after an [undo action was
+registered](https://developer.apple.com/documentation/swiftui/writabledocument), so every change of
+the model has to register one, including those made by programs.
+
+`apply` takes the previous snapshot, so SwiftUI presumably also calls it when the file changed
+elsewhere, for example through iCloud. Apple's documentation does not say so, and this needs a test.
+If a program is running, it is stopped first. Two devices that edited the same workbook offline
+produce a conflict of the whole document; the first version will let the user pick one and not
+merge.
+
+## Connection with LispKitCS
+
+`EngineSheet` is a subclass of `CSSheet` and provides what `CSGridSheet` does: pending formulas,
+clearing dependent results, circular references, and moving cells. The LispKitCS building blocks for
+this are `CSFormula`, `CSReference.adjusted`, `CSArea.adjusted` and `CSDependency.includes`.
+
+### Limits of LispKitCS
+
+The design works around these; small additions to LispKitCS would remove the workarounds later.
+
+- **Is a formula being computed?** The app must know this to refuse writes, and LispKitCS does not
+  say. `EngineSheet` can track it from the pending cells it hands out and the results it gets back.
+- **Renaming a sheet.** `CSFormula.references` finds `Old.A1` but not the table reference
+  `Old.Sales`. Formulas with such references need a second search, and program text is not
+  rewritten.
+
+## Order of implementation
+
+Steps 1 to 4 are done.
+
+1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
+   unknown content and damaged files.
+2. **Engine sheets:** `EngineSheet`, environments per sheet, and `WorkbookModel` on top of them.
+3. **Document app:** `WorkbookDocument`, `DocumentGroup`, the file type, undo and autosave.
+4. **Values and file format:** LispKit values in cells, input with `@`, and protocol buffers instead
+   of JSON.
+5. **Tables:** sources, schemas, invariants and refresh.
+6. **Writing from programs:** `(lispsheets workbook)`, `populate`, commands and styles.

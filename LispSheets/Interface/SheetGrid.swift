@@ -239,14 +239,15 @@ private struct CellView: View {
     }
   }
 
-  /// Numbers are aligned to the right. Text is never a number, even if it looks like one.
+  /// Numbers and dates are aligned to the right. Text is never a number, even if it looks like
+  /// one.
   private var isNumber: Bool {
     switch self.content {
-      case .datum, .formula:
+      case .value(let value, _):
+        return value.isNumber || value.date != nil
+      case .formula:
         return self.state?.text.first?.isLetter == false && Double(self.state?.text ?? "") != nil
-      case .date:
-        return true
-      default:
+      case .unavailable, nil:
         return false
     }
   }

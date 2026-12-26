@@ -84,8 +84,8 @@ struct EngineWorkbookTests {
 
   @Test func definitionsAndImportsOfTheWorkbookAreShared() throws {
     let (engine, _) = try self.run(self.makeWorkbook(
-      self.makeSheet("Data", ["A1": "=sum(1, 2)", "A2": "#=(swap 1 2)", "A3": "#=(box-value)",
-                              "A4": "#=(json? 1)"]),
+      self.makeSheet("Data", ["A1": "=sum(1, 2)", "A2": "@=(swap 1 2)", "A3": "@=(box-value)",
+                              "A4": "@=(json? 1)"]),
       initializer: """
         (import (lispkit json))
         (define (sum x y) 'mine)
@@ -167,8 +167,8 @@ struct EngineWorkbookTests {
 
   @Test func workbooksHaveLibraries() throws {
     var workbook = try self.makeWorkbook(
-      self.makeSheet("Data", ["A1": "#=(tax 100)"], initializer: "(import (budget tax))"),
-      self.makeSheet("Other", ["A1": "#=(tax 100)"]))
+      self.makeSheet("Data", ["A1": "@=(tax 100)"], initializer: "(import (budget tax))"),
+      self.makeSheet("Other", ["A1": "@=(tax 100)"]))
     // The order of the libraries does not matter
     workbook.libraries = [
       WorkbookLibrary(source: """
@@ -218,35 +218,74 @@ struct EngineWorkbookTests {
   @Test func contentsOfCells() throws {
     var sheet = WorkbookSheet(name: "Data")
     let table = HashTable(capacity: 5, mutable: true, equiv: .equal)
-    let serialized = try Expr.table(table).serialization().serialize()
-    let contents: [CellContent] = [
-      .text("=x"), .datum("1/3"), .datum("(1 #t \"a\")"), .datum("1 2"), .datum("("),
-      .date(try #require(CellDate(text: "2026-07-01T08:30:00+02:00[Europe/Zurich]"))),
-      .serialized(serialized), .serialized(Data([1, 2])), .image(asset: "none.png"),
-      .image(asset: "text.png"), .image(asset: "dot.png"), .formula("1 +", syntax: .cs)
+    table.add(key: .makeNumber(1), mapsTo: .makeString("one"))
+    let contents: [CellContent?] = [
+      try CellContent(input: "'=x"), try CellContent(input: "@1/3"),
+      try CellContent(input: "@(1 #t \"a\")"), try CellContent(input: "@sym"),
+      try CellContent(input: "2026-07-01T08:30:00+02:00[Europe/Zurich]"),
+      .value(try CellValue(copying: .table(table))), .formula("1 +", syntax: .cs),
+      .unavailable(UnknownFields())
     ]
     for (row, content) in contents.enumerated() {
       sheet.cells[CellPosition(column: 0, row: row)] = Cell(content)
       sheet.cells[CellPosition(column: 1, row: row)] =
         Cell(.formula("(list A\(row + 1))", syntax: .lispkit))
     }
-    sheet.cells[try self.position("C1")] = Cell(.formula("(date-time-hour A6)", syntax: .lispkit))
-    sheet.cells[try self.position("C2")] = Cell(.formula("(hashtable? A7)", syntax: .lispkit))
-    let dot = try #require(Data(base64Encoded:
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5E" +
-      "rkJggg=="))
-    let assets = Assets(data: ["text.png": Data("x".utf8), "dot.png": dot])
-    let (engine, _) = try self.run(self.makeWorkbook(sheet), assets: assets)
+    for (pos, source) in ["C1": "(date-time-hour A5)", "C2": "(hashtable-ref A6 1 (lambda () #f))",
+                          "C3": "(eq? A4 'sym)", "C4": "(eq? (caddr A3) (caddr A3))"] {
+      sheet.cells[try self.position(pos)] = Cell(.formula(source, syntax: .lispkit))
+    }
+    let (engine, _) = try self.run(self.makeWorkbook(sheet))
     #expect(try self.text(engine, 0, "A1") == "=x")
+    #expect(try self.text(engine, 0, "A5") == "2026-07-01 08:30")
     #expect(try self.text(engine, 0, "B2") == "(1/3)")
     #expect(try self.text(engine, 0, "B3") == "((1 #t a))")
-    for row in [4, 5, 8, 9, 10, 12] {
-      #expect(try self.text(engine, 0, "B\(row)").hasPrefix("error: "), "row \(row)")
+    #expect(try self.text(engine, 0, "B4") == "(sym)")
+    for name in ["A7", "B7", "A8", "B8"] {
+      #expect(try self.text(engine, 0, name).hasPrefix("error: "), "\(name)")
     }
-    #expect(try self.text(engine, 0, "A12").hasPrefix("error: "))
-    #expect(try self.text(engine, 0, "B11").contains("image"))
     #expect(try self.text(engine, 0, "C1") == "8")
-    #expect(try self.text(engine, 0, "C2") == "#t")
+    #expect(try self.text(engine, 0, "C2") == "one")
+    // Symbols are those of the interpreter, and everything else is a copy
+    #expect(try self.text(engine, 0, "C3") == "#t")
+    #expect(try self.text(engine, 0, "C4") == "#f")
+  }
+
+  /// The document stays as it is when a formula changes a value that it got from a cell.
+  @Test func formulasCannotChangeValues() throws {
+    var sheet = try self.makeSheet("Data", [
+      "A2": "@=(let ((v A1)) (vector-set! v 0 9) (vector-ref v 0))", "A3": "@=(vector-ref A1 0)"
+    ])
+    let a1 = try self.position("A1")
+    let vector = Expr.vector(Collection(kind: .vector, exprs: [.makeNumber(1)]))
+    sheet.cells[a1] = Cell(.value(try CellValue(copying: vector)))
+    let (engine, _) = try self.run(self.makeWorkbook(sheet))
+    #expect(try self.text(engine, 0, "A2") == "9")
+    #expect(try self.text(engine, 0, "A3") == "1")
+    #expect(try self.text(engine, 0, "A1") == "#[1]")
+    #expect(sheet.cells[a1] == Cell(.value(try CellValue(copying: vector))))
+  }
+
+  @Test func formulasSeeTheStructureOfValues() throws {
+    var sheet = try self.makeSheet("Data", [
+      "A2": "@=(let ((v A1)) (eq? v (vector-ref v 0)))",
+      "A3": "@=(let ((v A1)) (vector-set! v 1 7) (vector-ref (vector-ref v 0) 1))",
+      "A4": "@=(vector-ref A1 1)"
+    ])
+    let vector = Collection(kind: .vector, exprs: [.null, .makeNumber(1)])
+    vector.exprs[0] = .vector(vector)
+    sheet.cells[try self.position("A1")] = Cell(.value(try CellValue(copying: .vector(vector))))
+    vector.exprs = []
+    let (engine, _) = try self.run(self.makeWorkbook(sheet))
+    #expect(try self.text(engine, 0, "A2") == "#t")
+    #expect(try self.text(engine, 0, "A3") == "7")
+    #expect(try self.text(engine, 0, "A4") == "1")
+    #expect(try self.text(engine, 0, "A1") == "#[#<cycle>, 1]")
+    for _ in 0..<3 {
+      _ = engine.engine.evaluate("(import (lispkit debug)) (gc)")
+    }
+    engine.invalidateFormulas()
+    #expect(try self.text(engine, 0, "A3") == "7")
   }
 
   @Test func changesInvalidateDependentFormulas() throws {
@@ -259,7 +298,7 @@ struct EngineWorkbookTests {
     }
     _ = engine.sheets.map { $0.takeChanges() }
     let a1 = try self.position("A1")
-    engine.sheets[0].set(.datum("5"), at: a1)
+    engine.sheets[0].set(.value(CellValue(5)), at: a1)
     engine.invalidate([engine.sheets[0].id: [a1]])
     #expect(engine.sheets[0].takeChanges() ==
               [a1, try self.position("B1"), try self.position("B2")])
@@ -278,7 +317,7 @@ struct EngineWorkbookTests {
   /// Values that only cells refer to must survive a garbage collection.
   @Test func cellsKeepTheirValues() throws {
     var sheet = WorkbookSheet(name: "Data")
-    sheet.cells[try self.position("A1")] = Cell(.datum("#(1 (2 #(3)))"))
+    sheet.cells[try self.position("A1")] = Cell(try CellContent(input: "@#(1 (2 #(3)))"))
     sheet.cells[try self.position("A2")] = Cell(.formula("(vector 1 (vector 2))",
                                                          syntax: .lispkit))
     sheet.cells[try self.position("A3")] = Cell(.formula("(vector-ref '#(4 5) 1)",
@@ -317,7 +356,7 @@ struct EngineWorkbookTests {
   @Test func formulasFollowMovedCells() throws {
     let (engine, _) = try self.run(self.makeWorkbook(
       self.makeSheet("Data", ["A1": "7", "A2": "=A1 + 1", "A3": "x"]),
-      self.makeSheet("Other", ["A1": "7", "A2": "=A1 + Data.A2", "A3": "#=(list Data.A1)"])))
+      self.makeSheet("Other", ["A1": "7", "A2": "=A1 + Data.A2", "A3": "@=(list Data.A1)"])))
     let sources = engine.apply(.insertRows(at: 1, count: 2), toSheet: engine.sheets[0].id)
     #expect(sources[engine.sheets[0].id] == [:])
     #expect(sources[engine.sheets[1].id] == [try self.position("A2"): "A1 + Data.A4"])

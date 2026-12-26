@@ -246,6 +246,7 @@ struct FormulaLibraryTests {
     ])
   }
 
+  /// These tests use sheets of LispKitCS, where `#=` starts a formula in Scheme syntax.
   @Test func schemeSyntax() throws {
     try self.check([
       "#=(sum B2:B5)": "43.5",

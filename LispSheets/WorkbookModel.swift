@@ -79,7 +79,15 @@ final class WorkbookModel {
   }
 
   /// The content of the document
-  private(set) var workbook: Workbook
+  private(set) var workbook: Workbook {
+    didSet {
+      self.lastInput = nil
+    }
+  }
+
+  /// The last result of `input(at:sheet:)`, until the workbook changes
+  @ObservationIgnored
+  private var lastInput: (pos: CellPosition, sheet: SheetID, text: String?)? = nil
 
   /// What the cells with content show
   private(set) var states: [SheetID: [CellPosition: CellState]] = [:]
@@ -362,13 +370,26 @@ final class WorkbookModel {
     return self.activity == .idle || self.isStopping ? .notCalculated : .calculating
   }
 
-  /// Sets a cell to `input`, as if it was typed (see `CellContent.init(input:)`). Throws a
-  /// `FormulaError` for a formula with a syntax error, which leaves the cell unchanged. The
+  /// Returns the text for editing a cell, or nil if it is empty or cannot be edited as text (see
+  /// `CellContent.input`). The interface asks for the text of the selected cell again and again,
+  /// so it is kept. It is not part of the document, since it follows from the content.
+  func input(at pos: CellPosition, sheet id: SheetID) -> String? {
+    // This also makes views depend on the workbook if the text is known
+    let content = self.workbook[sheet: id]?.cells[pos]?.content
+    if let last = self.lastInput, last.pos == pos && last.sheet == id {
+      return last.text
+    }
+    let text = content?.input
+    self.lastInput = (pos, id, text)
+    return text
+  }
+
+  /// Sets a cell to `input`, as if it was typed (see `CellContent.init(input:)`). Throws an
+  /// `InputError` for a formula with a syntax error, which leaves the cell unchanged. The
   /// document changes at once; dependent formulas are computed later.
   func setCell(_ input: String, at pos: CellPosition, sheet id: SheetID) throws {
-    let content = self.workbook[sheet: id]?.cells[pos]?.content
-    // Contents that cannot be typed must not get lost when the user leaves a cell unchanged
-    if let content, content.input == input {
+    // The text that the user typed before must not get lost when a cell stays unchanged
+    if self.input(at: pos, sheet: id) == input {
       return
     }
     try self.setContent(try CellContent(input: input), at: pos, sheet: id)
@@ -376,7 +397,7 @@ final class WorkbookModel {
 
   func setContent(_ content: CellContent?, at pos: CellPosition, sheet id: SheetID) throws {
     let index = try self.index(of: id)
-    try self.checkUndamaged(.cells(id))
+    try self.checkUndamaged(.sheet(id))
     var cell = self.workbook.sheets[index].cells[pos] ?? Cell()
     guard cell.content != content else {
       return
@@ -416,10 +437,8 @@ final class WorkbookModel {
     try await self.whenFree {
       let index = try self.index(of: id)
       for sheet in self.workbook.sheets {
-        try self.checkUndamaged(.cells(sheet.id))
+        try self.checkUndamaged(.sheet(sheet.id))
       }
-      try self.checkUndamaged(.sheetInfo(id))
-      try self.checkUndamaged(.tables(id))
       guard let engine = self.engine else {
         throw ModelError.notLoaded
       }
@@ -457,16 +476,10 @@ final class WorkbookModel {
   private static func preliminaryState(of content: CellContent,
                                        result: SheetResults.Result? = nil) -> CellState {
     switch content {
-      case .text(let text):
-        return CellState(text: String(text.prefix(CellState.maxLength)))
-      case .datum(let datum):
-        return CellState(text: String((content.input ?? datum).prefix(CellState.maxLength)))
-      case .date(let date):
-        return CellState(text: date.text)
-      case .image(let asset):
-        return CellState(text: asset)
-      case .serialized:
-        return CellState()
+      case .value(let value, _):
+        return CellState(text: String(value.text.prefix(CellState.maxLength)))
+      case .unavailable:
+        return CellState(error: CellContent.unavailableMessage)
       case .formula:
         switch result {
           case .none:
@@ -537,8 +550,8 @@ final class WorkbookModel {
           workbook.libraries[index].source = source
         }
       case .sheetInitializer(let id):
-        // Its syntax is part of the description of the sheet
-        try self.checkUndamaged(.sheetInfo(id))
+        // Its syntax is in the file of the sheet
+        try self.checkUndamaged(.sheet(id))
         set(&workbook.sheets[try self.index(of: id)].initializer)
       default:
         preconditionFailure("the \(part.title) is not code")

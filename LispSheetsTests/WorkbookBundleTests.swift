@@ -51,14 +51,14 @@ struct WorkbookBundleTests {
     format.decimals = 2
     format.grouping = true
     format.currency = "CHF"
-    let date = try #require(CellDate(text: "2026-12-25T08:30:00+01:00[Europe/Zurich]"))
+    let date = try CellContent(input: "2026-12-25T08:30:00+01:00[Europe/Zurich]")
     let shadow = CellBorders.Edge(color: StyleColor("#00000080"), width: 0.5)
     let contents: [Cell] = [
-      Cell(.text("Line 1\nLine 2 =\"é😀\"")),
-      Cell(.datum("(1 2.0 #t)")),
-      Cell(.date(date), style: CellStyle(underline: true, strikethrough: false, wrap: true)),
-      Cell(.serialized(Data([0, 1, 255]))),
-      Cell(.image(asset: "Images/Logo.png")),
+      Cell(.value(CellValue("Line 1\nLine 2 =\"é😀\""))),
+      Cell(try CellContent(input: "@(1 2.0 #t)")),
+      Cell(date, style: CellStyle(underline: true, strikethrough: false, wrap: true)),
+      Cell(try CellContent(input: "@#u8(0 1 255)")),
+      Cell(try CellContent(input: "1e3")),
       Cell(.formula("sum(self.Sales.amount)", syntax: .cs), style: CellStyle(format: format)),
       Cell(.formula("(* A1 2)", syntax: .lispkit)),
       Cell(style: CellStyle(borders: CellBorders(left: shadow)))
@@ -158,8 +158,8 @@ struct WorkbookBundleTests {
     var (read, problems) = try bundle.workbook()
     #expect(problems.isEmpty)
     #expect(self.withoutSizes(read) == workbook)
-    read.sheets[1].cells[CellPosition(column: 0, row: 0)] = Cell(.text("new"))
-    try bundle.update([.cells(read.sheets[1].id)], from: read)
+    read.sheets[1].cells[CellPosition(column: 0, row: 0)] = Cell(.value(CellValue("new")))
+    try bundle.update([.sheet(read.sheets[1].id)], from: read)
     let second = folder.appendingPathComponent("Second.lispsheets")
     try bundle.root.write(to: second, originalContentsURL: first)
     let (again, moreProblems) = try WorkbookBundle(FileWrapper(url: second)).workbook()
@@ -181,59 +181,37 @@ struct WorkbookBundleTests {
     workbook.sheets.removeLast()
     let sheet = "sheets/\(workbook.sheets[0].id)/"
     #expect(Set(self.files(try self.makeBundle(workbook).root).keys) == [
-      "workbook.json", "programs/\(workbook.initializer.id).lcs",
+      "workbook.pb", "programs/\(workbook.initializer.id).lcs",
       "programs/\(workbook.programs[0].id).scm", "libraries/\(workbook.libraries[0].id).sld",
-      sheet + "sheet.json", sheet + "cells.jsonl", sheet + "styles.json", sheet + "tables.json",
-      sheet + "initializer.scm", "assets/Orders.csv", "assets/Images/Logo.png"
+      sheet + "sheet.pb", sheet + "initializer.scm", "assets/Orders.csv", "assets/Images/Logo.png"
     ])
   }
 
-  @Test func readsTheFormatOfTheDesign() throws {
+  /// Documents of the first version must stay readable. These bytes must never be changed.
+  @Test func readsTheFirstVersionOfTheFormat() throws {
+    let manifest = "CAEQARoEVGVzdCINCgRwLTdmEgVTdGFydCoPCgRwLWM4EgVSYXRlcxgBOgRzLTkxQgcKBWRlX0NI"
+    let sheet = "CgREYXRhEAEaEgoDcC0xEgtJbml0aWFsaXplcloCGAFiGBILEAAaB0oFVG90YWwSCQgBIgUKAzEr" +
+      "MWIoCAESJBoiaiAKAhgFCgNSAWEKCioICgIYAhICGAYKCTEAAAAAAAAEQA=="
     var bundle = WorkbookBundle()
-    try bundle.setData(Data("""
-      {
-        "format": { "version": 1, "minimumReader": 1 },
-        "generator": "LispSheets 1.0",
-        "initializer": { "id": "p-7f3a", "name": "Initializer", "syntax": "cs" },
-        "programs": [ { "id": "p-c81d", "name": "Rates", "syntax": "lispkit" } ],
-        "libraries": [ "l-2b9e" ],
-        "sheets": [ "s-91c2" ],
-        "settings": { "locale": "de_CH", "style": { "size": 12 } }
-      }
-      """.utf8), of: .manifest)
-    let id = try #require(SheetID("s-91c2"))
-    try bundle.setData(Data("load(\"Rates\")".utf8), of: .program(#require(ProgramID("p-7f3a"))))
-    try bundle.setData(Data("(define r 2)".utf8), of: .program(#require(ProgramID("p-c81d"))))
-    try bundle.setData(Data("(define-library (a))".utf8),
-                       of: .library(#require(LibraryID("l-2b9e"))))
-    try bundle.setData(Data("""
-      { "name": "Data", "isPopulated": false,
-        "initializer": { "id": "p-1", "name": "Initializer", "syntax": "cs" } }
-      """.utf8), of: .sheetInfo(id))
+    try bundle.setData(#require(Data(base64Encoded: manifest)), of: .manifest)
+    let id = try #require(SheetID("s-91"))
+    try bundle.setData(Data("load(\"Rates\")".utf8), of: .program(#require(ProgramID("p-7f"))))
+    try bundle.setData(Data("(define r 2)".utf8), of: .program(#require(ProgramID("p-c8"))))
+    try bundle.setData(#require(Data(base64Encoded: sheet)), of: .sheet(id))
     try bundle.setData(Data(), of: .sheetInitializer(id))
-    try bundle.setData(Data(#"{ "a": { "bold": true }, "b": { "size": 9 } }"#.utf8),
-                       of: .styles(id))
-    try bundle.setData(Data("""
-      {"r":1,"c":{"A":{"t":"Region","s":"a"},"B":{"t":"Total","s":"a"}}}
-      {"r":2,"c":{"A":{"t":"Zurich"},"B":{"f":"sum(self.Sales.amount)","s":"b"}}}
-      {"r":3,"c":{"A":{"x":"3.0"},"B":{"f":"(* B2 2)","l":"lispkit"}}}
-      """.utf8), of: .cells(id))
-    try bundle.setData(Data("""
-      [ { "id": "t-04be", "name": "Sales",
-          "columns": [ { "name": "region", "type": "string" },
-                       { "name": "amount", "type": "double" } ],
-          "invariant": { "columns": ["amount"], "syntax": "cs", "predicate": "a => a >= 0" },
-          "source": { "kind": "sqlite", "asset": "Shop.sqlite",
-                      "query": "SELECT region, amount FROM orders" } } ]
-      """.utf8), of: .tables(id))
     let (workbook, problems) = try WorkbookBundle(bundle.root).workbook()
     #expect(problems.isEmpty)
+    #expect(workbook.settings.locale == "de_CH")
+    #expect(workbook.programs.map(\.name) == ["Rates"])
     #expect(workbook.programs[0].source == "(define r 2)")
-    let sheet = try #require(workbook[sheet: id])
-    #expect(sheet.cells[CellPosition(column: 1, row: 1)] ==
-              Cell(.formula("sum(self.Sales.amount)", syntax: .cs), style: CellStyle(size: 9)))
-    #expect(sheet.tables[0].source == .sqliteQuery(asset: "Shop.sqlite",
-                                                   query: "SELECT region, amount FROM orders"))
+    let data = try #require(workbook[sheet: id])
+    #expect(data.name == "Data" && data.isPopulated)
+    #expect(data.cells == [
+      CellPosition(column: 0, row: 0): Cell(.value(CellValue("Total")),
+                                            style: CellStyle(bold: true)),
+      CellPosition(column: 1, row: 0): Cell(.formula("1+1", syntax: .cs)),
+      CellPosition(column: 0, row: 1): Cell(try CellContent(input: "@(-3 a 1/3 2.5)"))
+    ])
   }
 
   // MARK: - Partial writes
@@ -249,11 +227,11 @@ struct WorkbookBundleTests {
     #expect(before.keys == after.keys)
     #expect(before.allSatisfy { after[$0.key] === $0.value })
     let id = workbook.sheets[1].id
-    workbook.sheets[1].cells[CellPosition(column: 0, row: 0)] = Cell(.datum("1"))
+    workbook.sheets[1].cells[CellPosition(column: 0, row: 0)] = Cell(.value(CellValue(1)))
     let original = bundle
-    try bundle.update([.cells(id)], from: workbook)
+    try bundle.update([.sheet(id)], from: workbook)
     after = self.files(bundle.root)
-    #expect(before.filter { after[$0.key] !== $0.value }.map(\.key) == ["sheets/\(id)/cells.jsonl"])
+    #expect(before.filter { after[$0.key] !== $0.value }.map(\.key) == ["sheets/\(id)/sheet.pb"])
     // The bundle is a value
     #expect(self.files(original.root).allSatisfy { before[$0.key] === $0.value })
   }
@@ -293,7 +271,7 @@ struct WorkbookBundleTests {
     workbook.programs[0].syntax = .cs
     workbook.sheets[0].initializer.syntax = .cs
     let id = workbook.sheets[0].id
-    try bundle.update([.program(workbook.programs[0].id), .sheetInfo(id), .sheetInitializer(id)],
+    try bundle.update([.program(workbook.programs[0].id), .sheet(id), .sheetInitializer(id)],
                       from: workbook)
     #expect(!self.files(bundle.root).keys.contains { $0.hasSuffix(".scm") })
     #expect(self.withoutSizes(try WorkbookBundle(bundle.root).workbook().workbook) == workbook)
@@ -360,21 +338,11 @@ struct WorkbookBundleTests {
     let workbook = try self.makeWorkbook()
     let id = workbook.sheets[0].id
     var bundle = try self.makeBundle(workbook)
-    func add(_ member: String, to part: WorkbookBundle.Part) throws {
-      let text = try self.text(part, bundle)
-      let start = try #require(text.firstIndex(of: "{"))
-      let changed = text[...start] + member + "," + text[text.index(after: start)...]
-      try bundle.setData(Data(changed.utf8), of: part)
+    // Field 1000 with the value 7, which no message has
+    let field = Data([0xC0, 0x3E, 0x07])
+    for part in [WorkbookBundle.Part.manifest, .sheet(id)] {
+      try bundle.setData(bundle.data(of: part) + field, of: part)
     }
-    try add(#""future": [1.0, {"b": 1, "a": 2}]"#, to: .manifest)
-    try add(#""future": true"#, to: .sheetInfo(id))
-    try add(#""future": "x""#, to: .tables(id))
-    let cells = try self.text(.cells(id), bundle)
-      .replacingOccurrences(of: #"{"t":"#, with: #"{"future":1,"t":"#)
-    try bundle.setData(Data(cells.utf8), of: .cells(id))
-    let format = try self.text(.manifest, bundle)
-      .replacingOccurrences(of: #""version": 1"#, with: #""hint": "y", "version": 7"#)
-    try bundle.setData(Data(format.utf8), of: .manifest)
     bundle = try self.replacing("sheets/\(id)/charts.json", with: Data("[]".utf8), in: bundle)
     bundle = try self.replacing("future/a.bin", with: Data([1]), in: bundle)
 
@@ -383,13 +351,9 @@ struct WorkbookBundleTests {
     try bundle.update(WorkbookBundle.Part.all(of: read), from: read,
                       assets: WorkbookBundleTests.assets)
     #expect(try WorkbookBundle(bundle.root).workbook().workbook == read)
-    let manifest = try JSONValue(parsing: bundle.data(of: .manifest)).object
-    #expect(manifest?["future"]?.compactText == #"[1.0,{"b":1,"a":2}]"#)
-    #expect(manifest?["format"]?.object?["hint"] == .string("y"))
-    #expect(manifest?["format"]?.object?["version"] == JSONValue(1))
-    #expect(try self.text(.sheetInfo(id), bundle).contains(#""future": true"#))
-    #expect(try self.text(.tables(id), bundle).contains(#""future": "x""#))
-    #expect(try self.text(.cells(id), bundle).contains(#""future":1"#))
+    for part in [WorkbookBundle.Part.manifest, .sheet(id)] {
+      #expect(try bundle.data(of: part).suffix(3) == field)
+    }
     let files = self.files(bundle.root)
     #expect(files["sheets/\(id)/charts.json"]?.regularFileContents == Data("[]".utf8))
     #expect(files["future/a.bin"]?.regularFileContents == Data([1]))
@@ -399,31 +363,34 @@ struct WorkbookBundleTests {
 
   @Test func newerFormatsAreRefused() throws {
     let bundle = try self.makeBundle(Workbook())
-    let text = try self.text(.manifest, bundle)
-      .replacingOccurrences(of: #""minimumReader": 1"#, with: #""minimumReader": 2"#)
-      .replacingOccurrences(of: WorkbookManifest.generatorName, with: "LispSheets 9.1")
+    var message = try ProtoWorkbook(reading: bundle.data(of: .manifest))
+    message.version = 2
+    message.minimumReader = 2
+    message.generator = "LispSheets 9.1"
     let error = WorkbookBundle.BundleError.newerFormat(version: 2, generator: "LispSheets 9.1")
     #expect(throws: error) {
-      try self.replacing("workbook.json", with: Data(text.utf8), in: bundle)
+      try self.replacing("workbook.pb", with: message.data, in: bundle)
     }
+    // A newer version that this one can read
+    message.minimumReader = 1
+    _ = try self.replacing("workbook.pb", with: message.data, in: bundle)
   }
 
   @Test func damagedManifestsAreRefused() throws {
     let bundle = try self.makeBundle(Workbook())
     #expect(throws: WorkbookBundle.BundleError.notAWorkbook) {
-      try self.replacing("workbook.json", with: nil, in: bundle)
+      try self.replacing("workbook.pb", with: nil, in: bundle)
     }
     #expect(throws: WorkbookBundle.BundleError.notAWorkbook) {
       try WorkbookBundle(FileWrapper(regularFileWithContents: Data()))
     }
-    #expect(throws: WorkbookBundle.BundleError.self) {
-      try self.replacing("workbook.json", with: Data("{".utf8), in: bundle)
-    }
     // Identifiers are used as file names
-    let text = #"{"format":{"version":1,"minimumReader":1},"initializer":{"id":"p-1","name":"","# +
-      #""syntax":"cs"},"programs":[],"libraries":[],"sheets":["../x"]}"#
-    #expect(throws: WorkbookBundle.BundleError.self) {
-      try self.replacing("workbook.json", with: Data(text.utf8), in: bundle)
+    var message = try ProtoWorkbook(reading: bundle.data(of: .manifest))
+    message.sheets = ["../x"]
+    for data in [Data("{".utf8), Data(), message.data] {
+      #expect(throws: WorkbookBundle.BundleError.self) {
+        try self.replacing("workbook.pb", with: data, in: bundle)
+      }
     }
   }
 
@@ -431,8 +398,8 @@ struct WorkbookBundleTests {
     let workbook = try self.makeWorkbook()
     let id = workbook.sheets[0].id
     let garbage = Data([0x7B, 0xFF])
-    let parts: [WorkbookBundle.Part] = [.sheetInfo(id), .cells(id), .styles(id), .tables(id),
-                                        .sheetInitializer(id), .program(workbook.programs[0].id),
+    let parts: [WorkbookBundle.Part] = [.sheet(id), .sheetInitializer(id),
+                                        .program(workbook.programs[0].id),
                                         .library(workbook.libraries[0].id)]
     for part in parts {
       var bundle = try self.makeBundle(workbook)
@@ -450,11 +417,9 @@ struct WorkbookBundleTests {
       let again = try WorkbookBundle(bundle.root).workbook()
       #expect(again.problems.map(\.part) == [part])
       #expect(again.workbook.sheets[1].name == "Changed")
-      if part != .sheetInfo(id) {
-        #expect(throws: (any Error).self) {
-          if case .program = part { throw JSONError("") }
-          if case .library = part { throw JSONError("") }
-          _ = try bundle.sheet(id)
+      if WorkbookBundle.Part.all(ofSheet: id).contains(part) {
+        #expect(throws: WorkbookBundle.BundleError.self) {
+          try bundle.sheet(id)
         }
       }
       // The user decides to replace the damaged part
@@ -464,37 +429,19 @@ struct WorkbookBundleTests {
     }
   }
 
-  @Test func stylesAreNotLostWhenTheirFileIsDamaged() throws {
-    let workbook = try self.makeWorkbook()
-    let id = workbook.sheets[0].id
-    var bundle = try self.makeBundle(workbook)
-    let styles = try bundle.data(of: .styles(id))
-    try bundle.setData(Data("?".utf8), of: .styles(id))
-    var read = try bundle.workbook().workbook
-    let new = CellPosition(column: 5, row: 5)
-    read.sheets[0].cells[new] = Cell(style: CellStyle(bold: true))
-    try bundle.update([.cells(id)], from: read)
-    #expect(try bundle.sheetIgnoringStyles(id).cells[new]?.style == CellStyle(bold: true))
-    // When the file is repaired, all cells have their styles again
-    try bundle.setData(styles, of: .styles(id))
-    var expected = workbook.sheets[0]
-    expected.cells[new] = Cell(style: CellStyle(bold: true))
-    #expect(try bundle.sheet(id) == expected)
-  }
-
   @Test func missingParts() throws {
     let workbook = try self.makeWorkbook()
     let id = workbook.sheets[0].id
     var bundle = try self.makeBundle(workbook)
-    bundle.remove(.cells(id))
+    bundle.remove(.sheet(id))
     bundle.remove(.program(workbook.programs[0].id))
     let (read, problems) = try bundle.workbook()
     #expect(Set(problems) == [
-      WorkbookBundle.BundleProblem(part: .cells(id), kind: .missing),
+      WorkbookBundle.BundleProblem(part: .sheet(id), kind: .missing),
       WorkbookBundle.BundleProblem(part: .program(workbook.programs[0].id), kind: .missing)
     ])
     #expect(read.damagedParts.isEmpty)
-    #expect(throws: WorkbookBundle.BundleError.missingPart(.cells(id))) {
+    #expect(throws: WorkbookBundle.BundleError.missingPart(.sheet(id))) {
       try bundle.sheet(id)
     }
   }
@@ -545,19 +492,11 @@ struct WorkbookBundleTests {
     for row in 0..<10_000 {
       for column in 0..<10 {
         sheet.cells[CellPosition(column: column, row: row)] =
-          Cell(.datum(String(row * column)), style: column == 0 ? CellStyle(bold: true) : nil)
+          Cell(.value(CellValue(row * column)), style: column == 0 ? CellStyle(bold: true) : nil)
       }
     }
     workbook.sheets = [sheet]
     let read = try WorkbookBundle(self.makeBundle(workbook).root).sheet(sheet.id)
     #expect(read == sheet)
-  }
-}
-
-private extension WorkbookBundle {
-
-  /// Reads a sheet whose styles are damaged.
-  func sheetIgnoringStyles(_ id: SheetID) throws -> WorkbookSheet {
-    return try #require(try self.workbook().workbook[sheet: id])
   }
 }

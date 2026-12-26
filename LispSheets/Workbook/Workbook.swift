@@ -7,7 +7,7 @@ import Foundation
 @preconcurrency import LispKitCS
 
 ///
-/// The content of a workbook document: plain values without references into the interpreter.
+/// The content of a workbook document: values that belong to no interpreter.
 /// `WorkbookBundle` reads and writes it.
 ///
 /// Many of the types have a property `unknown`. It holds the content of the file which this
@@ -37,7 +37,7 @@ nonisolated struct Workbook: Hashable, Sendable {
   /// workbook is saved. To replace such a part, remove it from this set.
   var damagedParts: Set<WorkbookBundle.Part> = []
 
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   subscript(sheet id: SheetID) -> WorkbookSheet? {
     return self.sheets.first { $0.id == id }
@@ -126,7 +126,7 @@ nonisolated struct WorkbookProgram: Identifiable, Hashable, Sendable {
   var name: String
   var syntax: CSSyntax
   var source: String
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   init(id: ProgramID = ProgramID(), name: String, syntax: CSSyntax = .cs, source: String = "") {
     self.id = id
@@ -167,7 +167,7 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
   /// Has the procedure `populate` of the initializer run successfully?
   var isPopulated = false
   var tables: [TableDefinition] = []
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 
   init(id: SheetID = SheetID(), name: String) {
     self.id = id
@@ -193,7 +193,6 @@ nonisolated struct SheetLayout: Hashable, Sendable {
   var rowHeights: [Int: Double] = [:]
   var frozenColumns = 0
   var frozenRows = 0
-  var unknown = JSONObject()
 }
 
 ///
@@ -203,7 +202,6 @@ nonisolated struct SheetStyles: Hashable, Sendable {
   var sheet = CellStyle()
   var columns: [Int: CellStyle] = [:]
   var rows: [Int: CellStyle] = [:]
-  var unknown = JSONObject()
 }
 
 nonisolated struct WorkbookSettings: Hashable, Sendable {
@@ -219,7 +217,7 @@ nonisolated struct WorkbookSettings: Hashable, Sendable {
   var locale: String? = nil
   var style = CellStyle()
   var tableRefresh = TableRefresh.automatic
-  var unknown = JSONObject()
+  var unknown = UnknownFields()
 }
 
 // MARK: - Results

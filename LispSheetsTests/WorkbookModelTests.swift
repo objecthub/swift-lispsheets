@@ -125,7 +125,7 @@ struct WorkbookModelTests {
     let model = try await self.makeModel([("A1", "=1 / 0")])
     await model.waitUntilIdle()
     #expect(try self.state("A1", model)?.error != nil)
-    #expect(throws: FormulaError.self) {
+    #expect(throws: InputError.self) {
       try self.set("A1", "=1 +", model)
     }
     #expect(try self.input("A1", model) == "=1 / 0")
@@ -181,12 +181,12 @@ struct WorkbookModelTests {
   @Test func stylesStayWhenTheContentChanges() async throws {
     var sheet = WorkbookSheet(name: "Data")
     let a1 = try self.position("A1")
-    sheet.cells[a1] = Cell(.image(asset: "x.png"), style: CellStyle(bold: true))
+    sheet.cells[a1] = Cell(.value(CellValue("x")), style: CellStyle(bold: true))
     let model = try await self.makeModel()
     try model.addSheet(sheet)
     try model.setCell("5", at: a1, sheet: sheet.id)
     #expect(model.workbook[sheet: sheet.id]?.cells[a1] ==
-              Cell(.datum("5"), style: CellStyle(bold: true)))
+              Cell(.value(CellValue(5)), style: CellStyle(bold: true)))
     try model.setCell("", at: a1, sheet: sheet.id)
     #expect(model.workbook[sheet: sheet.id]?.cells[a1] == Cell(style: CellStyle(bold: true)))
     #expect(model.state(of: a1, sheet: sheet.id) == nil)
@@ -198,12 +198,12 @@ struct WorkbookModelTests {
     var workbook = Workbook()
     let sheet = WorkbookSheet(name: "Data")
     workbook.sheets = [sheet]
-    workbook.damagedParts = [.cells(sheet.id)]
+    workbook.damagedParts = [.sheet(sheet.id)]
     let model = WorkbookModel(opening: workbook, codeTrust: try self.makeTrust())
-    #expect(throws: WorkbookModel.ModelError.damaged(.cells(sheet.id))) {
+    #expect(throws: WorkbookModel.ModelError.damaged(.sheet(sheet.id))) {
       try self.set("A1", "1", model)
     }
-    await #expect(throws: WorkbookModel.ModelError.damaged(.cells(sheet.id))) {
+    await #expect(throws: WorkbookModel.ModelError.damaged(.sheet(sheet.id))) {
       try await model.apply(.insertRows(at: 0, count: 1), toSheet: sheet.id)
     }
   }
@@ -249,7 +249,7 @@ struct WorkbookModelTests {
   @Test func stoppedFormulasAreSkipped() async throws {
     let model = try await self.makeModel()
     await model.waitUntilIdle()
-    try self.set("A1", "#=" + WorkbookModelTests.endless, model)
+    try self.set("A1", "@=" + WorkbookModelTests.endless, model)
     #expect(model.activity == .calculating)
     // The change interrupts the endless formula, which is then computed again
     try self.set("A2", "=1 + 2", model)
@@ -299,6 +299,36 @@ struct WorkbookModelTests {
     undoManager.groupsByEvent = false
     model.undoManager = undoManager
     return undoManager
+  }
+
+  /// The text for editing a cell is kept, but must never be the one of another content.
+  @Test func inputsFollowTheWorkbook() async throws {
+    let model = try await self.makeModel([("A1", "1e5"), ("A2", "@(1 2)")])
+    let undoManager = self.makeUndoManager(model)
+    let (a1, a2) = (try self.position("A1"), try self.position("A2"))
+    let sheet = model.workbook.sheets[0].id
+    func inputs() -> [String?] {
+      // Asking twice returns the text that was kept
+      return [a1, a1, a2, a2].map { model.input(at: $0, sheet: sheet) }
+    }
+    #expect(inputs() == ["1e5", "1e5", "@(1 2)", "@(1 2)"])
+    try await self.step(undoManager) {
+      try model.setContent(.value(CellValue("1e5")), at: a2, sheet: sheet)
+    }
+    #expect(inputs() == ["1e5", "1e5", "'1e5", "'1e5"])
+    undoManager.undo()
+    #expect(inputs() == ["1e5", "1e5", "@(1 2)", "@(1 2)"])
+    try await self.step(undoManager) {
+      try await model.apply(.insertRows(at: 0, count: 1), toSheet: sheet)
+    }
+    #expect(inputs() == [nil, nil, "1e5", "1e5"])
+    try await self.step(undoManager) {
+      let other = try model.addSheet(named: "Other")
+      #expect(model.input(at: a2, sheet: sheet) == "1e5")
+      #expect(model.input(at: a2, sheet: other) == nil)
+    }
+    model.reload(Workbook())
+    #expect(model.input(at: a2, sheet: sheet) == nil)
   }
 
   @Test func undoesChangesOfCells() async throws {
@@ -409,7 +439,7 @@ struct WorkbookModelTests {
     await model.waitUntilIdle()
     // Other values, but the same code
     var changed = foreign
-    changed.sheets[0].cells[try self.position("A1")] = Cell(.datum("5"))
+    changed.sheets[0].cells[try self.position("A1")] = Cell(.value(CellValue(5)))
     model.reload(changed)
     #expect(model.isTrusted)
     await model.waitUntilIdle()
@@ -430,7 +460,7 @@ struct WorkbookModelTests {
     workbook.initializer.syntax = .lispkit
     workbook.initializer.source = "(display \"ran\")"
     var sheet = WorkbookSheet(name: "Data")
-    sheet.cells[try self.position("A1")] = Cell(.datum("1"))
+    sheet.cells[try self.position("A1")] = Cell(.value(CellValue(1)))
     sheet.cells[try self.position("B1")] = Cell(.formula("A1 + 1", syntax: .cs))
     workbook.sheets = [sheet]
     return workbook
@@ -489,7 +519,7 @@ struct WorkbookModelTests {
     }
     // Values are no code
     var changed = foreign
-    changed.sheets[0].cells[try self.position("A1")] = Cell(.datum("2"))
+    changed.sheets[0].cells[try self.position("A1")] = Cell(.value(CellValue(2)))
     let third = open(changed)
     #expect(third.isTrusted)
     // The user's own changes are remembered when the workbook is saved
