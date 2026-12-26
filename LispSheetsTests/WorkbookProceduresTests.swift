@@ -59,7 +59,7 @@ struct WorkbookProceduresTests {
   private func run(_ body: String,
                    _ cells: [String: String] = [:]) async throws -> WorkbookModel {
     let model = try await self.makeModel(
-      try self.makeWorkbook(cells, initializer: "(define-command \"Test\" (lambda () \(body)))"))
+      try self.makeWorkbook(cells, initializer: "(add-command! \"Test\" (lambda () \(body)))"))
     #expect(model.outcome.sheets.values.compactMap(\.error) == [])
     try await self.runCommand(model)
     return model
@@ -139,7 +139,7 @@ struct WorkbookProceduresTests {
     "(range-set! #f \"A1:B2\" '((1 2)))", "(range-fill! #f \"A*\" 1)",
     "(cell-formula-set! #f \"A1\" \"1 +\")", "(cell-style-update! #f \"A1\" '((bald . #t)))",
     "(cell-style-update! #f \"A1\" '((color . \"red\")))", "(rows-insert! #f -1)",
-    "(asset-read \"x\")", "(table-refresh! #f \"T\")", "(define-command \"x\" (lambda () 1))"
+    "(asset-read \"x\")", "(table-refresh! #f \"T\")", "(add-command! \"x\" (lambda () 1))"
   ])
   func reportsErrors(_ code: String) async throws {
     let model = try await self.run("(cell-set! #f \"B1\" 2) \(code)", ["A1": "1", "B1": "1"])
@@ -251,13 +251,13 @@ struct WorkbookProceduresTests {
   @Test func programsReadTables() async throws {
     var workbook = try self.makeWorkbook(["A1": "n", "A2": "1", "A3": "-2", "A4": "3"],
                                          initializer: """
-      (define-command "Test"
+      (add-command! "Test"
         (lambda ()
           (cell-set! #f "C1" (list (table-names #f) (table-schema #f "T")
                                    (table-valid? #f "T") (table-invalid-rows #f "T")))))
-      (define-command "Change"
+      (add-command! "Change"
         (lambda () (cell-set! #f "A3" 2)))
-      (define-command "Change and read"
+      (add-command! "Change and read"
         (lambda () (cell-set! #f "A3" -2) (table-valid? #f "T")))
       """)
     workbook.sheets[0].cells[try self.position("D1")] =
@@ -281,6 +281,27 @@ struct WorkbookProceduresTests {
     #expect(try self.text("D1", model) == "#t")
   }
 
+  @Test func commandsRefreshTables() async throws {
+    var workbook = try self.makeWorkbook(["A1": "=sum(self.T.n)"], initializer: """
+      (define count 0)
+      (define (count-table) (make-table '("n") (list (list count))))
+      (add-command! "Count" (lambda () (set! count (+ count 1))))
+      (add-command! "Refresh" (lambda () (table-refresh! #f "T")))
+      """)
+    workbook.sheets[0].tables = [
+      TableDefinition(name: "T", source: .program("(count-table)", syntax: .lispkit))
+    ]
+    let model = try await self.makeModel(workbook)
+    #expect(try self.text("A1", model) == "0")
+    // The app does not know that the table depends on a variable
+    try await self.runCommand(model)
+    #expect(try self.text("A1", model) == "0")
+    try await self.runCommand(model, 1)
+    #expect(model.commandError == nil)
+    #expect(try self.text("A1", model) == "1")
+    #expect(model.undoManager?.canUndo == false)
+  }
+
   @Test func programsReadAssets() throws {
     var workbook = try self.makeWorkbook(["A1": "@=(asset-names)",
                                           "A2": "@=(utf8->string (asset-read \"a.txt\"))",
@@ -302,7 +323,7 @@ struct WorkbookProceduresTests {
     let model = try await self.makeModel(try self.makeWorkbook(
       ["A1": "@=(cell-set! #f \"B1\" 1)", "A2": "@=(write-b1)"], initializer: """
         (define (write-b1) (cell-set! #f "B1" 2))
-        (define-command "Test" (lambda () (cell-ref #f 0 1)))
+        (add-command! "Test" (lambda () (cell-ref #f 0 1)))
         (cell-set! #f "B1" 3)
         """))
     let id = model.workbook.sheets[0].id
@@ -350,10 +371,10 @@ struct WorkbookProceduresTests {
 
   @Test func commandsBelongToTheWorkbookOrToASheet() async throws {
     var workbook = try self.makeWorkbook(
-      initializer: "(define-command \"Mark\" (lambda () (cell-set! #f \"A1\" \"sheet\")))")
+      initializer: "(add-command! \"Mark\" (lambda () (cell-set! #f \"A1\" \"sheet\")))")
     workbook.initializer.syntax = .lispkit
     workbook.initializer.source =
-      "(define-command \"Mark\" (lambda () (cell-set! #f \"A1\" \"workbook\")))"
+      "(add-command! \"Mark\" (lambda () (cell-set! #f \"A1\" \"workbook\")))"
     let model = try await self.makeModel(workbook)
     let ids = model.workbook.sheets.map(\.id)
     #expect(model.commands == [WorkbookCommand(name: "Mark", sheet: nil),
@@ -372,7 +393,7 @@ struct WorkbookProceduresTests {
   @Test func stoppedCommandsChangeNothing() async throws {
     let model = try await self.makeModel(try self.makeWorkbook(["A1": "1", "B1": "=A1"],
                                                                initializer: """
-      (define-command "Endless"
+      (add-command! "Endless"
         (lambda () (cell-set! #f "A1" 2) (let loop () (loop))))
       """))
     let command = try #require(model.commands.first)
@@ -393,7 +414,7 @@ struct WorkbookProceduresTests {
   @Test func changesOfTheUserWinAgainstCommands() async throws {
     let model = try await self.makeModel(try self.makeWorkbook(["A1": "1", "B1": "=A1"],
                                                                initializer: """
-      (define-command "Slow"
+      (add-command! "Slow"
         (lambda ()
           (cell-set! #f "A1" 2)
           (let loop ((i 0)) (if (< i 1000000) (loop (+ i 1))))))

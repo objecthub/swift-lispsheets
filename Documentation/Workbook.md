@@ -10,7 +10,7 @@ Only two kinds of programs can use the procedures whose names end with `!`:
 
 - the procedure `populate` of a sheet, which the initializer of the sheet can define. It is called
   once, with the sheet as its argument, to fill a new sheet.
-- commands, which initializers define with `define-command`, and which the user starts from the menu
+- commands, which initializers define with `add-command!`, and which the user starts from the menu
   Commands
 
 For all other code, i.e. formulas, invariants, programs of tables and the top level of initializers,
@@ -25,7 +25,7 @@ single undo step. If the program fails or is stopped, nothing changes.
   (range-style-update! sheet "A1:B1" '((bold . #t) (background . "#DDEBF7")))
   (cell-formula-set! sheet "B2" "sum(self.Sales.amount)"))
 
-(define-command "Mark large totals"
+(add-command! "Mark large totals"
   (lambda ()
     (if (> (cell-ref #f 1 1) 1000)
         (cell-style-update! #f "B2" '((color . "#C00000"))))))
@@ -132,6 +132,6 @@ region of a sheet without an invariant and without formulas that have to be comp
 
 ## Commands
 
-`(define-command name procedure)` adds a command to the menu Commands. _procedure_ has no parameters.
+`(add-command! name procedure)` adds a command to the menu Commands. _procedure_ has no parameters.
 Only initializers, and the programs that they load, can define commands. The commands of a sheet are
 only in the menu while this sheet is selected.

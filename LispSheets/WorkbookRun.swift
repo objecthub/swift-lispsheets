@@ -9,7 +9,7 @@ import LispKitCS
 
 ///
 /// A command in the menu, defined by the initializer of the workbook or of a sheet with
-/// `define-command`
+/// `add-command!`
 ///
 nonisolated struct WorkbookCommand: Hashable, Sendable {
   /// Unique among the commands of the workbook and of each sheet

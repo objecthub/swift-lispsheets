@@ -306,7 +306,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   }
 
   /// Adds a command, or replaces the one with the same name. Only initializers can do this.
-  func defineCommand(_ name: String, _ procedure: Procedure) throws {
+  func addCommand(_ name: String, _ procedure: Procedure) throws {
     let command: WorkbookCommand
     switch self.definitionScope {
       case .workbook:

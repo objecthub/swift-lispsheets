@@ -74,7 +74,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("asset-names", self.assetNames))
     self.define(Procedure("asset-exists?", self.assetExists))
     self.define(Procedure("asset-read", self.assetRead))
-    self.define(Procedure("define-command", self.defineCommand))
+    self.define(Procedure("add-command!", self.addCommand))
   }
 
   // MARK: - Arguments
@@ -590,12 +590,12 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
 
   // MARK: - Commands
 
-  private func defineCommand(_ name: Expr, _ procedure: Expr) throws -> Expr {
+  private func addCommand(_ name: Expr, _ procedure: Expr) throws -> Expr {
     let title = try name.asString()
     guard !title.allSatisfy(\.isWhitespace) else {
       throw self.failure("$0 cannot be the name of a command", name)
     }
-    try self.engine().defineCommand(title, procedure.asProcedure())
+    try self.engine().addCommand(title, procedure.asProcedure())
     return .void
   }
 }

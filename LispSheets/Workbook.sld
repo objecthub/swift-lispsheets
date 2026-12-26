@@ -22,7 +22,7 @@
           ;; Assets
           asset-names asset-exists? asset-read
           ;; Commands
-          define-command)
+          add-command!)
 
   (import (lispkit base)
           (lispkit data-frame)

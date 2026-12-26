@@ -446,7 +446,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `asset-read`; not implemented yet: `asset-path`, `asset-write!`, `asset-delete!` |
-| Commands | `define-command` (a name for the menu and a procedure without arguments), only in initializers |
+| Commands | `add-command!` (a name for the menu and a procedure without arguments), only in initializers |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
 they cannot create, change or delete table definitions.
@@ -466,7 +466,7 @@ sheet.
   (range-style-update! sheet "A1:B1" '((bold . #t) (background . "#DDEBF7")))
   (cell-formula-set! sheet "B2" "sum(self.Sales.amount)"))
 
-(define-command "Mark large totals"
+(add-command! "Mark large totals"
   (lambda ()
     (if (> (cell-ref #f 1 1) 1000)
         (cell-style-update! #f "B2" '((color . "#C00000"))))))
@@ -532,8 +532,27 @@ Open questions:
    Suggestion: not at first; it can be added as an optional second argument later.
 4. **New sheets.** A loop in the workbook's initializer does not reach sheets that the user adds
    later, until the programs run again. Suggestion: accept this at first.
-5. **Commands.** `define-command` is a procedure, too, so its name has the same problem. Suggestion:
-   rename it to `add-command!`.
+
+### Managing commands (proposal)
+
+*This section is a proposal for discussion. Only `add-command!` without a sheet, called by an
+initializer, is implemented.*
+
+Commands get procedures like those for change handlers. The name of a command is its identity, so
+adding a command with a name that exists replaces it.
+
+| Procedure | Description |
+| --- | --- |
+| `(add-command! name proc [sheet])` | Adds or replaces a command |
+| `(commands [sheet])` | An association list of names and procedures, in the order of the menu |
+| `(remove-command! name [sheet])` | Removes a command. Returns `#f` if there is none with this name |
+
+- **Level.** With a sheet, they apply to the commands of this sheet. Without one, they apply to the
+  level of the running program: the workbook for its initializer and its commands, otherwise the
+  sheet to which the program belongs.
+- **Who can call them.** As for handlers: initializers and programs that may write; `commands` can be
+  called by all code. So a command can add others or remove itself, e.g. after a setup.
+- **Lifetime.** As for handlers: commands are not saved, and Run Programs starts without any.
 
 ### Programs and asset files
 
