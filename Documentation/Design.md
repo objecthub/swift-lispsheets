@@ -26,6 +26,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Editing the records of CSV and SQLite tables in the app | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Buttons and a console for commands | Not implemented |
+| Change handlers | Proposal, see [below](#change-handlers-proposal) |
 | Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
 | Styles | Shown in the grid and written by programs; not editable in the app |
 
@@ -470,6 +471,52 @@ sheet.
     (if (> (cell-ref #f 1 1) 1000)
         (cell-style-update! #f "B2" '((color . "#C00000"))))))
 ```
+
+### Change handlers (proposal)
+
+*This section is a proposal for discussion. Nothing of it is decided or implemented.*
+
+Formulas and tables already follow changed cells, but they cannot write. A change handler is a
+procedure that may write and that the app calls after the user has changed cells, for example to
+enter the date in column C when someone fills in column B. Initializers define it, like commands:
+
+```scheme
+(define-change-handler "B*"
+  (lambda (cells)
+    (for-each (lambda (cell)
+                (cell-set! #f (cell-id #f 2 (cell-id-row cell)) (date-time)))
+              cells)))
+```
+
+Proposed rules:
+
+- **What triggers it.** The user changes the content of cells in the range: by typing, clearing and,
+  once the app has it, pasting. New results of formulas, changed styles, inserted or deleted rows and
+  columns, undo and redo do not trigger it.
+- **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
+  cannot call each other endlessly.
+- **One call per edit.** The handler gets a list of the changed cells in its range. If several
+  handlers match, they run in the order of their definition.
+- **Level.** A handler of a sheet belongs to that sheet. A handler of the workbook applies to all
+  sheets, and the changed sheet is the current sheet.
+- **Writing.** A handler can do what a command can, with the same limits.
+- **Undo.** The edit and everything that its handlers write are one undo step.
+- **Errors.** If a handler fails or is stopped, the writes of all handlers of this edit are
+  discarded. The edit stays, and the app shows the error.
+- **Trust.** Handlers do not run in a workbook that is not trusted.
+
+Open questions:
+
+1. **Typing while a handler runs.** Cells cannot be edited while a program writes. For handlers, this
+   would interrupt typing after each edit. Suggestion: the app accepts the next edits, and applies
+   them when the handler has ended.
+2. **Moved ranges.** The range is text in a program, so it does not follow when the user inserts or
+   deletes rows or columns. Suggestion: accept this, as for all other references in programs, and
+   recommend whole columns.
+3. **Old contents.** Should the handler also get what the cells contained before the edit?
+   Suggestion: not at first; it can be added as an optional second argument later.
+4. **The name.** `define-change-handler` matches `define-command`. Alternatives: `on-change`,
+   `define-trigger`.
 
 ### Programs and asset files
 
