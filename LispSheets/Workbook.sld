@@ -1,0 +1,57 @@
+;;; LispSheets Workbook Library
+;;;
+;;; Library `(lispsheets workbook)` gives code access to the workbook to which it belongs, beyond
+;;; reading cells and tables, which `(lispkit cs)` provides. `WorkbookProcedures.swift` registers
+;;; it and defines its native part. Documentation/Workbook.md describes the procedures.
+
+(define-library (lispsheets workbook)
+
+  (export ;; Workbook
+          workbook-sheets workbook-sheet
+          ;; Cells
+          cell-set! cell-clear! cell-formula cell-formula-set! cell-input cell-input-set!
+          ;; Ranges
+          range-set! range-clear! range-fill!
+          ;; Rows and columns
+          rows-insert! rows-delete! columns-insert! columns-delete!
+          column-width column-width-set! row-height row-height-set!
+          ;; Styles
+          cell-style cell-effective-style cell-style-set! cell-style-update! range-style-update!
+          ;; Tables
+          table-names table-schema table-valid? table-invalid-rows table-refresh!
+          ;; Assets
+          asset-names asset-exists? asset-read
+          ;; Commands
+          define-command)
+
+  (import (lispkit base)
+          (lispkit data-frame)
+          (only (lispkit cs) current-sheet table-ref)
+          (lispsheets workbook native))
+
+  (begin
+
+    ;; Tables are read with `table-ref`, so that formulas depend on them
+
+    (define (table-frame sheet name)
+      (table-ref (or sheet (current-sheet)) name))
+
+    ;; Returns the columns as an association list of names and types
+    (define (table-schema sheet name)
+      (let loop ((columns (data-frame-column-types (table-frame sheet name)))
+                 (schema '()))
+        (cond ((null? columns) (reverse schema))
+              ((equal? (caar columns) "valid?") (loop (cdr columns) schema))
+              (else (loop (cdr columns) (cons (car columns) schema))))))
+
+    ;; Returns the numbers of the rows that are not valid, counted from 0
+    (define (table-invalid-rows sheet name)
+      (let ((frame (table-frame sheet name)))
+        (let loop ((row (- (data-frame-row-count frame) 1))
+                   (rows '()))
+          (cond ((< row 0) rows)
+                ((data-frame-ref frame row "valid?") (loop (- row 1) rows))
+                (else (loop (- row 1) (cons row rows)))))))
+
+    (define (table-valid? sheet name)
+      (null? (table-invalid-rows sheet name)))))

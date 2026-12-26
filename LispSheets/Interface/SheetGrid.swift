@@ -124,7 +124,7 @@ struct SheetGrid: View {
   private func cells(_ columns: ClosedRange<Int>,
                      _ rows: ClosedRange<Int>,
                      _ geometry: GridGeometry) -> some View {
-    let style = self.model.workbook.settings.style
+    let settings = self.model.workbook.settings
     let selected = geometry.frame(of: self.selection)
     return ZStack(alignment: .topLeading) {
       Color.clear
@@ -134,10 +134,10 @@ struct SheetGrid: View {
           let pos = CellPosition(column: column, row: row)
           let frame = geometry.frame(of: pos)
           CellView(position: pos,
-                   content: self.sheet.cells[pos]?.content,
                    state: self.model.state(of: pos, sheet: self.sheet.id),
                    status: self.model.status(of: pos, sheet: self.sheet.id),
-                   style: self.sheet.effectiveStyle(at: pos, workbookStyle: style),
+                   style: self.sheet.effectiveStyle(at: pos, workbookStyle: settings.style),
+                   locale: settings.locale,
                    isSelected: pos == self.selection)
             .frame(width: frame.width, height: frame.height)
             .offset(x: frame.minX, y: frame.minY)
@@ -160,18 +160,19 @@ struct SheetGrid: View {
 }
 
 ///
-/// A single cell. Number and date formats, and borders, are not shown yet.
+/// A single cell
 ///
 private struct CellView: View {
   let position: CellPosition
-  let content: CellContent?
   let state: CellState?
   let status: WorkbookModel.Status
   let style: CellStyle
+  let locale: String?
   let isSelected: Bool
 
   var body: some View {
-    self.text
+    let text = self.formattedText
+    self.text(text)
       .font(self.font)
       .bold(self.style.bold ?? false)
       .italic(self.style.italic ?? false)
@@ -180,21 +181,32 @@ private struct CellView: View {
       .foregroundStyle(self.color)
       .lineLimit(self.style.wrap ?? false ? nil : 1)
       .padding(.horizontal, 4)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: self.alignment)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: self.alignment(text))
       .background(self.style.background.map { Color($0) } ?? .clear)
       .border(.separator.opacity(0.5), width: 0.5)
+      .overlay {
+        self.borders
+      }
       .clipped()
       .accessibilityElement()
       .accessibilityLabel(self.position.description)
-      .accessibilityValue(self.state?.error ?? self.state?.text ?? "")
+      .accessibilityValue(self.state?.error ?? text)
       .accessibilityAddTraits(self.isSelected ? [.isButton, .isSelected] : .isButton)
   }
 
-  private var text: Text {
+  /// The text of the value in the format of the cell
+  private var formattedText: String {
+    if let value = self.state?.value, let format = self.style.format,
+       let text = ValueFormatter.shared.text(value, format, locale: self.locale) {
+      return text
+    }
+    return self.state?.text ?? ""
+  }
+
+  private func text(_ text: String) -> Text {
     if self.state?.error != nil {
       return Text("#ERROR")
     }
-    let text = self.state?.text ?? ""
     if text.isEmpty && self.status != .current {
       return Text(self.status == .calculating ? "…" : "?")
     }
@@ -215,9 +227,8 @@ private struct CellView: View {
     return self.style.font.map { .custom($0, size: size) } ?? .system(size: size)
   }
 
-  private var alignment: Alignment {
+  private func alignment(_ text: String) -> Alignment {
     let horizontal: HorizontalAlignment
-    let text = self.state?.text ?? ""
     let isPlaceholder = self.state?.error != nil || text.isEmpty
     switch isPlaceholder ? .center : self.style.align {
       case .left:
@@ -242,13 +253,29 @@ private struct CellView: View {
   /// Numbers and dates are aligned to the right. Text is never a number, even if it looks like
   /// one.
   private var isNumber: Bool {
-    switch self.content {
-      case .value(let value, _):
-        return value.isNumber || value.date != nil
-      case .formula:
-        return self.state?.text.first?.isLetter == false && Double(self.state?.text ?? "") != nil
-      case .unavailable, nil:
-        return false
+    return self.state?.value != nil
+  }
+
+  @ViewBuilder
+  private var borders: some View {
+    if let borders = self.style.borders {
+      ZStack {
+        self.border(borders.top, .top)
+        self.border(borders.left, .leading)
+        self.border(borders.bottom, .bottom)
+        self.border(borders.right, .trailing)
+      }
+    }
+  }
+
+  @ViewBuilder
+  private func border(_ edge: CellBorders.Edge?, _ alignment: Alignment) -> some View {
+    if let edge {
+      let isVertical = alignment == .leading || alignment == .trailing
+      Rectangle()
+        .fill(edge.color.map { AnyShapeStyle(Color($0)) } ?? AnyShapeStyle(.primary))
+        .frame(width: isVertical ? edge.width : nil, height: isVertical ? nil : edge.width)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
     }
   }
 }
