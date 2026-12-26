@@ -216,11 +216,17 @@ struct SheetGrid: View {
     let isColumn = kind == .columns
     let width = isColumn ? SheetGrid.resizeHandleSize : self.rowHeaderWidth
     let height = isColumn ? SheetGrid.headerHeight : SheetGrid.resizeHandleSize
-    let drag = DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { drag in
+    // It starts immediately, since a single tap must not reach the names below the handle: it would
+    // change the selection, which may contain several columns
+    let drag = DragGesture(minimumDistance: 0, coordinateSpace: .global).onChanged { drag in
       let change = isColumn ? drag.translation.width : drag.translation.height
       let isSameDrag = self.resizing.map {
         $0.kind == kind && $0.index == index && $0.location == drag.startLocation
       } ?? false
+      guard isSameDrag || abs(change) >= 2 else {
+        self.resizing = nil
+        return
+      }
       var resizing = self.resizing
       if !isSameDrag {
         resizing = Resizing(kind: kind, index: index, location: drag.startLocation, start: size,
@@ -245,8 +251,7 @@ struct SheetGrid: View {
     return self.resizeMark(isColumn: isColumn)
       .frame(width: width, height: height)
       .contentShape(Rectangle())
-      // A single tap must not change the selection, which may contain several columns
-      .highPriorityGesture(drag.exclusively(before: taps.exclusively(before: TapGesture())))
+      .highPriorityGesture(drag.simultaneously(with: taps))
       .accessibilityHidden(true)
   }
 

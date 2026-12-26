@@ -72,10 +72,14 @@ struct WorkbookView: View {
   }
 
   /// What is shown at the side
-  private enum Panel {
+  private enum Panel: Identifiable {
     case programs
     case tables
     case format
+
+    var id: Self {
+      return self
+    }
   }
 
   /// How much the formula bar shows of a value that cannot be edited as text
@@ -101,6 +105,9 @@ struct WorkbookView: View {
 
   @State private var error: String? = nil
   @State private var panel: Panel? = nil
+  #if os(iOS)
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
   @State private var programDraft = ProgramDraft()
   @State private var reviewsCode = false
   @State private var showsProblems = true
@@ -123,15 +130,32 @@ struct WorkbookView: View {
       self.tabs
     }
     .inspector(isPresented: Binding {
-      self.panel != nil
+      self.panel != nil && !self.isCompact
     } set: { shows in
-      if !shows {
+      if !shows && !self.isCompact {
         self.panel = nil
       }
     }) {
-      self.panelView
+      self.panelView(self.panel)
         .inspectorColumnWidth(min: 280, ideal: 380, max: 700)
     }
+    #if os(iOS)
+    // An inspector is a sheet on an iPhone, too, but this sheet always has the full height
+    .sheet(item: Binding {
+      self.isCompact ? self.panel : nil
+    } set: { panel in
+      if self.isCompact {
+        self.panel = panel
+      }
+    }) { panel in
+      // The formatted cells should be visible, and can still be selected
+      self.panelView(panel)
+        .presentationDetents(panel == .format ? [.medium, .large] : [.large])
+        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        // Otherwise, the user could not scroll without covering the cells
+        .presentationContentInteraction(.scrolls)
+    }
+    #endif
     .onChange(of: self.focus) {
       self.focusChanged()
     }
@@ -271,9 +295,18 @@ struct WorkbookView: View {
     })
   }
 
+  /// There is no space for a panel at the side
+  private var isCompact: Bool {
+    #if os(iOS)
+    return self.sizeClass == .compact
+    #else
+    return false
+    #endif
+  }
+
   @ViewBuilder
-  private var panelView: some View {
-    switch self.panel {
+  private func panelView(_ panel: Panel?) -> some View {
+    switch panel {
       case .programs:
         ProgramsView(model: self.model, draft: self.programDraft, focus: self.$focus,
                      isEditable: self.isEditable) {
@@ -295,11 +328,6 @@ struct WorkbookView: View {
                      focus: self.$focus, isEditable: self.isEditable) {
             self.panel = nil
           }
-          #if os(iOS)
-          // The cells should be visible, and can still be selected
-          .presentationDetents([.medium, .large])
-          .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-          #endif
         } else {
           ContentUnavailableView("No Sheets", systemImage: "tablecells")
         }

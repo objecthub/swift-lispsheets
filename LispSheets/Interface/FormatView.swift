@@ -52,6 +52,7 @@ struct FormatView: View {
 
   #if os(iOS)
   @Environment(\.horizontalSizeClass) private var sizeClass
+  @State private var keyboardHeight: CGFloat = 0
   #endif
   /// The width of new borders; nil removes them
   @State private var borderWidth: Double? = 1
@@ -62,19 +63,7 @@ struct FormatView: View {
     let area = self.selection.styleArea
     let styles = self.sheet.effectiveStyles(in: area,
                                             workbookStyle: self.model.workbook.settings.style)
-    VStack(spacing: 0) {
-      #if os(iOS)
-      // On an iPhone, the panel covers the toolbar
-      if self.sizeClass == .compact {
-        HStack {
-          Text("Format")
-            .font(.headline)
-          Spacer()
-          Button("Done", action: self.close)
-        }
-        .padding([.top, .horizontal])
-      }
-      #endif
+    ScrollViewReader { proxy in
       Form {
         self.textSection(styles)
         self.cellSection(styles)
@@ -88,6 +77,41 @@ struct FormatView: View {
       }
       .formStyle(.grouped)
       .disabled(!self.isEditable)
+      #if os(iOS)
+      .safeAreaInset(edge: .top, spacing: 0) {
+        // On an iPhone, the panel covers the toolbar
+        if self.sizeClass == .compact {
+          HStack {
+            Text("Format")
+              .font(.headline)
+            Spacer()
+            Button("Done", action: self.close)
+          }
+          .padding()
+          .background(.bar)
+        }
+      }
+      // The form does not make room for the keyboard in a sheet that can have half the height
+      .contentMargins(.bottom, self.keyboardHeight, for: .scrollContent)
+      .onReceive(NotificationCenter.default.publisher(
+        for: UIResponder.keyboardWillChangeFrameNotification)) { notification in
+        let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect
+        self.keyboardHeight = self.sizeClass == .compact ? frame?.height ?? 0 : 0
+      }
+      .onReceive(NotificationCenter.default.publisher(
+        for: UIResponder.keyboardWillHideNotification)) { _ in
+        self.keyboardHeight = 0
+      }
+      .task(id: self.keyboardHeight) {
+        // The keyboard also makes the sheet larger, which takes a moment
+        if self.keyboardHeight > 0 && self.focus == .format,
+           (try? await Task.sleep(for: .seconds(0.4))) != nil {
+          withAnimation {
+            proxy.scrollTo(FormatField.id, anchor: .center)
+          }
+        }
+      }
+      #endif
     }
     .alert("The format could not be changed.",
            isPresented: Binding(get: { self.error != nil }, set: { _ in self.error = nil })) {
@@ -123,7 +147,7 @@ struct FormatView: View {
       self.picker("Font", font, options: self.fontOptions(font.value ?? nil)) { font in
         self.change { $0.font = font }
       }
-      HStack {
+      HStack(spacing: 8) {
         self.picker("Size", size, options: self.sizeOptions(size.value ?? nil)) { size in
           self.change { $0.size = size }
         }
@@ -384,8 +408,11 @@ struct FormatView: View {
                            _ property: WritableKeyPath<CellStyle, StyleColor?>,
                            _ styles: Set<CellStyle>) -> some View {
     let value = SharedValue(styles) { $0[keyPath: property] }
-    return ColorRow(title: title, color: value.value ?? nil, isMixed: value == .mixed) { color in
-      self.change(id: ColorID(property: property, area: self.selection.styleArea)) {
+    return ColorRow(title: title, color: value.value ?? nil, isMixed: value == .mixed,
+                    isBackground: property == \.background) { color in
+      // Going back to the default is a step of its own
+      let id = color.map { _ in ColorID(property: property, area: self.selection.styleArea) }
+      self.change(id: id) {
         $0[keyPath: property] = color
       }
     }
@@ -399,28 +426,39 @@ private struct ColorRow: View {
   let title: LocalizedStringKey
   let color: StyleColor?
   let isMixed: Bool
+  var isBackground = false
   let set: (StyleColor?) -> Void
 
   @Environment(\.self) private var environment
 
+  /// The color with which the user starts. It must not be transparent, since most of the ways to
+  /// choose another color keep the opacity.
+  private var defaultColor: Color {
+    return (self.environment.colorScheme == .dark) == self.isBackground ? .black : .white
+  }
+
   var body: some View {
-    HStack {
-      ColorPicker(selection: Binding {
-        self.color.map { Color($0) } ?? .clear
+    HStack(spacing: 8) {
+      // As the label of the color picker, the value would not be at the right on macOS
+      LabeledContent(self.title) {
+        if self.isMixed {
+          Text("Mixed")
+        } else if self.color == nil {
+          Text("Default")
+        }
+      }
+      .accessibilityHidden(true)
+      ColorPicker(self.title, selection: Binding {
+        self.color.map { Color($0) } ?? self.defaultColor
       } set: { color in
         let color = StyleColor(color.resolve(in: self.environment))
         if color != self.color {
           self.set(color)
         }
-      }) {
-        LabeledContent(self.title) {
-          if self.isMixed {
-            Text("Mixed")
-          } else if self.color == nil {
-            Text("Default")
-          }
-        }
-      }
+      })
+      .labelsHidden()
+      .accessibilityValue(self.isMixed ? Text("Mixed") :
+                            self.color == nil ? Text("Default") : Text(verbatim: ""))
       if self.isMixed || self.color != nil {
         Button("Use Default", systemImage: "xmark.circle") {
           self.set(nil)
@@ -445,6 +483,9 @@ private struct FormatField: View {
     let commit: (String) -> Void
   }
 
+  /// Only one is visible at a time
+  static let id = "FormatField"
+
   let title: LocalizedStringKey
   let text: String
   let prompt: String
@@ -454,26 +495,35 @@ private struct FormatField: View {
   @State private var draft: Draft? = nil
 
   var body: some View {
-    TextField(self.title, text: Binding { self.draft?.text ?? self.text } set: { text in
-      if self.draft != nil {
-        self.draft?.text = text
-      } else if text != self.text {
-        self.draft = Draft(text: text, commit: self.commit)
-      }
-    }, prompt: Text(verbatim: self.prompt))
-      .autocorrectionDisabled()
-      .focused(self.$focus, equals: .format)
-      .onSubmit {
-        self.finish()
-      }
-      .onChange(of: self.focus) {
-        if self.focus != .format {
+    LabeledContent(self.title) {
+      TextField(self.title, text: Binding { self.draft?.text ?? self.text } set: { text in
+        if self.draft != nil {
+          self.draft?.text = text
+        } else if text != self.text {
+          self.draft = Draft(text: text, commit: self.commit)
+        }
+      }, prompt: Text(verbatim: self.prompt))
+        .labelsHidden()
+        .multilineTextAlignment(.trailing)
+        .autocorrectionDisabled()
+        #if os(iOS)
+        // Capital letters have another meaning in patterns
+        .textInputAutocapitalization(.never)
+        #endif
+        .focused(self.$focus, equals: .format)
+        .onSubmit {
           self.finish()
         }
-      }
-      .onDisappear {
+    }
+    .id(FormatField.id)
+    .onChange(of: self.focus) {
+      if self.focus != .format {
         self.finish()
       }
+    }
+    .onDisappear {
+      self.finish()
+    }
   }
 
   private func finish() {
@@ -558,6 +608,13 @@ struct FormatCommands: Commands {
 }
 
 extension FocusedValues {
+  private struct ToggleStyleKey: FocusedValueKey {
+    typealias Value = (WritableKeyPath<CellStyle, Bool?>) -> Void
+  }
+
   /// Toggles a property of the selected cells
-  @Entry var toggleStyle: ((WritableKeyPath<CellStyle, Bool?>) -> Void)?
+  var toggleStyle: ((WritableKeyPath<CellStyle, Bool?>) -> Void)? {
+    get { self[ToggleStyleKey.self] }
+    set { self[ToggleStyleKey.self] = newValue }
+  }
 }
