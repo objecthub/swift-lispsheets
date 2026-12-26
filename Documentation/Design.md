@@ -266,7 +266,7 @@ Users select a range and change its style in a panel. Programs can do the same w
   its column, so if a row is blue and the user then makes a column red, the app also sets the color
   in their common cell. `range-style-update!` does the same.
 - **Borders between two cells.** Two neighbors share the edge between them, and its border is drawn
-  once, centered on the edge. Setting or removing the right border of a cell does the same with the
+  once, centered on the edge, instead of the gray line of the grid. Setting or removing the right border of a cell does the same with the
   left border of the next cell, also in programs. If only a default of one cell has a border at this
   edge, or if the defaults differ, the wider border is drawn. If a removed border would still come
   from a default, the cells get a border with the width 0, which hides it.

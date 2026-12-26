@@ -237,7 +237,7 @@ struct FormatView: View {
           self.borderColor = color
         }
       }
-      HStack(spacing: 6) {
+      HStack(spacing: 2) {
         self.borderButton("All Borders", .all)
         self.borderButton("Outside Borders", .outside)
         self.borderButton("Inside Borders", .inside)
@@ -246,9 +246,9 @@ struct FormatView: View {
         self.borderButton("Left Border", .left)
         self.borderButton("Bottom Border", .bottom)
         self.borderButton("Right Border", .right)
-      }
-      Button("Clear Borders") {
-        self.setBorders(.all, nil)
+        self.borderButton("Clear Borders", []) {
+          self.setBorders(.all, nil)
+        }
       }
     } header: {
       Text("Borders")
@@ -265,11 +265,18 @@ struct FormatView: View {
   }
 
   private func borderButton(_ title: LocalizedStringKey, _ edges: BorderEdges) -> some View {
-    Button {
+    return self.borderButton(title, edges) {
       self.setBorders(edges, self.borderWidth.map {
         CellBorders.Edge(color: self.borderColor, width: $0)
       })
-    } label: {
+    }
+  }
+
+  /// A button whose icon shows `edges`
+  private func borderButton(_ title: LocalizedStringKey,
+                            _ edges: BorderEdges,
+                            action: @escaping () -> Void) -> some View {
+    Button(action: action) {
       BorderIcon(edges: edges)
         .frame(width: 18, height: 18)
         .padding(4)

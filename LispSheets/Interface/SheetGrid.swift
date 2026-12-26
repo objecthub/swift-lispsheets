@@ -553,7 +553,6 @@ private struct CellView: View {
       .padding(.horizontal, CellText.padding)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: self.alignment(text))
       .background(self.style.background.map { Color($0) } ?? .clear)
-      .border(.separator.opacity(0.5), width: 0.5)
       .clipped()
       .accessibilityElement()
       .accessibilityLabel(self.position.description)
@@ -616,8 +615,8 @@ private struct CellView: View {
 }
 
 ///
-/// The borders of the visible cells. Two neighbors share an edge, so its border is drawn once, half
-/// of it in each cell.
+/// The borders of the visible cells, and gray lines at the edges without a border. Two neighbors
+/// share an edge, so its line is drawn once, half of it in each cell.
 ///
 private struct BorderLayer: View {
   let sheet: WorkbookSheet
@@ -625,6 +624,8 @@ private struct BorderLayer: View {
   let geometry: GridGeometry
   let columns: ClosedRange<Int>
   let rows: ClosedRange<Int>
+
+  @Environment(\.displayScale) private var displayScale
 
   var body: some View {
     let first = self.geometry.frame(of: CellPosition(column: self.columns.lowerBound,
@@ -637,6 +638,7 @@ private struct BorderLayer: View {
       // Lines with the same style are filled together, since a transparent color, such as the
       // default one, would be darker where they overlap
       var lines: [CellBorders.Edge: Path] = [:]
+      var grid = Path()
       for row in self.rows {
         for column in self.columns {
           let pos = CellPosition(column: column, row: row)
@@ -644,14 +646,17 @@ private struct BorderLayer: View {
           for side in CellBorders.Side.allCases {
             // The other sides belong to the cells before
             if side == .bottom || side == .right || side == .top && row == self.rows.lowerBound ||
-                side == .left && column == self.columns.lowerBound,
-               let edge = self.sheet.border(side, at: pos, workbookStyle: self.workbookStyle) {
-              lines[edge, default: Path()].addRect(
-                BorderLayer.line(side, of: frame, width: edge.width))
+                side == .left && column == self.columns.lowerBound {
+              if let edge = self.sheet.border(side, at: pos, workbookStyle: self.workbookStyle) {
+                lines[edge, default: Path()].addRect(self.line(side, of: frame, width: edge.width))
+              } else {
+                grid.addRect(self.gridLine(side, of: frame))
+              }
             }
           }
         }
       }
+      context.fill(grid, with: .style(.separator.opacity(0.5)))
       // The order must not depend on what is visible
       for (edge, path) in lines.sorted(by: { BorderLayer.isBelow($0.key, $1.key) }) {
         context.fill(path, with: edge.color.map { .color(Color($0)) } ?? .color(.primary))
@@ -672,12 +677,30 @@ private struct BorderLayer: View {
     return order(edge) < order(other)
   }
 
+  /// Moves a coordinate to the next pixel, so that lines are sharp.
+  private func aligned(_ coordinate: CGFloat) -> CGFloat {
+    return (coordinate * self.displayScale).rounded() / self.displayScale
+  }
+
+  /// Returns the gray line at one side of a cell. At the top and left of the sheet, only half of it
+  /// is visible, since the names have a line, too.
+  private func gridLine(_ side: CellBorders.Side, of frame: CGRect) -> CGRect {
+    switch side {
+      case .top, .bottom:
+        let y = self.aligned((side == .top ? frame.minY : frame.maxY) - 0.5)
+        return CGRect(x: frame.minX, y: y, width: frame.width, height: 1)
+      case .left, .right:
+        let x = self.aligned((side == .left ? frame.minX : frame.maxX) - 0.5)
+        return CGRect(x: x, y: frame.minY, width: 1, height: frame.height)
+    }
+  }
+
   /// Returns the line at one side of a cell. It is longer than the cell, so that corners are
   /// closed, and it does not leave the sheet at the top and left.
-  private static func line(_ side: CellBorders.Side, of frame: CGRect, width: CGFloat) -> CGRect {
+  private func line(_ side: CellBorders.Side, of frame: CGRect, width: CGFloat) -> CGRect {
     let half = width / 2
     func start(_ center: CGFloat) -> CGFloat {
-      return max(0, (center - half).rounded())
+      return max(0, self.aligned(center - half))
     }
     switch side {
       case .top, .bottom:
