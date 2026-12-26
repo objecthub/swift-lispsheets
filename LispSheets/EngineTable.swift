@@ -156,14 +156,10 @@ nonisolated final class TableLoader {
 
   private unowned let workbook: EngineWorkbook
 
-  /// Calls what `call` was given within the evaluation of a formula, which records what is read
-  private let formula: CSFormula
+  private let procedureCall: ProcedureCall
 
   /// A LispKit procedure that applies an invariant to all rows (see `invariantSource`)
   private let checker: Expr
-
-  /// The code that `formula` evaluates
-  private var body: (() throws -> (Procedure, Exprs))? = nil
 
   /// The tables that are being loaded; each one is needed by the one before
   private var loading: [EngineTable] = []
@@ -190,23 +186,14 @@ nonisolated final class TableLoader {
                 (bytevector-u8-set! result row 1))))))
     """
 
-  init(_ workbook: EngineWorkbook) throws {
+  init(_ workbook: EngineWorkbook, procedureCall: ProcedureCall) throws {
     self.workbook = workbook
+    self.procedureCall = procedureCall
     let engine = workbook.engine
     let env = try engine.makeEnvironment()
     self.checker = try engine.cs.eval(program: TableLoader.invariantSource,
                                       options: SchemeEngine.options(.lispkit), in: env)
-    let options = SchemeEngine.options(.lispkit)
-    // The procedure is defined later, since it needs `self`
-    self.formula = try engine.cs.makeFormula("(load-table)", options: options, in: env)
-    env.environment?.define(engine.context.symbols.intern("load-table"),
-                            as: .procedure(Procedure("load-table", { [unowned self]
-                              (_: Arguments) throws -> (Procedure, Exprs) in
-      guard let body = self.body else {
-        throw RuntimeError.custom("error", "there is no table to load", [])
-      }
-      return try body()
-    })))
+    // The garbage collector must see it
     env.environment?.define(engine.context.symbols.intern("check-invariant"), as: self.checker)
   }
 
@@ -237,6 +224,9 @@ nonisolated final class TableLoader {
         throw RuntimeError.custom("error", "circular reference: $0",
                                   [.makeString(names.joined(separator: " → "))])
       case .pending:
+        if self.workbook.writingRun != nil {
+          return try self.loadWithoutCode(table)
+        }
         guard self.isActive else {
           throw RuntimeError.custom("error", "the table $0 is loaded after the initializers " +
                                       "have run", [.makeString(table.fullName)])
@@ -246,6 +236,26 @@ nonisolated final class TableLoader {
         }
         throw self.waitingError
     }
+  }
+
+  /// Loads a table for a program that may write. In contrast to a formula, it cannot be repeated,
+  /// and no other code can run now.
+  private func loadWithoutCode(_ table: EngineTable) throws -> DataFrame {
+    var needsCode = table.definition.invariant != nil
+    switch table.definition.source {
+      case .region(let area):
+        needsCode = needsCode || table.sheet.hasPendingCells(in: area)
+      case .program:
+        needsCode = true
+      default:
+        break
+    }
+    guard !needsCode else {
+      throw RuntimeError.custom("error", "the table $0 has changed and is not loaded again until " +
+                                  "the program has ended", [.makeString(table.fullName)])
+    }
+    self.load(table, nil)
+    return try self.frame(of: table)
   }
 
   // MARK: - Loading
@@ -375,13 +385,7 @@ nonisolated final class TableLoader {
                     _ job: EvaluationJob?,
                     _ body: @escaping () throws -> (Procedure, Exprs)) throws -> Expr {
     let result = self.evaluate(job) {
-      // Loading another table in between also uses `body`
-      let outer = self.body
-      self.body = body
-      defer {
-        self.body = outer
-      }
-      return self.workbook.engine.cs.evaluate(self.formula, sheet: sheet)
+      self.procedureCall.evaluate(sheet: sheet, body)
     }
     try self.checkCancelled(job)
     guard let result else {

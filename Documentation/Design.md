@@ -24,9 +24,10 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Document app: opening, saving, undo, trust | Implemented |
 | Tables: sources, types, invariants, refresh, definitions in the app | Implemented |
 | Editing the records of CSV and SQLite tables in the app | Not implemented |
-| Writing from programs: `(lispsheets workbook)`, `populate`, commands | Not implemented |
-| Working copy of the assets while code runs | Not implemented; only `load` finds assets |
-| Styles | Stored, but not shown or editable in the app |
+| Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
+| Buttons and a console for commands | Not implemented |
+| Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
+| Styles | Shown in the grid and written by programs; not editable in the app |
 
 ### Decisions
 
@@ -359,10 +360,11 @@ a hash table or a box.
    order does not matter. Then create the workbook environment, bind the sheets, and run the
    initializer.
 4. For each sheet, create its environment, copy the workbook definitions, bind the sheets, and run
-   the sheet's initializer with this sheet as `self`.
+   the sheet's initializer with this sheet as `self`, which is `(current-sheet)` in LispKit syntax.
 5. Call `populate` of each sheet that has not been populated yet, if its initializer defines this
-   procedure. It fills a new sheet and runs only once.
-6. Load the tables and check their invariants.
+   procedure and has not failed. It fills a new sheet and runs only once. The tables are loaded
+   before, so that `populate` can read them.
+6. Load the tables that are not loaded yet and check their invariants.
 7. Compute the formulas, each in the environment of its sheet.
 
 In a workbook that is not trusted, the app still loads tables from assets, since this runs no code.
@@ -418,9 +420,16 @@ a program may write.
 
 - A write takes effect at once, and later reads of the same program see it. Formulas that depend on
   the cell become pending.
-- All writes of one run are a single undo step. If the run fails or is stopped, its writes to sheets
-  are undone; changes to assets are not.
+- All writes of one run are a single undo step. The document gets them when the run has ended. If the
+  run fails or is stopped, nothing changes.
 - If a program that may write reads a pending formula, that formula still cannot write.
+- **Editing meanwhile.** While such a program runs, the user cannot edit cells. If the workbook
+  changes in another way, for example because the user adds a sheet, the writes of the program are
+  discarded, and the app says so.
+- **Tables.** All tables are loaded before the program starts. No other code can run while the program
+  runs, so a table that depends on changed cells can only be read again if this needs no code: it is a
+  region without pending formulas and without an invariant. Reading another changed table is an
+  error. All tables are up to date again after the run.
 
 ### Library `(lispsheets workbook)`
 
@@ -435,15 +444,20 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
-| Assets | `asset-names`, `asset-exists?`, `asset-path`, `asset-read`, `asset-write!`, `asset-delete!` |
-| Commands | `define-command` (a name for the menu and a procedure without arguments) |
+| Assets | `asset-names`, `asset-exists?`, `asset-read`; not implemented yet: `asset-path`, `asset-write!`, `asset-delete!` |
+| Commands | `define-command` (a name for the menu and a procedure without arguments), only in initializers |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
 they cannot create, change or delete table definitions.
 
 Reading cells, ranges and tables stays with `(lispkit cs)`: `A1`, `cell-ref`, `range-values`,
 `Data.Sales`. Styles are association lists, and changing a style recomputes nothing, since formulas
-do not depend on styles.
+do not depend on styles. Styles and sizes can only be read by programs that may write.
+[Workbook.md](Workbook.md) describes all procedures.
+
+The menu Commands lists the commands of the workbook and those of the selected sheet. A command
+of the workbook runs with the selected sheet as the current sheet, a command of a sheet with its own
+sheet.
 
 ```scheme
 (define (populate sheet)
@@ -744,14 +758,16 @@ this are `CSFormula`, `CSReference.adjusted`, `CSArea.adjusted` and `CSDependenc
 The design works around these; small additions to LispKitCS would remove the workarounds later.
 
 - **Is a formula being computed?** The app must know this to refuse writes, and LispKitCS does not
-  say. `EngineSheet` can track it from the pending cells it hands out and the results it gets back.
+  say. `WorkbookRun` tracks it from the pending cells that `EngineSheet` hands out and the results it
+  gets back.
 - **Renaming a sheet.** `CSFormula.references` finds `Old.A1` but not the table reference
   `Old.Sales`. Formulas with such references need a second search, and program text is not
   rewritten.
 
 ## Order of implementation
 
-Steps 1 to 5 are done, except for editing the records of CSV and SQLite tables in the app.
+All steps are done, except for editing the records of CSV and SQLite tables in the app, the working
+copy of the assets, buttons and a console for commands, and editing styles in the app.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

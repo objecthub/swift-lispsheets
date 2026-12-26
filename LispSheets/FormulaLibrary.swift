@@ -15,23 +15,26 @@ nonisolated enum FormulaLibrary {
   /// The name of the library
   static let name = ["lispsheets", "formula"]
 
-  /// The source code of the library in the bundle of the app
-  static var url: URL? {
-    return Bundle.main.url(forResource: "Formula", withExtension: "sld")
-  }
-
   /// Registers the library with the library manager of `context`. The library uses
   /// `(lispkit cs)`, so the CS context of `context` has to be created before the library is
   /// imported.
   static func register(in context: Context) throws {
-    guard let url = FormulaLibrary.url else {
-      throw RuntimeError.custom("error", "cannot find the formula library Formula.sld", [])
+    try context.registerLibrary(resource: "Formula")
+  }
+}
+
+nonisolated extension Context {
+
+  /// Registers the library that is defined in the file `resource` in the bundle of the app.
+  func registerLibrary(resource: String) throws {
+    guard let url = Bundle.main.url(forResource: resource, withExtension: "sld") else {
+      throw RuntimeError.custom("error", "cannot find the library \(resource).sld", [])
     }
     let source = try String(contentsOf: url, encoding: .utf8)
-    let parser = Parser(symbols: context.symbols, input: TextInput(string: source))
+    let parser = Parser(symbols: self.symbols, input: TextInput(string: source))
     guard case .pair(_, .pair(let name, let declarations)) = try parser.parse().datum else {
-      throw RuntimeError.custom("error", "malformed formula library Formula.sld", [])
+      throw RuntimeError.custom("error", "malformed library \(resource).sld", [])
     }
-    try context.libraries.register(name: name, declarations: declarations, origin: url.path)
+    try self.libraries.register(name: name, declarations: declarations, origin: url.path)
   }
 }

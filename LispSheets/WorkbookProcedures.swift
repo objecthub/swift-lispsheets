@@ -1,0 +1,851 @@
+//
+//  WorkbookProcedures.swift
+//  LispSheets
+//
+
+import Foundation
+import LispKit
+import LispKitCS
+
+///
+/// The native part of the library `(lispsheets workbook)`, which gives code access to its
+/// workbook. `Workbook.sld` contains the rest and exports the procedures. All code of a workbook
+/// can use them without importing the library.
+///
+/// Procedures that write only work while a program runs that may write (see `WorkbookRun`).
+///
+nonisolated final class WorkbookProcedures: NativeLibrary {
+
+  /// The name of the library that exports the procedures
+  static let libraryName = ["lispsheets", "workbook"]
+
+  /// Writing more cells, or inserting more rows, at once is an error, since it is most likely a
+  /// mistake.
+  static let maxCells = 1_000_000
+
+  /// The last row that code can use
+  static let maxRow = Int(Int32.max)
+
+  /// Set when the workbook is created
+  weak var workbook: EngineWorkbook? = nil
+
+  /// Registers the library with the library manager of `context`. The CS context of `context` has
+  /// to be created before the library is imported.
+  static func register(in context: Context) throws {
+    try context.libraries.register(libraryType: WorkbookProcedures.self)
+    try context.registerLibrary(resource: "Workbook")
+  }
+
+  required init(in context: Context) throws {
+    try super.init(in: context)
+  }
+
+  override class var name: [String] {
+    return WorkbookProcedures.libraryName + ["native"]
+  }
+
+  override func declarations() {
+    self.define(Procedure("workbook-sheets", self.workbookSheets))
+    self.define(Procedure("workbook-sheet", self.workbookSheet))
+    self.define(Procedure("cell-set!", self.cellSet))
+    self.define(Procedure("cell-clear!", self.cellClear))
+    self.define(Procedure("cell-formula", self.cellFormula))
+    self.define(Procedure("cell-formula-set!", self.cellFormulaSet))
+    self.define(Procedure("cell-input", self.cellInput))
+    self.define(Procedure("cell-input-set!", self.cellInputSet))
+    self.define(Procedure("range-set!", self.rangeSet))
+    self.define(Procedure("range-clear!", self.rangeClear))
+    self.define(Procedure("range-fill!", self.rangeFill))
+    self.define(Procedure("rows-insert!", self.rowsInsert))
+    self.define(Procedure("rows-delete!", self.rowsDelete))
+    self.define(Procedure("columns-insert!", self.columnsInsert))
+    self.define(Procedure("columns-delete!", self.columnsDelete))
+    self.define(Procedure("column-width", self.columnWidth))
+    self.define(Procedure("column-width-set!", self.columnWidthSet))
+    self.define(Procedure("row-height", self.rowHeight))
+    self.define(Procedure("row-height-set!", self.rowHeightSet))
+    self.define(Procedure("cell-style", self.cellStyle))
+    self.define(Procedure("cell-effective-style", self.cellEffectiveStyle))
+    self.define(Procedure("cell-style-set!", self.cellStyleSet))
+    self.define(Procedure("cell-style-update!", self.cellStyleUpdate))
+    self.define(Procedure("range-style-update!", self.rangeStyleUpdate))
+    self.define(Procedure("table-names", self.tableNames))
+    self.define(Procedure("table-refresh!", self.tableRefresh))
+    self.define(Procedure("asset-names", self.assetNames))
+    self.define(Procedure("asset-exists?", self.assetExists))
+    self.define(Procedure("asset-read", self.assetRead))
+    self.define(Procedure("define-command", self.defineCommand))
+  }
+
+  // MARK: - Arguments
+
+  private func failure(_ message: String, _ irritants: Expr...) -> RuntimeError {
+    return .custom("error", message, irritants)
+  }
+
+  private func engine() throws -> EngineWorkbook {
+    guard let workbook = self.workbook else {
+      throw self.failure("there is no workbook")
+    }
+    return workbook
+  }
+
+  /// Returns the program that is running if it may write now.
+  private func writingRun() throws -> WorkbookRun {
+    guard let run = try self.engine().writingRun else {
+      throw self.failure("the workbook can only be changed by commands and by the procedure " +
+                           "populate of a sheet")
+    }
+    try run.checkWriting()
+    return run
+  }
+
+  /// Returns a sheet, or the current one for `#f`.
+  private func sheet(_ expr: Expr) throws -> EngineSheet {
+    if case .object(let object) = expr, let sheet = object as? EngineSheet {
+      return sheet
+    }
+    guard expr.isFalse else {
+      throw RuntimeError.type(expr, expected: [CSSheet.type])
+    }
+    guard let sheet = try self.engine().engine.cs.currentSheet as? EngineSheet else {
+      throw self.failure("there is no current sheet")
+    }
+    return sheet
+  }
+
+  /// The fields of a record of `(lispkit cs)` that describes cells: a cell identifier has three, a
+  /// range five. The first one is the sheet.
+  private func fields(_ expr: Expr, count: Int) -> (sheet: EngineSheet, coordinates: [Int?])? {
+    guard case .record(let record) = expr, case .record = record.kind,
+          record.exprs.count == count, case .object(let object) = record.exprs[0],
+          let sheet = object as? EngineSheet else {
+      return nil
+    }
+    return (sheet, record.exprs.dropFirst().map { field in
+      if case .fixnum(let number) = field {
+        return Int(number)
+      }
+      return nil
+    })
+  }
+
+  /// The name of a cell, range or column, as a string or symbol
+  private func name(_ expr: Expr) -> String? {
+    switch expr {
+      case .string(let string):
+        return string as String
+      case .symbol(let symbol):
+        return symbol.identifier
+      default:
+        return nil
+    }
+  }
+
+  /// The sheet in an identifier or range has to be `sheet` if both are given.
+  private func checkedSheet(_ sheet: Expr,
+                            _ other: EngineSheet,
+                            _ expr: Expr) throws -> EngineSheet {
+    if !sheet.isFalse, try self.sheet(sheet) !== other {
+      throw self.failure("$0 belongs to the sheet $1", expr, .makeString(other.name))
+    }
+    return other
+  }
+
+  private func cell(_ sheet: Expr, _ cell: Expr) throws -> (EngineSheet, CellPosition) {
+    if let (other, coordinates) = self.fields(cell, count: 3),
+       let column = coordinates[0], let row = coordinates[1] {
+      return (try self.checkedSheet(sheet, other, cell), CellPosition(column: column, row: row))
+    }
+    guard let reference = self.name(cell).flatMap({ CSReferenceName.parse($0) }),
+          reference.isCell, let column = reference.from.column, let row = reference.from.row,
+          row <= WorkbookProcedures.maxRow else {
+      throw self.failure("$0 is not a cell", cell)
+    }
+    return (try self.sheet(sheet), CellPosition(column: column, row: row))
+  }
+
+  /// A range; whole columns have no rows, and whole rows no columns
+  private nonisolated struct Area {
+    let sheet: EngineSheet
+    let columns: ClosedRange<Int>?
+    let rows: ClosedRange<Int>?
+    /// Is it a single cell given by its name or identifier?
+    var isCell = false
+
+    /// The cells, or nil for whole columns or rows
+    var cells: CellArea? {
+      guard let columns = self.columns, let rows = self.rows else {
+        return nil
+      }
+      return CellArea(columns: columns, rows: rows)
+    }
+
+    func contains(_ pos: CellPosition) -> Bool {
+      return (self.columns?.contains(pos.column) ?? true) && (self.rows?.contains(pos.row) ?? true)
+    }
+  }
+
+  private func area(_ sheet: Expr, _ range: Expr) throws -> Area {
+    func interval(_ first: Int?, _ second: Int?) -> ClosedRange<Int>? {
+      guard let first, let second else {
+        return nil
+      }
+      return min(first, second)...max(first, second)
+    }
+    if let (other, coordinates) = self.fields(range, count: 5) {
+      return Area(sheet: try self.checkedSheet(sheet, other, range),
+                  columns: interval(coordinates[0], coordinates[2]),
+                  rows: interval(coordinates[1], coordinates[3]))
+    } else if self.fields(range, count: 3) != nil {
+      let (sheet, pos) = try self.cell(sheet, range)
+      return Area(sheet: sheet, columns: pos.column...pos.column, rows: pos.row...pos.row,
+                  isCell: true)
+    }
+    guard let reference = self.name(range).flatMap({ CSReferenceName.parse($0) }) else {
+      throw self.failure("$0 is not a range", range)
+    }
+    let to = reference.to ?? reference.from
+    return Area(sheet: try self.sheet(sheet),
+                columns: interval(reference.from.column, to.column),
+                rows: interval(reference.from.row, to.row),
+                isCell: reference.isCell)
+  }
+
+  /// Returns the cells of a range for writing. Whole columns and rows are too large.
+  private func cells(of area: Area, _ range: Expr) throws -> [CellPosition] {
+    guard let cells = area.cells else {
+      throw self.failure("$0 has no end", range)
+    }
+    let (count, overflow) = cells.columns.count.multipliedReportingOverflow(by: cells.rows.count)
+    guard !overflow, count <= WorkbookProcedures.maxCells,
+          cells.rows.upperBound <= WorkbookProcedures.maxRow else {
+      throw self.failure("$0 has too many cells", range)
+    }
+    return cells.rows.flatMap { row in
+      cells.columns.map { CellPosition(column: $0, row: row) }
+    }
+  }
+
+  /// Returns the content for a value. Void makes a cell empty.
+  private func content(_ value: Expr) throws -> CellContent? {
+    if case .void = value {
+      return nil
+    }
+    do {
+      return .value(try CellValue(copying: value))
+    } catch let error as CellValue.ValueError {
+      throw self.failure(error.localizedDescription)
+    }
+  }
+
+  /// Returns a column or row, counted from 0. Columns can also have a name.
+  private func index(_ expr: Expr, isColumn: Bool) throws -> Int {
+    if isColumn, let name = self.name(expr) {
+      guard let column = CellPosition.column(named: name) else {
+        throw self.failure("$0 is not a column", expr)
+      }
+      return column
+    }
+    guard case .fixnum(let number) = expr, number >= 0,
+          number <= Int64(isColumn ? CellPosition.maxColumn : WorkbookProcedures.maxRow) else {
+      throw self.failure(isColumn ? "$0 is not a column" : "$0 is not a row", expr)
+    }
+    return Int(number)
+  }
+
+  // MARK: - Workbook
+
+  private func workbookSheets() throws -> Expr {
+    return .makeList(Exprs(try self.engine().sheets.map { .object($0) }))
+  }
+
+  private func workbookSheet(_ name: Expr) throws -> Expr {
+    let name = try name.asString()
+    return try self.engine().sheets.first { $0.name == name }.map { .object($0) } ?? .false
+  }
+
+  // MARK: - Cells
+
+  private func cellSet(_ sheet: Expr, _ cell: Expr, _ value: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let (sheet, pos) = try self.cell(sheet, cell)
+    try run.setContents([pos: try self.content(value)], of: sheet)
+    return .void
+  }
+
+  private func cellClear(_ sheet: Expr, _ cell: Expr) throws -> Expr {
+    return try self.cellSet(sheet, cell, .void)
+  }
+
+  /// Returns the content of a cell, including the changes of the running program. Formulas do not
+  /// depend on it, since LispKitCS only records the values that they read.
+  private func documentContent(_ sheet: Expr, _ cell: Expr) throws -> CellContent? {
+    let (sheet, pos) = try self.cell(sheet, cell)
+    return sheet.documentContent(at: pos)
+  }
+
+  /// Returns the source of a formula without `=`, or `#f` if the cell has no formula.
+  private func cellFormula(_ sheet: Expr, _ cell: Expr) throws -> Expr {
+    guard case .formula(let source, _) = try self.documentContent(sheet, cell) else {
+      return .false
+    }
+    return .makeString(source)
+  }
+
+  /// `(cell-formula-set! sheet cell source [syntax])`; the syntax is `cs` or `lispkit`
+  private func cellFormulaSet(_ sheet: Expr,
+                              _ cell: Expr,
+                              _ source: Expr,
+                              _ syntax: Expr?) throws -> Expr {
+    let run = try self.writingRun()
+    let (sheet, pos) = try self.cell(sheet, cell)
+    let prefix: String
+    switch syntax.map({ self.name($0) ?? "" }) ?? "cs" {
+      case "cs":
+        prefix = "="
+      case "lispkit":
+        prefix = "@="
+      default:
+        throw self.failure("$0 is not a syntax; use cs or lispkit", syntax ?? .false)
+    }
+    try run.setContents([pos: try self.content(input: prefix + source.asString())], of: sheet)
+    return .void
+  }
+
+  /// Returns the text for editing a cell, or `#f` if it is empty or cannot be edited as text.
+  private func cellInput(_ sheet: Expr, _ cell: Expr) throws -> Expr {
+    return try self.documentContent(sheet, cell)?.input.map { .makeString($0) } ?? .false
+  }
+
+  private func cellInputSet(_ sheet: Expr, _ cell: Expr, _ input: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let (sheet, pos) = try self.cell(sheet, cell)
+    try run.setContents([pos: try self.content(input: input.asString())], of: sheet)
+    return .void
+  }
+
+  private func content(input: String) throws -> CellContent? {
+    do {
+      return try CellContent(input: input)
+    } catch let error as InputError {
+      throw self.failure(error.message)
+    }
+  }
+
+  // MARK: - Ranges
+
+  /// Returns the elements of a list or vector.
+  private func elements(_ expr: Expr) throws -> Exprs {
+    if case .vector(let vector) = expr {
+      return vector.exprs
+    }
+    let (elements, rest) = expr.toExprs()
+    guard case .null = rest else {
+      throw self.failure("$0 is not a list or vector", expr)
+    }
+    return elements
+  }
+
+  /// `(range-set! sheet range rows)`; if `range` is a single cell, it is the first of the cells.
+  private func rangeSet(_ sheet: Expr, _ range: Expr, _ values: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let area = try self.area(sheet, range)
+    let rows = try self.elements(values).map { try self.elements($0) }
+    guard let first = area.cells else {
+      throw self.failure("$0 has no end", range)
+    }
+    if !area.isCell {
+      guard rows.count == first.rows.count,
+            rows.allSatisfy({ $0.count == first.columns.count }) else {
+        throw self.failure("the range $0 has $1 rows and $2 columns, but the values do not",
+                           range, .makeNumber(first.rows.count), .makeNumber(first.columns.count))
+      }
+    }
+    var contents: [CellPosition: CellContent?] = [:]
+    for (rowOffset, row) in rows.enumerated() {
+      for (columnOffset, value) in row.enumerated() {
+        let pos = CellPosition(column: first.columns.lowerBound + columnOffset,
+                               row: first.rows.lowerBound + rowOffset)
+        guard pos.column <= CellPosition.maxColumn, pos.row <= WorkbookProcedures.maxRow else {
+          throw self.failure("the values do not fit into the sheet")
+        }
+        contents.updateValue(try self.content(value), forKey: pos)
+      }
+    }
+    try run.setContents(contents, of: area.sheet)
+    return .void
+  }
+
+  private func rangeClear(_ sheet: Expr, _ range: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let area = try self.area(sheet, range)
+    var contents: [CellPosition: CellContent?] = [:]
+    for (pos, cell) in try run.content(of: area.sheet).cells
+        where cell.content != nil && area.contains(pos) {
+      contents.updateValue(nil, forKey: pos)
+    }
+    try run.setContents(contents, of: area.sheet)
+    return .void
+  }
+
+  private func rangeFill(_ sheet: Expr, _ range: Expr, _ value: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let area = try self.area(sheet, range)
+    let content = try self.content(value)
+    var contents: [CellPosition: CellContent?] = [:]
+    for pos in try self.cells(of: area, range) {
+      contents.updateValue(content, forKey: pos)
+    }
+    try run.setContents(contents, of: area.sheet)
+    return .void
+  }
+
+  // MARK: - Rows and columns
+
+  private func apply(_ sheet: Expr,
+                     _ index: Expr,
+                     _ count: Expr?,
+                     isColumn: Bool,
+                     _ change: (Int, Int) -> CSSheetChange) throws -> Expr {
+    let run = try self.writingRun()
+    let sheet = try self.sheet(sheet)
+    let index = try self.index(index, isColumn: isColumn)
+    let count = try count?.asInt(above: 1, below: WorkbookProcedures.maxCells + 1) ?? 1
+    try run.apply(change(index, count), to: sheet)
+    return .void
+  }
+
+  private func rowsInsert(_ sheet: Expr, _ row: Expr, _ count: Expr?) throws -> Expr {
+    return try self.apply(sheet, row, count, isColumn: false) { .insertRows(at: $0, count: $1) }
+  }
+
+  private func rowsDelete(_ sheet: Expr, _ row: Expr, _ count: Expr?) throws -> Expr {
+    return try self.apply(sheet, row, count, isColumn: false) { .deleteRows(at: $0, count: $1) }
+  }
+
+  private func columnsInsert(_ sheet: Expr, _ column: Expr, _ count: Expr?) throws -> Expr {
+    return try self.apply(sheet, column, count, isColumn: true) {
+      .insertColumns(at: $0, count: $1)
+    }
+  }
+
+  private func columnsDelete(_ sheet: Expr, _ column: Expr, _ count: Expr?) throws -> Expr {
+    return try self.apply(sheet, column, count, isColumn: true) {
+      .deleteColumns(at: $0, count: $1)
+    }
+  }
+
+  /// Returns a size in points, or nil for `#f`, the default size.
+  private func size(_ expr: Expr) throws -> Double? {
+    if expr.isFalse {
+      return nil
+    }
+    let size = try expr.asDouble(coerce: true)
+    guard size.isFinite, size >= 0 else {
+      throw self.failure("$0 is not a size", expr)
+    }
+    return size
+  }
+
+  private func columnWidth(_ sheet: Expr, _ column: Expr) throws -> Expr {
+    let column = try self.index(column, isColumn: true)
+    return try self.documentSheet(sheet).layout.columnWidths[column].map { .flonum($0) } ?? .false
+  }
+
+  private func columnWidthSet(_ sheet: Expr, _ column: Expr, _ width: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let column = try self.index(column, isColumn: true)
+    let width = try self.size(width)
+    try run.change(self.sheet(sheet)) { $0.layout.columnWidths[column] = width }
+    return .void
+  }
+
+  private func rowHeight(_ sheet: Expr, _ row: Expr) throws -> Expr {
+    let row = try self.index(row, isColumn: false)
+    return try self.documentSheet(sheet).layout.rowHeights[row].map { .flonum($0) } ?? .false
+  }
+
+  private func rowHeightSet(_ sheet: Expr, _ row: Expr, _ height: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let row = try self.index(row, isColumn: false)
+    let height = try self.size(height)
+    try run.change(self.sheet(sheet)) { $0.layout.rowHeights[row] = height }
+    return .void
+  }
+
+  /// Layout and styles are only known to the document, and so to programs that may write.
+  private func documentSheet(_ sheet: Expr) throws -> WorkbookSheet {
+    guard let run = try self.engine().writingRun else {
+      throw self.failure("sizes and styles can only be read by commands and by the procedure " +
+                           "populate of a sheet")
+    }
+    return try run.content(of: self.sheet(sheet))
+  }
+
+  // MARK: - Styles
+
+  private func cellStyle(_ sheet: Expr, _ cell: Expr) throws -> Expr {
+    let (engineSheet, pos) = try self.cell(sheet, cell)
+    let style = try self.documentSheet(.object(engineSheet)).cells[pos]?.style ?? CellStyle()
+    return StyleCoder(self.context).expr(style)
+  }
+
+  private func cellEffectiveStyle(_ sheet: Expr, _ cell: Expr) throws -> Expr {
+    let (engineSheet, pos) = try self.cell(sheet, cell)
+    let content = try self.documentSheet(.object(engineSheet))
+    let workbookStyle = try self.engine().writingRun?.workbook.settings.style ?? CellStyle()
+    return StyleCoder(self.context).expr(content.effectiveStyle(at: pos,
+                                                                workbookStyle: workbookStyle))
+  }
+
+  private func cellStyleSet(_ sheet: Expr, _ cell: Expr, _ style: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let (sheet, pos) = try self.cell(sheet, cell)
+    var new = CellStyle()
+    try StyleCoder(self.context).update(&new, style)
+    try run.changeStyles(of: [pos], of: sheet) { $0 = new }
+    return .void
+  }
+
+  private func cellStyleUpdate(_ sheet: Expr, _ cell: Expr, _ style: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let (sheet, pos) = try self.cell(sheet, cell)
+    try run.changeStyles(of: [pos], of: sheet) { try StyleCoder(self.context).update(&$0, style) }
+    return .void
+  }
+
+  /// For whole columns or rows, this changes their default style, and the cells with a style of
+  /// their own.
+  private func rangeStyleUpdate(_ sheet: Expr, _ range: Expr, _ style: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let area = try self.area(sheet, range)
+    let coder = StyleCoder(self.context)
+    if area.cells != nil {
+      try run.changeStyles(of: self.cells(of: area, range), of: area.sheet) {
+        try coder.update(&$0, style)
+      }
+      return .void
+    }
+    guard let indices = area.columns ?? area.rows,
+          indices.count <= WorkbookProcedures.maxCells else {
+      throw self.failure("$0 has too many cells", range)
+    }
+    try run.change(area.sheet) { content in
+      let defaults = area.columns != nil ? \SheetStyles.columns : \SheetStyles.rows
+      for index in indices {
+        var new = content.styles[keyPath: defaults][index] ?? CellStyle()
+        try coder.update(&new, style)
+        content.styles[keyPath: defaults][index] = new.isEmpty ? nil : new
+      }
+    }
+    let styled = try run.content(of: area.sheet).cells.filter {
+      $0.value.style != nil && area.contains($0.key)
+    }
+    try run.changeStyles(of: styled.keys, of: area.sheet) { try coder.update(&$0, style) }
+    return .void
+  }
+
+  // MARK: - Tables
+
+  private func tableNames(_ sheet: Expr) throws -> Expr {
+    return .makeList(Exprs(try self.sheet(sheet).tableNames.map { .makeString($0) }))
+  }
+
+  /// `(table-refresh! sheet [name])` lets a table, or all tables of a sheet, be loaded again after
+  /// the program has ended.
+  private func tableRefresh(_ sheet: Expr, _ name: Expr?) throws -> Expr {
+    _ = try self.writingRun()
+    let sheet = try self.sheet(sheet)
+    let table = try name.map { name -> EngineTable in
+      guard let table = self.name(name).flatMap({ sheet.table($0) }) else {
+        throw self.failure("the sheet $0 has no table $1", .makeString(sheet.name), name)
+      }
+      return table
+    }
+    try self.engine().invalidateTables { other in
+      table.map { $0 === other } ?? (other.sheet === sheet)
+    }
+    return .void
+  }
+
+  // MARK: - Assets
+
+  private func assetNames() throws -> Expr {
+    return .makeList(Exprs(try self.engine().assetCatalog.entries.map { .makeString($0.name) }))
+  }
+
+  private func assetExists(_ name: Expr) throws -> Expr {
+    return .makeBoolean(try self.engine().assetCatalog[name.asString()] != nil)
+  }
+
+  private func assetRead(_ name: Expr) throws -> Expr {
+    let engine = try self.engine()
+    let asset = try name.asString()
+    guard engine.assetCatalog[asset] != nil else {
+      throw self.failure("there is no asset $0", name)
+    }
+    return .bytes(MutableBox([UInt8](try engine.data(ofAsset: asset))))
+  }
+
+  // MARK: - Commands
+
+  private func defineCommand(_ name: Expr, _ procedure: Expr) throws -> Expr {
+    let title = try name.asString()
+    guard !title.allSatisfy(\.isWhitespace) else {
+      throw self.failure("$0 cannot be the name of a command", name)
+    }
+    try self.engine().defineCommand(title, procedure.asProcedure())
+    return .void
+  }
+}
+
+///
+/// Converts styles to association lists and back, e.g. `((bold . #t) (color . "#C00000"))`
+///
+nonisolated struct StyleCoder {
+  private let context: Context
+
+  init(_ context: Context) {
+    self.context = context
+  }
+
+  private func failure(_ message: String, _ irritants: Expr...) -> RuntimeError {
+    return .custom("error", message, irritants)
+  }
+
+  // MARK: - Reading association lists
+
+  /// Returns the entries of an association list or a hash table.
+  private func entries(_ expr: Expr) throws -> [(name: String, value: Expr)] {
+    let mappings: [(Expr, Expr)]
+    if case .table(let table) = expr {
+      mappings = table.mappings
+    } else {
+      let (elements, rest) = expr.toExprs()
+      guard case .null = rest else {
+        throw self.failure("$0 is not an association list", expr)
+      }
+      mappings = try elements.map { element in
+        guard case .pair(let key, let value) = element else {
+          throw self.failure("$0 is not an association list", expr)
+        }
+        return (key, value)
+      }
+    }
+    return try mappings.map { (try self.name($0), $1) }
+  }
+
+  private func name(_ expr: Expr) throws -> String {
+    if case .symbol(let symbol) = expr {
+      return symbol.identifier
+    }
+    return try expr.asString()
+  }
+
+  /// Is it the symbol `default`, which removes a property?
+  private func isDefault(_ expr: Expr) -> Bool {
+    if case .symbol(let symbol) = expr {
+      return symbol.identifier == "default"
+    }
+    return false
+  }
+
+  /// Sets the properties in `properties`, and removes those with the value `default`.
+  func update(_ style: inout CellStyle, _ properties: Expr) throws {
+    for (name, value) in try self.entries(properties) {
+      let value = self.isDefault(value) ? nil : value
+      switch name {
+        case "font":
+          style.font = try value?.asString()
+        case "size":
+          style.size = try value.map { try self.number($0, above: 0) }
+        case "bold":
+          style.bold = try value.map { try self.boolean($0) }
+        case "italic":
+          style.italic = try value.map { try self.boolean($0) }
+        case "underline":
+          style.underline = try value.map { try self.boolean($0) }
+        case "strikethrough":
+          style.strikethrough = try value.map { try self.boolean($0) }
+        case "color":
+          style.color = try value.map { try self.color($0) }
+        case "background":
+          style.background = try value.map { try self.color($0) }
+        case "align":
+          style.align = try value.map { try self.choice($0, CellStyle.Alignment.init(rawValue:)) }
+        case "valign":
+          style.valign = try value.map {
+            try self.choice($0, CellStyle.VerticalAlignment.init(rawValue:))
+          }
+        case "wrap":
+          style.wrap = try value.map { try self.boolean($0) }
+        case "format":
+          style.format = try value.map { try self.format($0) }
+        case "borders":
+          try self.updateBorders(&style, value)
+        default:
+          throw self.failure("$0 is not a property of a style", .makeString(name))
+      }
+    }
+  }
+
+  private func boolean(_ expr: Expr) throws -> Bool {
+    switch expr {
+      case .true:
+        return true
+      case .false:
+        return false
+      default:
+        throw self.failure("$0 is not a boolean", expr)
+    }
+  }
+
+  private func number(_ expr: Expr, above limit: Double) throws -> Double {
+    let number = try expr.asDouble(coerce: true)
+    guard number.isFinite, number > limit else {
+      throw self.failure("$0 is not a valid size", expr)
+    }
+    return number
+  }
+
+  private func color(_ expr: Expr) throws -> StyleColor {
+    guard case .string(let text) = expr, let color = StyleColor(text as String) else {
+      throw self.failure("$0 is not a color; use e.g. \"#C00000\"", expr)
+    }
+    return color
+  }
+
+  private func choice<T>(_ expr: Expr, _ make: (String) -> T?) throws -> T {
+    guard let choice = make(try self.name(expr)) else {
+      throw self.failure("$0 is not a valid choice", expr)
+    }
+    return choice
+  }
+
+  /// A format is a kind, e.g. `percent`, or a list with the kind and its properties, e.g.
+  /// `(number (decimals . 2))`.
+  private func format(_ expr: Expr) throws -> ValueFormat {
+    guard case .pair(let kind, let properties) = expr else {
+      return ValueFormat(try self.choice(expr, ValueFormat.Kind.init(rawValue:)))
+    }
+    var format = ValueFormat(try self.choice(kind, ValueFormat.Kind.init(rawValue:)))
+    for (name, value) in try self.entries(properties) {
+      switch name {
+        case "decimals":
+          format.decimals = try value.asInt(above: 0, below: ValueFormat.maxDecimals + 1)
+        case "grouping":
+          format.grouping = try self.boolean(value)
+        case "currency":
+          format.currency = try value.asString()
+        case "pattern":
+          format.pattern = try value.asString()
+        default:
+          throw self.failure("$0 is not a property of a format", .makeString(name))
+      }
+    }
+    return format
+  }
+
+  /// Borders are given by edge, or for `all` edges: `#t`, or a list with a color and a width in
+  /// points.
+  private func updateBorders(_ style: inout CellStyle, _ value: Expr?) throws {
+    guard let value else {
+      style.borders = nil
+      return
+    }
+    var borders = style.borders ?? CellBorders()
+    for (name, value) in try self.entries(value) {
+      var edge: CellBorders.Edge? = nil
+      if !self.isDefault(value) {
+        var new = CellBorders.Edge()
+        if case .true = value {
+          // The default border
+        } else {
+          for (name, value) in try self.entries(value) {
+            switch name {
+              case "color":
+                new.color = try self.color(value)
+              case "width":
+                new.width = try self.number(value, above: 0)
+              default:
+                throw self.failure("$0 is not a property of a border", .makeString(name))
+            }
+          }
+        }
+        edge = new
+      }
+      switch name {
+        case "top":
+          borders.top = edge
+        case "left":
+          borders.left = edge
+        case "bottom":
+          borders.bottom = edge
+        case "right":
+          borders.right = edge
+        case "all":
+          borders.top = edge
+          borders.left = edge
+          borders.bottom = edge
+          borders.right = edge
+        default:
+          throw self.failure("$0 is not an edge of a cell", .makeString(name))
+      }
+    }
+    style.borders = borders == CellBorders() ? nil : borders
+  }
+
+  // MARK: - Making association lists
+
+  private func symbol(_ name: String) -> Expr {
+    return .symbol(self.context.symbols.intern(name))
+  }
+
+  /// Leaves out the entries without a value.
+  private func list(_ entries: [(String, Expr?)]) -> Expr {
+    return .makeList(Exprs(entries.compactMap { name, value in
+      value.map { .pair(self.symbol(name), $0) }
+    }))
+  }
+
+  func expr(_ style: CellStyle) -> Expr {
+    return self.list([
+      ("font", style.font.map { .makeString($0) }),
+      ("size", style.size.map { .flonum($0) }),
+      ("bold", style.bold.map { .makeBoolean($0) }),
+      ("italic", style.italic.map { .makeBoolean($0) }),
+      ("underline", style.underline.map { .makeBoolean($0) }),
+      ("strikethrough", style.strikethrough.map { .makeBoolean($0) }),
+      ("color", style.color.map { .makeString($0.description) }),
+      ("background", style.background.map { .makeString($0.description) }),
+      ("align", style.align.map { self.symbol($0.rawValue) }),
+      ("valign", style.valign.map { self.symbol($0.rawValue) }),
+      ("wrap", style.wrap.map { .makeBoolean($0) }),
+      ("format", style.format.map { self.expr($0) }),
+      ("borders", style.borders.map { self.expr($0) })
+    ])
+  }
+
+  private func expr(_ format: ValueFormat) -> Expr {
+    return .pair(self.symbol(format.kind.rawValue), self.list([
+      ("decimals", format.decimals.map { .makeNumber($0) }),
+      ("grouping", format.grouping.map { .makeBoolean($0) }),
+      ("currency", format.currency.map { .makeString($0) }),
+      ("pattern", format.pattern.map { .makeString($0) })
+    ]))
+  }
+
+  private func expr(_ borders: CellBorders) -> Expr {
+    func expr(_ edge: CellBorders.Edge?) -> Expr? {
+      return edge.map { edge in
+        self.list([
+          ("color", edge.color.map { .makeString($0.description) }),
+          ("width", .flonum(edge.width))
+        ])
+      }
+    }
+    return self.list([("top", expr(borders.top)), ("left", expr(borders.left)),
+                      ("bottom", expr(borders.bottom)), ("right", expr(borders.right))])
+  }
+}

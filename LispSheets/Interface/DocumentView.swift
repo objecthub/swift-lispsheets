@@ -164,6 +164,7 @@ struct WorkbookView: View {
           .disabled(self.model.isStopping)
           .help("Stop the evaluation")
         }
+        self.commandMenu
         self.toggle("Tables", systemImage: "tablecells.badge.ellipsis", .tables)
           .help("Show or hide the tables of the sheet")
         self.toggle("Programs", systemImage: "curlybraces", .programs)
@@ -186,8 +187,51 @@ struct WorkbookView: View {
     } message: {
       Text(self.error ?? "")
     }
+    .alert("The command “\(self.model.commandError?.command ?? "")” has failed.",
+           isPresented: Binding {
+      self.model.commandError != nil
+    } set: { _ in
+      self.model.commandError = nil
+    }) {
+      Button("OK") {}
+    } message: {
+      Text(verbatim: self.model.commandError?.message ?? "")
+    }
     .sheet(isPresented: self.$reviewsCode) {
       CodeReview(model: self.model)
+    }
+  }
+
+  // MARK: - Commands
+
+  /// The commands of the workbook, followed by those of the selected sheet
+  private var commandMenu: some View {
+    let commands = self.model.commands
+    let shared = commands.filter { $0.sheet == nil }
+    let own = commands.filter { $0.sheet != nil && $0.sheet == self.sheet?.id }
+    return Menu("Commands", systemImage: "command") {
+      self.buttons(shared)
+      if !shared.isEmpty && !own.isEmpty {
+        Divider()
+      }
+      self.buttons(own)
+    }
+    .disabled(!self.isEditable || shared.isEmpty && own.isEmpty || self.model.isWriting)
+    .help("Run a command that the programs of the workbook have defined")
+  }
+
+  private func buttons(_ commands: [WorkbookCommand]) -> some View {
+    ForEach(commands, id: \.self) { command in
+      Button {
+        guard self.commit(), let sheet = self.sheet else {
+          return
+        }
+        self.perform {
+          try await self.model.runCommand(command, sheet: sheet.id)
+        }
+      } label: {
+        Text(verbatim: command.name)
+      }
     }
   }
 
@@ -495,7 +539,8 @@ struct WorkbookView: View {
 
   /// Does something cover the workbook that needs the focus?
   private var isPresenting: Bool {
-    return self.namesSheet || self.reviewsCode || self.error != nil
+    return self.namesSheet || self.reviewsCode || self.error != nil ||
+      self.model.commandError != nil
   }
 
   /// Otherwise, macOS selects the text, and the next key would replace the first one.

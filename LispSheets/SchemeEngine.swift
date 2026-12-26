@@ -76,7 +76,13 @@ nonisolated final class SchemeEngine: @unchecked Sendable {
     try self.context.bootstrap()
     self.cs = try CSContext.shared(in: self.context)
     try FormulaLibrary.register(in: self.context)
+    try WorkbookProcedures.register(in: self.context)
     self.env = try SchemeEngine.makeEnvironment(self.cs)
+  }
+
+  /// The library through which code changes the workbook. It has to know the workbook.
+  var procedures: WorkbookProcedures? {
+    return try? self.context.libraries.lookup(WorkbookProcedures.self)
   }
 
   /// Creates an environment with the libraries that all code can use.
@@ -87,7 +93,8 @@ nonisolated final class SchemeEngine: @unchecked Sendable {
   private static func makeEnvironment(_ cs: CSContext) throws -> Env {
     // The formula library is imported last, since it extends `min` and `max` of
     // `(lispkit base)`
-    return try cs.makeEnvironment(importing: CSContext.defaultLibraries + [FormulaLibrary.name])
+    return try cs.makeEnvironment(importing: CSContext.defaultLibraries +
+                                    [WorkbookProcedures.libraryName, FormulaLibrary.name])
   }
 
   /// The options for code of a workbook. All code can refer to cells, e.g. with `Data.A1`.
