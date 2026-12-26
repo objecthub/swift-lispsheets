@@ -55,14 +55,40 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   private var sheetInitializers: [SheetID: WorkbookProgram] = [:]
   private let assets: (any AssetStore)?
 
+  /// The names of the assets
+  var assetCatalog: AssetCatalog
+
+  /// The commands that the initializers have defined, in the order of their definition
+  private(set) var commands: [WorkbookCommand] = []
+
+  /// Holds the procedures of the commands, so that the garbage collector sees them
+  private let commandProcedures: Environment
+
+  /// Whose initializer is running?
+  private var definitionScope: DefinitionScope? = nil
+
+  private nonisolated enum DefinitionScope {
+    case workbook
+    case sheet(SheetID)
+  }
+
+  private let procedureCall: ProcedureCall
+
+  /// The program that is running and that may write
+  private(set) var writingRun: WorkbookRun? = nil
+
   init(_ workbook: Workbook, assets: (any AssetStore)?, console: Console = Console()) throws {
     self.engine = try SchemeEngine(console: console)
     self.initializer = workbook.initializer
     self.programs = workbook.programs
     self.libraries = workbook.libraries
     self.assets = assets
+    self.assetCatalog = workbook.assets
+    self.commandProcedures = Environment(in: self.engine.context)
+    self.procedureCall = try ProcedureCall(self.engine)
     self.refreshesTables = workbook.settings.tableRefresh == .automatic
-    self.loader = try TableLoader(self)
+    self.loader = try TableLoader(self, procedureCall: self.procedureCall)
+    self.engine.procedures?.workbook = self
     try self.defineLoad(in: self.engine.env)
     for sheet in workbook.sheets {
       try self.addSheet(sheet)
@@ -133,6 +159,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
     let name = self.symbol(self.sheets.remove(at: index).name)
     self.sheetInitializers[id] = nil
+    self.commands.removeAll { $0.sheet == id }
     for env in self.environments {
       self.bind(name, to: .uninit(name), in: env)
     }
@@ -199,6 +226,10 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     guard !job.isCancelled else {
       return stopped
     }
+    self.definitionScope = sheet.map { .sheet($0.id) } ?? .workbook
+    defer {
+      self.definitionScope = nil
+    }
     let evaluation = self.engine.evaluate(program.source, syntax: program.syntax, in: env,
                                           sheet: sheet)
     return evaluation.error != nil && job.isCancelled ? stopped : evaluation
@@ -256,6 +287,113 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
     let code = try Compiler.compile(expr: body, in: env, optimize: true)
     return (Procedure(CSContext.topLevelName, code), [])
+  }
+
+  // MARK: - Programs that write
+
+  /// The procedure `populate` of a sheet if its initializer has defined one. A definition of the
+  /// workbook, which all sheets share, does not count.
+  func populateProcedure(of sheet: EngineSheet) -> Procedure? {
+    let name = self.symbol("populate")
+    guard case .some(.procedure(let populate)) = sheet.env.environment?[name] else {
+      return nil
+    }
+    if case .some(.procedure(let shared)) = self.engine.env.environment?[name],
+       shared === populate {
+      return nil
+    }
+    return populate
+  }
+
+  /// Adds a command, or replaces the one with the same name. Only initializers can do this.
+  func defineCommand(_ name: String, _ procedure: Procedure) throws {
+    let command: WorkbookCommand
+    switch self.definitionScope {
+      case .workbook:
+        command = WorkbookCommand(name: name, sheet: nil)
+      case .sheet(let id):
+        command = WorkbookCommand(name: name, sheet: id)
+      case nil:
+        throw RuntimeError.custom("error", "only initializers can define commands", [])
+    }
+    if !self.commands.contains(command) {
+      self.commands.append(command)
+    }
+    self.commandProcedures.define(self.symbol(for: command), as: .procedure(procedure))
+  }
+
+  func procedure(of command: WorkbookCommand) -> Procedure? {
+    guard self.commands.contains(command),
+          case .some(.procedure(let procedure)) =
+            self.commandProcedures[self.symbol(for: command)] else {
+      return nil
+    }
+    return procedure
+  }
+
+  private func symbol(for command: WorkbookCommand) -> Symbol {
+    return self.symbol((command.sheet?.name ?? "") + "/" + command.name)
+  }
+
+  /// Calls `procedure`, which may change `workbook`, the current content of the document, with
+  /// `sheet` as the current sheet. Returns the run, or throws if the program has failed. Then, its
+  /// changes are taken back.
+  func perform(_ procedure: Procedure,
+               _ arguments: Exprs = [],
+               sheet: EngineSheet,
+               workbook: Workbook,
+               _ job: EvaluationJob) throws -> WorkbookRun {
+    // Most tables cannot be loaded while the program runs
+    for table in self.sheets.flatMap(\.tables) where !job.isCancelled {
+      self.loader.load(table, job)
+    }
+    _ = self.loader.takeInterrupted()
+    guard !job.isCancelled else {
+      throw CancellationError()
+    }
+    let run = WorkbookRun(workbook, engine: self)
+    self.writingRun = run
+    let result = self.procedureCall.evaluate(sheet: sheet) { (procedure, arguments) }
+    run.flush()
+    self.writingRun = nil
+    if job.isCancelled || result.error != nil {
+      self.reset(from: run.workbook, to: run.original)
+    }
+    // Formulas have failed if they needed a table that could not be loaded
+    var changes = EngineChanges()
+    for sheet in self.sheets {
+      changes.add(tables: Set(sheet.tables.filter(\.isPending).map(\.definition.name)), of: sheet)
+    }
+    self.invalidate(changes)
+    guard !job.isCancelled else {
+      throw CancellationError()
+    }
+    if let error = result.error {
+      throw error
+    }
+    return run
+  }
+
+  /// Changes the sheets from the content of `old` to that of `new`.
+  func reset(from old: Workbook, to new: Workbook) {
+    var changed: [SheetID: Set<CellPosition>] = [:]
+    for sheet in self.sheets {
+      let oldCells = old[sheet: sheet.id]?.cells ?? [:]
+      let newCells = new[sheet: sheet.id]?.cells ?? [:]
+      if oldCells != newCells {
+        let positions = Set(oldCells.keys).union(newCells.keys).filter {
+          oldCells[$0]?.content != newCells[$0]?.content
+        }
+        for pos in positions {
+          sheet.set(newCells[pos]?.content, at: pos)
+        }
+        changed[sheet.id] = positions
+      }
+      if let tables = new[sheet: sheet.id]?.tables, tables != old[sheet: sheet.id]?.tables {
+        self.setTables(tables, ofSheet: sheet.id)
+      }
+    }
+    self.invalidate(changed)
   }
 
   // MARK: - Libraries

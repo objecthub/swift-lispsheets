@@ -4,8 +4,9 @@
 //
 
 import Foundation
-import Observation
+import LispKit
 import LispKitCS
+import Observation
 
 ///
 /// The state of a workbook for the interface: the content of the document, and what its cells
@@ -61,6 +62,9 @@ final class WorkbookModel {
     case invalidTableName(String)
     case duplicateTableName(String)
     case unknownFileType(String)
+    case unknownCommand(String)
+    case programIsWriting
+    case changedDuringRun
 
     var errorDescription: String? {
       switch self {
@@ -86,16 +90,33 @@ final class WorkbookModel {
           return "The sheet already has a table “\(name)”."
         case .unknownFileType(let name):
           return "“\(name)” is not a CSV, TSV, JSON, YAML or SQLite file."
+        case .unknownCommand(let name):
+          return "The command “\(name)” does not exist any more."
+        case .programIsWriting:
+          return "A program is changing the workbook. Wait until it has ended, or stop it."
+        case .changedDuringRun:
+          return "The workbook was changed while the program was running, so the changes of the " +
+            "program were discarded."
       }
     }
+  }
+
+  /// The failure of a command, to be shown to the user
+  nonisolated struct CommandError: Hashable {
+    let command: String
+    let message: String
   }
 
   /// The content of the document
   private(set) var workbook: Workbook {
     didSet {
       self.lastInput = nil
+      self.version += 1
     }
   }
+
+  /// Counts the changes of the document
+  @ObservationIgnored private var version = 0
 
   /// The last result of `input(at:sheet:)`, until the workbook changes
   @ObservationIgnored
@@ -112,6 +133,15 @@ final class WorkbookModel {
 
   /// The outcome of the last run of the programs
   private(set) var outcome = EngineWorkbook.Outcome()
+
+  /// The commands that the initializers have defined
+  private(set) var commands: [WorkbookCommand] = []
+
+  /// Why the last command has failed; the interface sets it to nil when the user has seen it
+  var commandError: CommandError? = nil
+
+  /// Is a program running that can change the document when it ends?
+  private(set) var isWriting = false
 
   /// Did the code of programs or libraries change since they ran?
   private(set) var needsRun = false
@@ -156,6 +186,9 @@ final class WorkbookModel {
 
   /// Were sheets added to or removed from the document, but not yet in the engine?
   @ObservationIgnored private var hasNewSheets = false
+
+  /// Sheets whose initializer has run and whose procedure `populate` runs next
+  @ObservationIgnored private var unpopulated: [SheetID] = []
 
   /// Actions waiting for the engine, in the order in which they were requested
   @ObservationIgnored private var waiting: [() -> Void] = []
@@ -383,6 +416,7 @@ final class WorkbookModel {
     var state = sheet.cells[pos]?.content.map { WorkbookModel.preliminaryState(of: $0) }
     if state?.isPending ?? false, let previous {
       state?.text = previous.text
+      state?.value = previous.value
       state?.error = previous.error
     }
     self.states[sheet.id, default: [:]][pos] = state
@@ -440,6 +474,10 @@ final class WorkbookModel {
     guard cell.content != content else {
       return
     }
+    // Otherwise, the changes of the program would have to be discarded
+    guard !self.isWriting else {
+      throw ModelError.programIsWriting
+    }
     cell.content = content
     self.replaceCells([pos: cell], ofSheet: id, content == nil ? "Clear Cell" : "Edit Cell")
   }
@@ -456,8 +494,9 @@ final class WorkbookModel {
     for (pos, cell) in cells {
       old[pos] = self.workbook.sheets[index].cells[pos] ?? Cell()
       self.workbook.sheets[index].cells[pos] = cell.isEmpty ? nil : cell
-      let text = CellState(text: self.state(of: pos, sheet: id)?.text ?? "")
-      self.showEdited(pos, sheet: self.workbook.sheets[index], previous: text)
+      let state = self.state(of: pos, sheet: id)
+      self.showEdited(pos, sheet: self.workbook.sheets[index],
+                      previous: CellState(text: state?.text ?? "", value: state?.value))
     }
     self.registerUndo(actionName) { model in
       model.replaceCells(old, ofSheet: id, actionName)
@@ -481,15 +520,8 @@ final class WorkbookModel {
         throw ModelError.notLoaded
       }
       self.registerRestoring(self.revision, change.actionName)
-      self.workbook.sheets[index].apply(change)
-      for (id, sources) in engine.apply(change, toSheet: id) {
-        let index = try self.index(of: id)
-        for (pos, source) in sources {
-          if case .formula(_, let syntax) = self.workbook.sheets[index].cells[pos]?.content {
-            self.workbook.sheets[index].cells[pos]?.content = .formula(source, syntax: syntax)
-          }
-        }
-      }
+      let sources = engine.apply(change, toSheet: id)
+      self.workbook.apply(change, toSheet: id, sources: sources)
       engine.setTables(self.workbook.sheets[index].tables, ofSheet: id)
       self.states[id] = change.moved(self.states[id] ?? [:])
       self.stopped[id] = Set((self.stopped[id] ?? []).compactMap { change.adjusted($0) })
@@ -516,7 +548,8 @@ final class WorkbookModel {
                                        result: SheetResults.Result? = nil) -> CellState {
     switch content {
       case .value(let value, _):
-        return CellState(text: String(value.text.prefix(CellState.maxLength)))
+        return CellState(text: String(value.text.prefix(CellState.maxLength)),
+                         value: PlainValue(value))
       case .unavailable:
         return CellState(error: CellContent.unavailableMessage)
       case .formula:
@@ -817,6 +850,31 @@ final class WorkbookModel {
     }
   }
 
+  /// Runs a command, which can change the document. All of its changes are undone together. A
+  /// command of the workbook uses `id` as the current sheet, and a command of a sheet its own
+  /// sheet. Returns when the command has been started. If it fails, nothing changes, and
+  /// `commandError` tells why.
+  func runCommand(_ command: WorkbookCommand, sheet id: SheetID) async throws {
+    guard self.isTrusted else {
+      throw ModelError.notTrusted
+    }
+    try await self.whenFree {
+      guard let engine = self.engine else {
+        throw ModelError.notLoaded
+      }
+      guard let procedure = engine.procedure(of: command) else {
+        throw ModelError.unknownCommand(command.name)
+      }
+      guard let sheet = engine.sheet(command.sheet ?? id) else {
+        throw ModelError.unknownSheet
+      }
+      self.commandError = nil
+      self.startWriting(procedure, [], sheet: sheet, engine, command.name) { model, error in
+        model.commandError = error.map { CommandError(command: command.name, message: $0) }
+      }
+    }
+  }
+
   /// Stops the programs or the recalculation. After programs, the formulas are still computed.
   func stop() {
     guard let job = self.job else {
@@ -873,8 +931,12 @@ final class WorkbookModel {
     }
     self.isRunningActions = true
     self.updateEngine()
-    while self.activity == .idle && !self.waiting.isEmpty {
-      self.waiting.removeFirst()()
+    while self.activity == .idle && !(self.unpopulated.isEmpty && self.waiting.isEmpty) {
+      if self.unpopulated.isEmpty {
+        self.waiting.removeFirst()()
+      } else {
+        self.populate(self.unpopulated.removeFirst())
+      }
     }
     self.isRunningActions = false
     if self.activity == .idle && self.needsRecalculation {
@@ -898,6 +960,9 @@ final class WorkbookModel {
   /// Transfers changed sheets, edited cells and changed tables to the engine if it is free. If
   /// the programs have run, the initializers of new sheets run next.
   private func updateEngine() {
+    if self.activity == .idle {
+      self.engine?.assetCatalog = self.workbook.assets
+    }
     let refreshesTables = self.workbook.settings.tableRefresh == .automatic
     guard self.activity == .idle, let engine = self.engine,
           self.hasNewSheets || !self.edited.isEmpty || !self.editedTables.isEmpty ||
@@ -954,6 +1019,9 @@ final class WorkbookModel {
   /// Updates the states of changed cells and tables from the engine, which must be free.
   private func refresh() {
     self.refreshTableStates()
+    if let commands = self.engine?.commands, commands != self.commands {
+      self.commands = commands
+    }
     for sheet in self.engine?.sheets ?? [] where self.workbook[sheet: sheet.id] != nil {
       var states = self.states[sheet.id] ?? [:]
       for pos in sheet.takeChanges() {
@@ -986,6 +1054,8 @@ final class WorkbookModel {
     self.engine = nil
     self.console = console
     self.stopped = [:]
+    self.unpopulated = []
+    self.commands = []
     self.outcome = EngineWorkbook.Outcome()
     self.needsRun = false
     self.loadError = nil
@@ -994,6 +1064,9 @@ final class WorkbookModel {
       model.engine = load.engine
       model.loadError = load.error
       model.outcome = load.outcome
+      if load.engine?.hasRun ?? false {
+        model.unpopulated = model.workbook.sheets.map(\.id)
+      }
       model.refresh()
       model.needsRecalculation = true
     })
@@ -1005,11 +1078,89 @@ final class WorkbookModel {
       for (id, evaluation) in run.evaluations where model.workbook[sheet: id] != nil {
         model.outcome.sheets[id] = evaluation
       }
+      model.unpopulated += sheets.map(\.id)
       engine.invalidateFormulas()
       engine.invalidateTables { $0.dependsOnWorkbook }
       model.refresh()
       model.needsRecalculation = true
     })
+  }
+
+  /// Calls the procedure `populate` of a sheet if it was not populated yet. A sheet whose
+  /// initializer has failed is not populated, since its definitions may be incomplete.
+  private func populate(_ id: SheetID) {
+    guard let engine = self.engine, let sheet = engine.sheet(id),
+          let content = self.workbook[sheet: id], !content.isPopulated,
+          !self.workbook.damagedParts.contains(.sheet(id)),
+          self.outcome.sheets[id]?.error == nil,
+          let procedure = engine.populateProcedure(of: sheet) else {
+      return
+    }
+    self.startWriting(procedure, [.object(sheet)], sheet: sheet, engine, "Populate Sheet",
+                      populates: true) { model, error in
+      if let error {
+        model.outcome.sheets[id] = SchemeEngine.Evaluation(error: error)
+      } else if model.workbook[sheet: id]?.isPopulated == false {
+        model.outcome.sheets[id] = SchemeEngine.Evaluation(error: "The program was stopped.")
+      }
+    }
+  }
+
+  /// Runs a program that can change the document. The document gets the changes when the program
+  /// has ended, so that it is never saved with half of them. `completion` gets the error if the
+  /// program has failed.
+  private func startWriting(_ procedure: Procedure,
+                            _ arguments: Exprs,
+                            sheet: EngineSheet,
+                            _ engine: EngineWorkbook,
+                            _ actionName: String,
+                            populates: Bool = false,
+                            completion: @escaping (WorkbookModel, String?) -> Void) {
+    let program = WritingProgram(procedure, arguments, sheet: sheet, engine: engine,
+                                 workbook: self.workbook)
+    let version = self.version
+    self.isWriting = true
+    self.start(.runningPrograms, work: { program.run($0) }, update: { _ in }, completion: { model in
+      model.isWriting = false
+      var error = program.error
+      if let run = program.result {
+        if model.version == version {
+          model.commit(run, actionName, populated: populates ? sheet.id : nil)
+        } else {
+          engine.reset(from: run.workbook, to: run.original)
+          error = ModelError.changedDuringRun.localizedDescription
+        }
+      }
+      model.refresh()
+      model.needsRecalculation = true
+      completion(model, error)
+    })
+  }
+
+  /// Takes over the changes of a program. The engine has them already.
+  private func commit(_ run: WorkbookRun, _ actionName: String, populated: SheetID?) {
+    guard run.hasChanges || populated != nil else {
+      return
+    }
+    self.registerRestoring(self.revision, actionName)
+    var workbook = run.workbook
+    if let index = workbook.sheets.firstIndex(where: { $0.id == populated }) {
+      workbook.sheets[index].isPopulated = true
+    }
+    let old = self.workbook
+    self.workbook = workbook
+    for sheet in workbook.sheets {
+      if run.movedSheets.contains(sheet.id) {
+        // The engine reports the states of all cells
+        self.states[sheet.id] = [:]
+        self.stopped[sheet.id] = nil
+      } else if let stopped = self.stopped[sheet.id] {
+        let oldCells = old[sheet: sheet.id]?.cells ?? [:]
+        self.stopped[sheet.id] = stopped.filter {
+          sheet.cells[$0]?.content == oldCells[$0]?.content
+        }
+      }
+    }
   }
 
   private func startRecalculation() {
@@ -1155,6 +1306,51 @@ nonisolated private final class InitializerRun: @unchecked Sendable {
   func run(_ job: EvaluationJob) {
     for sheet in self.sheets {
       self.evaluations[sheet.id] = self.engine.runInitializer(of: sheet, job)
+    }
+  }
+}
+
+///
+/// Runs a procedure that can change the document, the work of an `EvaluationJob`. Read the results
+/// only after the job has ended.
+///
+nonisolated private final class WritingProgram: @unchecked Sendable {
+  private let procedure: Procedure
+  private let arguments: Exprs
+  private let sheet: EngineSheet
+  private let engine: EngineWorkbook
+  private let workbook: Workbook
+
+  /// The changes; nil if the program has failed or was stopped
+  private(set) var result: WorkbookRun? = nil
+
+  /// Why the program has failed; nil if the user has stopped it
+  private(set) var error: String? = nil
+
+  init(_ procedure: Procedure,
+       _ arguments: Exprs,
+       sheet: EngineSheet,
+       engine: EngineWorkbook,
+       workbook: Workbook) {
+    self.procedure = procedure
+    self.arguments = arguments
+    self.sheet = sheet
+    self.engine = engine
+    self.workbook = workbook
+  }
+
+  func run(_ job: EvaluationJob) {
+    do {
+      self.result = try self.engine.perform(self.procedure, self.arguments, sheet: self.sheet,
+                                            workbook: self.workbook, job)
+    } catch is CancellationError {
+      // The user knows that the program was stopped
+    } catch let error as RuntimeError {
+      // The call trace would mostly show internal procedures
+      self.error = error.printableDescription(context: self.engine.engine.context,
+                                              stackTraceHeader: nil)
+    } catch {
+      self.error = error.localizedDescription
     }
   }
 }

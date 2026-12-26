@@ -129,6 +129,9 @@ nonisolated struct ValueFormat: Hashable, Sendable {
     case date
   }
 
+  /// The highest number of decimals
+  static let maxDecimals = 30
+
   var kind: Kind
   /// The number of decimals
   var decimals: Int? = nil

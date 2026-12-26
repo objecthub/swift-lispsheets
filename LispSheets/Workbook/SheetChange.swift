@@ -42,6 +42,26 @@ nonisolated extension WorkbookSheet {
   }
 }
 
+nonisolated extension Workbook {
+
+  /// Inserts or deletes rows or columns of a sheet. `sources` are the new sources of the formulas
+  /// of all sheets that refer to moved cells.
+  mutating func apply(_ change: CSSheetChange,
+                      toSheet id: SheetID,
+                      sources: [SheetID: [CellPosition: String]]) {
+    for index in self.sheets.indices {
+      if self.sheets[index].id == id {
+        self.sheets[index].apply(change)
+      }
+      for (pos, source) in sources[self.sheets[index].id] ?? [:] {
+        if case .formula(_, let syntax) = self.sheets[index].cells[pos]?.content {
+          self.sheets[index].cells[pos]?.content = .formula(source, syntax: syntax)
+        }
+      }
+    }
+  }
+}
+
 nonisolated extension CSSheetChange {
 
   /// Can the change be applied to a sheet?

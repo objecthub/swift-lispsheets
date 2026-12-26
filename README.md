@@ -5,7 +5,8 @@ A spreadsheet app for macOS, iOS and iPadOS that combines a Scheme interpreter, 
 on [LispKitCS](https://github.com/objecthub/swift-lispkit-cs).
 
 The app is at its beginning: it opens, edits and saves workbooks with sheets, formulas, tables and
-programs. Number formats and programs that write into sheets are still missing.
+programs, which can also write into sheets. Changing styles in the app is still missing; programs can
+set them.
 
 ## Requirements
 
@@ -42,7 +43,8 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 
 - `LispSheets`: the app, one target for all platforms. `SchemeEngine.swift` holds the interpreter,
   `EngineWorkbook.swift` and `EngineSheet.swift` the workbook as the interpreter sees it;
-  `EngineTable.swift` loads tables. `WorkbookModel.swift` is what the interface uses.
+  `EngineTable.swift` loads tables, and `WorkbookRun.swift` collects the changes of a program that
+  writes. `WorkbookModel.swift` is what the interface uses.
   `WorkbookDocument.swift` and `WorkbookFiles.swift` connect it with the document system.
 - `LispSheets/Interface`: the views
 - `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
@@ -58,6 +60,8 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   including what is not implemented yet
 - `Documentation/Formula.md`: the spreadsheet functions that formulas can call.
   `LispSheets/Formula.sld` defines them, and `FormulaLibrary.swift` registers them.
+- `Documentation/Workbook.md`: the procedures with which programs change the workbook.
+  `WorkbookProcedures.swift` and `LispSheets/Workbook.sld` define them.
 
 ## Documents
 
@@ -90,6 +94,10 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **Tables.** `TableReader` and `DatabaseReader` read files, `TableContent` converts the rows to the
   types of the columns, and `TableLoader` runs programs and invariants. Code that needs a table
   which is not loaded fails, and its evaluation is repeated once the table is loaded.
+- **Writing.** Commands (`WorkbookModel.runCommand`) and the procedure `populate` of a new sheet can
+  change the workbook. They change a copy of the document (`WorkbookRun`) and the engine at the same
+  time. When they have succeeded, the document gets the copy in one undo step; otherwise, the
+  engine takes the changes back.
 - **In the background.** `WorkbookModel` runs programs and formulas as an `EvaluationJob`, on a
   thread of its own with a large stack, one job at a time. Meanwhile, the interface shows
   copies of the results (`WorkbookModel.states`), and cells can still be edited. Changes

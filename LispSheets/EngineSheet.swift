@@ -19,8 +19,9 @@ import TabularData
 nonisolated final class EngineSheet: CSSheet {
 
   private enum Content {
-    /// The value of the document. Code gets copies, so that it cannot change the document.
-    case value(CellValue)
+    /// The value of the document, and what the user typed (see `CellContent`). Code gets copies, so
+    /// that it cannot change the document.
+    case value(CellValue, input: String?)
     case formula(CSFormula, CSFormulaResult?)
     /// Content that cannot be used, e.g. a formula with a syntax error
     case unavailable(RuntimeError)
@@ -65,10 +66,15 @@ nonisolated final class EngineSheet: CSSheet {
 
   override func cell(column: Int, row: Int) throws -> CSCell {
     let pos = CellPosition(column: column, row: row)
+    let run = self.workbook.writingRun
+    if let run, case .some(.formula(_, .some)) = self.contents[pos] {
+      // The result may be outdated
+      run.flush()
+    }
     switch self.contents[pos] {
       case .none:
         return .value(.void)
-      case .value(let value):
+      case .value(let value, _):
         return .value(self.expr(value))
       case .unavailable(let error):
         throw error
@@ -77,6 +83,7 @@ nonisolated final class EngineSheet: CSSheet {
         guard !self.workbook.loader.isWaiting else {
           throw self.workbook.loader.waitingError
         }
+        run?.beginFormula(at: pos, of: self.id)
         return .pending(formula)
       case .formula(_, .some(let result)):
         if let error = result.error {
@@ -102,6 +109,7 @@ nonisolated final class EngineSheet: CSSheet {
 
   /// Tables that are regions of the sheet are data frames, too, since their columns have types.
   override func table(named name: String) throws -> DataFrame? {
+    self.workbook.writingRun?.flush()
     return try self.table(name).map { try self.workbook.loader.frame(of: $0) }
   }
 
@@ -115,6 +123,7 @@ nonisolated final class EngineSheet: CSSheet {
       return
     }
     let pos = CellPosition(column: column, row: row)
+    self.workbook.writingRun?.endFormula(at: pos, of: self.id)
     if case .some(.formula(let formula, _)) = self.contents[pos] {
       self.contents[pos] = .formula(formula, result)
       self.changed.insert(pos)
@@ -167,10 +176,23 @@ nonisolated final class EngineSheet: CSSheet {
     }
   }
 
+  /// Returns the content that the cell has in the document. It is nil for empty cells and for
+  /// content that cannot be used.
+  func documentContent(at pos: CellPosition) -> CellContent? {
+    switch self.contents[pos] {
+      case .value(let value, let input):
+        return .value(value, input: input)
+      case .formula(let formula, _):
+        return .formula(formula.source, syntax: formula.syntax)
+      case .unavailable, .none:
+        return nil
+    }
+  }
+
   private func make(_ content: CellContent) throws -> Content {
     switch content {
-      case .value(let value, _):
-        return .value(value)
+      case .value(let value, let input):
+        return .value(value, input: input)
       case .formula(let source, let syntax):
         return .formula(try self.makeFormula(source, syntax), nil)
       case .unavailable:
@@ -195,6 +217,10 @@ nonisolated final class EngineSheet: CSSheet {
   /// The formulas whose results are not known, ordered by rows
   var pendingCells: [CellPosition] {
     return self.contents.keys.filter { self.isPending($0) }.sorted()
+  }
+
+  func hasPendingCells(in area: CellArea) -> Bool {
+    return self.contents.keys.contains { area.contains($0) && self.isPending($0) }
   }
 
   /// Computes the formula at `pos` if it is pending. Must not be called while LispKit
@@ -282,7 +308,7 @@ nonisolated final class EngineSheet: CSSheet {
     switch self.contents[pos] {
       case .none:
         return .missing
-      case .value(let value):
+      case .value(let value, _):
         return TableValue(self.expr(value))
       case .formula(_, .some(let result)):
         return result.value.map { TableValue($0) } ?? .unsupported
@@ -334,16 +360,19 @@ nonisolated final class EngineSheet: CSSheet {
     switch self.contents[pos] {
       case .none:
         return nil
-      case .value(let value):
-        return CellState(text: self.display(self.expr(value), .cs))
+      case .value(let value, _):
+        let expr = self.expr(value)
+        return CellState(text: self.display(expr, .cs), value: PlainValue(expr))
       case .unavailable(let error):
         return CellState(error: error.message)
       case .formula(_, .none):
         return CellState(text: previous?.text ?? "",
+                         value: previous?.value,
                          dependencies: previous?.dependencies ?? [],
                          isPending: true)
       case .formula(let formula, .some(let result)):
         return CellState(text: result.value.map { self.display($0, formula.syntax) } ?? "",
+                         value: result.value.flatMap { PlainValue($0) },
                          error: result.error?.message,
                          dependencies: result.dependencies.map(\.description))
     }
@@ -369,6 +398,9 @@ nonisolated struct CellState: Hashable, Sendable {
   /// The text of the value. While `isPending` is true, this is the text of the last known
   /// value, which may be outdated.
   var text = ""
+
+  /// The value if a format can apply to it
+  var value: PlainValue? = nil
 
   /// The message of the error of a failed formula
   var error: String? = nil
