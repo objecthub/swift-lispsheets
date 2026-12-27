@@ -407,12 +407,16 @@ struct AssetsView: View {
         self.selectedID = nodes[min(index + 1, nodes.count - 1)].id
       case .rightArrow:
         if node.isFolder {
-          self.expandedIDs.insert(node.id)
+          withAnimation {
+            _ = self.expandedIDs.insert(node.id)
+          }
         }
       case .leftArrow:
         let folder = AssetCatalog.folder(of: node.path)
         if self.expandedIDs.contains(node.id) {
-          self.expandedIDs.remove(node.id)
+          withAnimation {
+            _ = self.expandedIDs.remove(node.id)
+          }
         } else if !folder.isEmpty {
           self.selectedID = AssetCatalog.key(folder)
         }
