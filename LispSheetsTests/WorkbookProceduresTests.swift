@@ -139,7 +139,7 @@ struct WorkbookProceduresTests {
     "(range-set! #f \"A1:B2\" '((1 2)))", "(range-fill! #f \"A*\" 1)",
     "(cell-formula-set! #f \"A1\" \"1 +\")", "(cell-style-update! #f \"A1\" '((bald . #t)))",
     "(cell-style-update! #f \"A1\" '((color . \"red\")))", "(rows-insert! #f -1)",
-    "(asset-read \"x\")", "(table-refresh! #f \"T\")", "(add-command! \" \" (lambda () 1))",
+    "(read-asset \"x\")", "(image-asset \"x\")", "(table-refresh! #f \"T\")", "(add-command! \" \" (lambda () 1))",
     "(add-change-handler! #f \"foo\" (lambda (sheet cells) 1))",
     "(add-change-handler! #f \"A1\" 1)", "(remove-change-handler! #f \"A1\")"
   ])
@@ -332,7 +332,7 @@ struct WorkbookProceduresTests {
 
   @Test func programsReadAssets() throws {
     var workbook = try self.makeWorkbook(["A1": "@=(asset-names)",
-                                          "A2": "@=(utf8->string (asset-read \"a.txt\"))",
+                                          "A2": "@=(utf8->string (read-asset \"a.txt\"))",
                                           "A3": "@=(asset-exists? \"b.txt\")"])
     workbook.assets.set(AssetCatalog.Entry(name: "a.txt"))
     let engine = try EngineWorkbook(workbook, assets: Assets(data: ["a.txt": Data("abc".utf8)]))

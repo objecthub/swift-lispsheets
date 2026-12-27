@@ -73,3 +73,18 @@ nonisolated struct AssetCatalog: Hashable, Sendable {
 nonisolated protocol AssetStore: Sendable {
   func data(ofAsset name: String) throws -> Data
 }
+
+nonisolated extension String {
+
+  /// Appends a number, before the extension, if the name is used.
+  func unusedName(isUsed: (String) -> Bool) -> String {
+    let fileExtension = (self as NSString).pathExtension
+    let base = (self as NSString).deletingPathExtension
+    var (result, number) = (self, 2)
+    while isUsed(result) {
+      result = "\(base)\(number)" + (fileExtension.isEmpty ? "" : "." + fileExtension)
+      number += 1
+    }
+    return result
+  }
+}

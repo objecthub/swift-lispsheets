@@ -151,9 +151,13 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
     self.saved = saved
   }
 
+  static func digest(of data: Data) -> String {
+    return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+  }
+
   /// Keeps `data` and returns the entry of the catalog for it.
   func add(_ data: Data, name: String) -> AssetCatalog.Entry {
-    let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    let digest = WorkbookAssets.digest(of: data)
     self.lock.withLock {
       self.data[digest] = data
     }

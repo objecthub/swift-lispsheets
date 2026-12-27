@@ -39,6 +39,10 @@ nonisolated final class EngineSheet: CSSheet {
   /// The cells whose state may differ from what `takeChanges` returned last
   private var changed: Set<CellPosition> = []
 
+  /// The pictures of the images and drawings that formulas have returned
+  private let images = NSMapTable<NativeObject, ImmutableBox<CellImage>>(
+    keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+
   /// The tag of the last garbage collection that marked the cells
   private var markedTag: UInt8 = 0
 
@@ -126,6 +130,10 @@ nonisolated final class EngineSheet: CSSheet {
     self.workbook.writingRun?.endFormula(at: pos, of: self.id)
     if case .some(.formula(let formula, _)) = self.contents[pos] {
       self.contents[pos] = .formula(formula, result)
+      if case .object(let value) = result.value, let object = value as? NativeObject {
+        // Code may have changed the object since its picture was made
+        self.images.removeObject(forKey: object)
+      }
       self.changed.insert(pos)
     }
   }
@@ -396,15 +404,34 @@ nonisolated final class EngineSheet: CSSheet {
       case .formula(_, .none):
         return CellState(text: previous?.text ?? "",
                          value: previous?.value,
+                         image: previous?.image,
                          dependencies: previous?.dependencies ?? [],
                          isPending: true)
       case .formula(let formula, .some(let result)):
+        if let image = result.value.flatMap({ self.image(of: $0) }) {
+          return CellState(image: image, dependencies: result.dependencies.map(\.description))
+        }
         return CellState(text: result.value.map { self.display($0, formula.syntax) } ?? "",
                          value: result.value.flatMap { PlainValue($0) },
                          result: result.value.flatMap { EngineSheet.copy(of: $0) },
                          error: result.error?.message,
                          dependencies: result.dependencies.map(\.description))
     }
+  }
+
+  /// Returns the picture of a result that is an image or a drawing. It is made only once.
+  private func image(of result: Expr) -> CellImage? {
+    guard case .object(let value) = result, let object = value as? NativeObject else {
+      return nil
+    }
+    if let image = self.images.object(forKey: object) {
+      return image.value
+    }
+    let image = CellImage(object)
+    if let image {
+      self.images.setObject(ImmutableBox(image), forKey: object)
+    }
+    return image
   }
 
   /// Returns the result of a formula as a value that a cell can contain; nil for an empty cell and
@@ -439,6 +466,10 @@ nonisolated struct CellState: Hashable, Sendable {
 
   /// The value if a format can apply to it
   var value: PlainValue? = nil
+
+  /// The image that the cell shows instead of the text, which is empty in this case. While
+  /// `isPending` is true, this is the last known one.
+  var image: CellImage? = nil
 
   /// The result of a formula if a cell can contain it as a value, for pasting only values. It is
   /// not known while `isPending` is true.

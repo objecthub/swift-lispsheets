@@ -11,7 +11,7 @@ import UIKit
 #endif
 
 ///
-/// The text that a cell shows, and how much space it needs
+/// The text or image that a cell shows, and how much space it needs
 ///
 struct CellText {
 
@@ -23,17 +23,23 @@ struct CellText {
   /// The space at the left and right of the text
   static let padding: CGFloat = 4
 
+  /// The space around an image, so that it does not cover the borders
+  static let imagePadding: CGFloat = 2
+
   /// The size of the widest column that fits to its content
   private static let maxWidth: CGFloat = 600
 
   /// The value in the format of the cell; empty if there is an error
   let text: String
+  /// Shown instead of the text
+  let image: CellImage?
   private let hasError: Bool
   private let style: CellStyle
 
   init(_ state: CellState?, style: CellStyle, locale: String?) {
     self.style = style
     self.hasError = state?.error != nil
+    self.image = state?.image
     if let value = state?.value, let format = style.format,
        let text = ValueFormatter.shared.text(value, format, locale: locale) {
       self.text = text
@@ -42,14 +48,21 @@ struct CellText {
     }
   }
 
-  /// The width of a column for this text in one line
+  /// The width of a column for this text in one line, or for the image
   var width: Double {
+    if let image = self.image {
+      return min(image.size.width.rounded(.up) + 2 * CellText.imagePadding, CellText.maxWidth)
+    }
     let width = self.size(inWidth: .greatestFiniteMagnitude).width
     return min(width.rounded(.up) + 2 * CellText.padding + 2, CellText.maxWidth)
   }
 
-  /// The height of a row for this text if the column has the given width
+  /// The height of a row for this text or image if the column has the given width
   func height(inWidth width: CGFloat) -> Double {
+    if let image = self.image {
+      let space = CGSize(width: width - 2 * CellText.imagePadding, height: .greatestFiniteMagnitude)
+      return image.size(fitting: space).height.rounded(.up) + 2 * CellText.imagePadding
+    }
     let isWrapped = self.style.wrap ?? false
     let width = isWrapped ? max(1, width - 2 * CellText.padding) : .greatestFiniteMagnitude
     return self.size(inWidth: width).height.rounded(.up) + 4
