@@ -81,6 +81,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("read-asset", self.readAsset))
     self.define(Procedure("image-asset", self.imageAsset))
     self.define(Procedure("asset-path", self.assetPath))
+    self.define(Procedure("live-asset-path", self.liveAssetPath))
     self.define(Procedure("write-asset!", self.writeAsset))
     self.define(Procedure("delete-asset!", self.deleteAsset))
     self.define(Procedure("add-command!", self.addCommand))
@@ -582,7 +583,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   private func assetCatalog() throws -> AssetCatalog {
     let engine = try self.engine()
     try engine.writingRun?.takeOverFiles()
-    return engine.assetCatalog
+    return engine.currentAssetCatalog
   }
 
   private func assetNames() throws -> Expr {
@@ -622,6 +623,13 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   /// program may write, what it changes in the file gets into the asset.
   private func assetPath(_ name: Expr) throws -> Expr {
     return .makeString(try self.engine().file(ofAsset: name.asString()).path(percentEncoded: false))
+  }
+
+  /// `(live-asset-path name)` returns the path of a file that stays until the programs run again,
+  /// and whose changes count at once.
+  private func liveAssetPath(_ name: Expr) throws -> Expr {
+    return .makeString(try self.engine().liveFile(ofAsset: name.asString())
+      .path(percentEncoded: false))
   }
 
   /// `(write-asset! name content)`, where the content is a bytevector or a string

@@ -134,6 +134,7 @@ region of a sheet without an invariant and without formulas that have to be comp
 | `(write-asset! name content)` | Adds an asset or replaces its data. _content_ is a bytevector, or a string, which is stored as UTF-8. Missing folders are created |
 | `(delete-asset! name)` | Deletes an asset. The folder that contains it stays |
 | `(asset-path name)` | The path of a private file with the data of an asset, for procedures that need a file |
+| `(live-asset-path name)` | The path of a file that all programs share and whose changes count at once, e.g. for a database that stays open |
 
 A cell shows the image that its formula returns, e.g. `=image-asset("Logo.png")`. The app enters
 such a formula when the user pastes an image. The procedures of `(lispkit draw)` can change images
@@ -160,12 +161,44 @@ always need `asset-path`:
   and new files become assets. For SQLite databases, this includes all changes that are committed, even
   if the database is still open. If the program deletes a file, the asset stays. The files are
   removed when the program has ended, so each run has to call `asset-path` again. A command that
-  uses a database opens it each time, and should close it at the end.
+  uses a database opens it each time, and should close it at the end. For a database that stays open,
+  use `live-asset-path`.
 - **All other code** gets a file that is only for reading. It is replaced when the asset changes.
 
+### Live files
+
+`live-asset-path` copies an asset only once. All programs get the same file, which stays until the
+programs run again or the workbook is closed. So an initializer can open a database that all commands
+use:
+
+```scheme
+(define db (open-database (live-asset-path "Shop.sqlite")))
+
+(add-command! "Add order"
+  (lambda ()
+    (process-statement (prepare-statement db "INSERT INTO orders VALUES (1, 'Tea')"))))
+```
+
+- Initializers and programs that can write can call it. If there is no such asset, they can create the
+  file.
+- Changes count at once, even if the program fails later. Undo does not take them back. Changes of an
+  open transaction do not count until it is committed.
+- All code reads the current content of the file. Tables and formulas that use the asset are computed
+  again when the program has ended, or when the program reads them.
+- The workbook gets the changes when it is saved. A command that only changes a live file is still an
+  undo step, since the system would otherwise not save the workbook. Undoing it has no effect on the
+  file.
+- While an asset has a live file, `write-asset!` and `delete-asset!` fail for it, and `asset-path`
+  returns the live file to programs that can write. A program that has already changed an asset, or
+  has called `asset-path` for it, cannot get a live file for it.
+- If the user locks, renames, moves, replaces or deletes the asset in the app, the workbook keeps the
+  changes made so far, and ignores later ones. The programs have to run again.
+
+### Locked assets
+
 In the app, the user can lock an asset. Programs cannot change or delete it: `write-asset!` and
-`delete-asset!` fail, and `asset-path` returns a file that is only for reading, which never gets back
-into the assets.
+`delete-asset!` fail, and `asset-path` and `live-asset-path` return a file that is only for reading,
+which never gets back into the assets.
 
 ## Commands
 

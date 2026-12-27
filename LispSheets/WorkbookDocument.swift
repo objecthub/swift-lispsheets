@@ -101,6 +101,10 @@ final class WorkbookDocument: Document {
   }
 
   func snapshot(contentType: UTType) async throws -> sending WorkbookSnapshot {
+    if let live = self.model?.assets.live {
+      // Copying a large database takes time
+      await Task.detached { live.prepare() }.value
+    }
     return try self.makeSnapshot()
   }
 
@@ -117,6 +121,7 @@ final class WorkbookDocument: Document {
     guard let model = self.model else {
       return WorkbookSnapshot(workbook: self.newWorkbook)
     }
+    model.takeOverLiveAssets()
     model.rememberTrust()
     var snapshot = WorkbookSnapshot(workbook: model.workbook, newAssets: model.newAssets)
     for sheet in model.workbook.sheets {

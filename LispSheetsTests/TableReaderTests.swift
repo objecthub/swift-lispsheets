@@ -170,6 +170,14 @@ struct TableReaderTests {
     }
   }
 
+  @Test func readsDatabasesWithLogsAndEmptyOnes() throws {
+    let data = try TableReaderTests.database("PRAGMA journal_mode = WAL;" + TableReaderTests.shop)
+    // The versions in the header say that the database uses a write-ahead log
+    #expect(data[18] == 2 && data[19] == 2)
+    #expect(try DatabaseReader(data).rows(ofTable: "items").rows.count == 2)
+    #expect(try DatabaseReader(Data()).tableNames() == [])
+  }
+
   @Test func stopsQueries() throws {
     let reader = try DatabaseReader(try TableReaderTests.database(TableReaderTests.shop),
                                     isCancelled: { true })

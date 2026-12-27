@@ -8,8 +8,8 @@ import LispKit
 import SQLite3
 
 ///
-/// Reads tables from an SQLite database that is an asset. The database is never changed: SQLite
-/// works on a temporary copy, which is opened for reading only.
+/// Reads tables from an SQLite database that is an asset. The database is opened for reading only.
+/// SQLite reads it from the memory, unless a program has a file for the asset.
 ///
 nonisolated final class DatabaseReader {
 
@@ -22,20 +22,56 @@ nonisolated final class DatabaseReader {
     }
   }
 
-  private let url: URL
   private var database: OpaquePointer? = nil
   private let interruption: Interruption
 
+  /// The positions of the versions for writing and for reading in the header of a database
+  private static let versionOffsets = [18, 19]
+
+  /// Reads a database from the memory.
   init(_ data: Data, isCancelled: @escaping () -> Bool = { false }) throws {
     self.interruption = Interruption(isCancelled)
-    self.url = FileManager.default.temporaryDirectory
-      .appending(path: "LispSheets-\(UUID().uuidString).sqlite", directoryHint: .notDirectory)
-    try data.write(to: self.url)
-    // `immutable` also allows reading databases that use a write-ahead log
-    guard sqlite3_open_v2(self.url.absoluteString + "?immutable=1", &self.database,
-                          SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK else {
+    guard sqlite3_open_v2(":memory:", &self.database, SQLITE_OPEN_READWRITE,
+                          nil) == SQLITE_OK else {
       throw self.error()
     }
+    self.setInterruption()
+    // An empty file is an empty database
+    guard !data.isEmpty else {
+      return
+    }
+    guard let memory = sqlite3_malloc64(sqlite3_uint64(data.count)) else {
+      throw TableError("There is not enough memory for the database.")
+    }
+    let buffer = UnsafeMutableRawBufferPointer(start: memory, count: data.count)
+    data.copyBytes(to: buffer)
+    // A database with a write-ahead log can only be a file. The data is complete without the log,
+    // so the versions can be those of a database that does not use one.
+    if data.count > 100 {
+      for offset in DatabaseReader.versionOffsets where buffer[offset] == 2 {
+        buffer[offset] = 1
+      }
+    }
+    // SQLite also frees the memory if this fails
+    guard sqlite3_deserialize(self.database, "main", memory.assumingMemoryBound(to: UInt8.self),
+                              sqlite3_int64(data.count), sqlite3_int64(data.count),
+                              UInt32(SQLITE_DESERIALIZE_FREEONCLOSE |
+                                       SQLITE_DESERIALIZE_READONLY)) == SQLITE_OK else {
+      throw self.error()
+    }
+  }
+
+  /// Reads a database from a file that a program may use at the same time.
+  init(file: URL, isCancelled: @escaping () -> Bool = { false }) throws {
+    self.interruption = Interruption(isCancelled)
+    guard sqlite3_open_v2(file.path(percentEncoded: false), &self.database, SQLITE_OPEN_READONLY,
+                          nil) == SQLITE_OK else {
+      throw self.error()
+    }
+    self.setInterruption()
+  }
+
+  private func setInterruption() {
     sqlite3_progress_handler(self.database, 10_000, { context in
       let interruption = context.map {
         Unmanaged<Interruption>.fromOpaque($0).takeUnretainedValue()
@@ -46,7 +82,6 @@ nonisolated final class DatabaseReader {
 
   deinit {
     sqlite3_close_v2(self.database)
-    try? FileManager.default.removeItem(at: self.url)
   }
 
   private func error() -> TableError {

@@ -277,7 +277,17 @@ final class WorkbookModel {
   let id = UUID()
 
   /// Changes are registered here, so that the user can undo them
-  @ObservationIgnored weak var undoManager: UndoManager? = nil
+  @ObservationIgnored weak var undoManager: UndoManager? = nil {
+    didSet {
+      if self.undoManager != nil, let actionName = self.unregisteredChange {
+        self.unregisteredChange = nil
+        self.registerRestoring(self.revision, actionName)
+      }
+    }
+  }
+
+  /// The name of an action that has changed live files before there was an undo manager
+  @ObservationIgnored private var unregisteredChange: String? = nil
 
   /// The console of the running or last job. It is released together with the engine.
   @ObservationIgnored private(set) var console = Console()
@@ -374,7 +384,8 @@ final class WorkbookModel {
     self.isTrusted = self.isTrusted && self.code == code || self.hasTrustedCode
     self.forgetEdits()
     self.waiting.append {
-      // The job that ends now may have shown results of the old content
+      // The job that ends now may have shown results of the old content, and used live files
+      self.assets.live.endAll()
       self.showWorkbook(results: results)
       self.load()
     }
@@ -533,7 +544,10 @@ final class WorkbookModel {
       self.registerRestoring(previous, actionName)
     }
     let old = self.workbook
-    let new = revision.workbook
+    var new = revision.workbook
+    if new.assets != old.assets {
+      new.assets = self.withLiveAssets(new.assets)
+    }
     self.workbook = new
     if let edit {
       edit.version = self.version
@@ -1308,6 +1322,8 @@ final class WorkbookModel {
     }
     let asset = includingAsset ? table.source.asset : nil
     if let asset {
+      self.keepLiveAssets()
+      self.endLiveAssets([asset])
       // Undo needs its data after the file was removed
       try self.assets.keep(asset)
     }
@@ -1615,6 +1631,7 @@ final class WorkbookModel {
   @discardableResult
   func moveAsset(at path: String, to newPath: String) throws -> [AssetUse] {
     let newPath = newPath.precomposedStringWithCanonicalMapping
+    self.keepLiveAssets()
     var workbook = self.workbook
     guard workbook.assets.contains(path) else {
       throw ModelError.unknownAsset(path)
@@ -1634,6 +1651,7 @@ final class WorkbookModel {
     guard !workbook.assets.contains(newPath) else {
       throw ModelError.duplicateAsset(newPath)
     }
+    self.endLiveAssets(entries.map(\.name))
     let moved = { AssetCatalog.path($0, movedFrom: path, to: newPath) }
     for folder in folders {
       workbook.assets.addFolder(moved(folder))
@@ -1660,6 +1678,7 @@ final class WorkbookModel {
   /// number. Returns its path.
   @discardableResult
   func duplicateAsset(at path: String) throws -> String {
+    self.keepLiveAssets()
     var catalog = self.workbook.assets
     guard catalog.contains(path) else {
       throw ModelError.unknownAsset(path)
@@ -1689,12 +1708,14 @@ final class WorkbookModel {
 
   /// Replaces the data of an asset. What uses the asset is computed again.
   func replaceAsset(_ name: String, with data: Data) throws {
+    self.keepLiveAssets()
     guard let entry = self.workbook.assets[name] else {
       throw ModelError.unknownAsset(name)
     }
     guard !self.asset(entry, has: data, WorkbookAssets.digest(of: data)) else {
       return
     }
+    self.endLiveAssets([name])
     try self.assets.keep(entry.name)
     let new = self.assets.add(data, name: entry.name, isLocked: entry.isLocked)
     self.change("Replace File") { $0.assets.set(new) }
@@ -1702,10 +1723,12 @@ final class WorkbookModel {
 
   /// Locks or unlocks an asset. Programs cannot change or delete a locked asset.
   func setAsset(_ name: String, isLocked: Bool) throws {
+    self.keepLiveAssets()
     guard let entry = self.workbook.assets[name] else {
       throw ModelError.unknownAsset(name)
     }
     if entry.isLocked != isLocked {
+      self.endLiveAssets([name])
       self.change(isLocked ? "Lock File" : "Unlock File") {
         $0.assets.setLocked(isLocked, name)
       }
@@ -1717,6 +1740,8 @@ final class WorkbookModel {
     guard self.workbook.assets.contains(path) else {
       throw ModelError.unknownAsset(path)
     }
+    self.keepLiveAssets()
+    self.endLiveAssets(self.workbook.assets.entries(at: path).map(\.name))
     for entry in self.workbook.assets.entries(at: path) {
       try self.assets.keep(entry.name)
     }
@@ -1729,6 +1754,84 @@ final class WorkbookModel {
   func uses(ofAssets names: [String]) -> [AssetUse] {
     return self.workbook.uses(ofAssets: names) { try? self.assets.data(ofAsset: $0) }
   }
+
+  // MARK: - Live files of assets
+
+  /// Puts the data of live files that have changed into the document (see `LiveAssets`). This is
+  /// not a change that can be undone, and a program that is running does not have to know about it.
+  func takeOverLiveAssets() {
+    var catalog = self.workbook.assets
+    for content in self.assets.live.collect() {
+      guard catalog[content.name] != nil ||
+              !catalog.hasFolder(content.name) && catalog.file(blocking: content.name) == nil else {
+        // Meanwhile, the user has used the name for something else
+        _ = self.assets.live.end([content.name])
+        continue
+      }
+      let entry = catalog[content.name]
+      self.assets.takeOver(content)
+      catalog.set(AssetCatalog.Entry(name: entry?.name ?? content.name, size: content.data.count,
+                                     digest: content.digest, isLocked: entry?.isLocked ?? false))
+    }
+    if catalog != self.workbook.assets {
+      let version = self.version
+      self.workbook.assets = catalog
+      self.version = version
+    }
+  }
+
+  /// Has to be called when programs have ended that can change live files. The system only saves
+  /// the document if there is an action to undo. `isRegistered` tells whether there is one already.
+  private func followLiveAssets(_ actionName: String, isRegistered: Bool = false) {
+    guard self.assets.live.takeChange() else {
+      return
+    }
+    if !isRegistered {
+      if self.undoManager == nil {
+        self.unregisteredChange = actionName
+      } else {
+        self.registerRestoring(self.revision, actionName)
+      }
+    }
+    if self.assets.live.names.contains(where: { self.workbook.assets[$0] == nil }) {
+      // The list of the assets shows new files at once
+      self.takeOverLiveAssets()
+    }
+  }
+
+  /// Has to be called before the user changes assets, so that undo restores the current data.
+  private func keepLiveAssets() {
+    self.takeOverLiveAssets()
+    self.assets.keepTakenOver()
+  }
+
+  /// If the user changes an asset, programs that still use its live file change nothing any more.
+  private func endLiveAssets(_ names: [String]) {
+    if self.assets.live.end(names) {
+      self.needsRun = true
+    }
+  }
+
+  /// Returns a catalog of an earlier version of the document, with the current entries of the
+  /// assets that undo cannot restore: those with live files, and those whose data is not known any
+  /// more.
+  private func withLiveAssets(_ catalog: AssetCatalog) -> AssetCatalog {
+    var result = catalog
+    let current = self.workbook.assets
+    for entry in current.entries where self.assets.live.contains(entry.name) {
+      result.set(entry)
+    }
+    for entry in result.entries where !self.assets.hasData(for: entry) {
+      if let entry = current[entry.name] {
+        result.set(entry)
+      } else {
+        result.remove(entry.name)
+      }
+    }
+    return result
+  }
+
+  // MARK: - Helpers for assets
 
   private func checkPath(_ path: String, in catalog: AssetCatalog) throws {
     guard AssetCatalog.isValid(path) else {
@@ -1901,10 +2004,12 @@ final class WorkbookModel {
   /// Creates the engine and, if the workbook is trusted, runs the initializers.
   private func load() {
     let console = Console()
+    self.keepLiveAssets()
     let load = Load(self.workbook, assets: self.assets, console: console, runs: self.isTrusted)
     // The new engine gets the current content of the document
     self.forgetEdits()
     self.engine = nil
+    self.assets.live.endAll()
     self.console = console
     self.stopped = [:]
     self.unpopulated = []
@@ -1921,6 +2026,7 @@ final class WorkbookModel {
       if load.engine?.hasRun ?? false {
         model.unpopulated = model.workbook.sheets.map(\.id)
       }
+      model.followLiveAssets("Run Programs")
       model.refresh()
       model.needsRecalculation = true
     })
@@ -1933,6 +2039,7 @@ final class WorkbookModel {
         model.outcome.sheets[id] = evaluation
       }
       model.unpopulated += sheets.map(\.id)
+      model.followLiveAssets("Run Programs")
       engine.invalidateFormulas()
       engine.invalidateTables { $0.dependsOnWorkbook }
       model.refresh()
@@ -2027,27 +2134,31 @@ final class WorkbookModel {
       model.isWriting = false
       model.isRunningHandler = false
       var error = program.error
+      var isRegistered = false
       if let run = program.result {
         if model.version == version {
-          model.commit(run, actionName, populated: populates ? sheet.id : nil, edit: edit)
+          isRegistered = model.commit(run, actionName, populated: populates ? sheet.id : nil,
+                                      edit: edit)
         } else {
           engine.discard(run)
           error = ModelError.changedDuringRun.localizedDescription
         }
       }
+      model.followLiveAssets(actionName, isRegistered: isRegistered)
       model.refresh()
       model.needsRecalculation = true
       completion(model, error)
     })
   }
 
-  /// Takes over the changes of a program. The engine has them already.
+  /// Takes over the changes of a program. The engine has them already. Returns false if there are
+  /// none.
   private func commit(_ run: WorkbookRun,
                       _ actionName: String,
                       populated: SheetID?,
-                      edit: Edit?) {
+                      edit: Edit?) -> Bool {
     guard run.hasChanges || populated != nil else {
-      return
+      return false
     }
     if let edit, let previous = edit.previous, edit.version == self.version {
       // A new action, rather than a changed one, also tells the system to save the document again
@@ -2067,10 +2178,8 @@ final class WorkbookModel {
     if let index = workbook.sheets.firstIndex(where: { $0.id == populated }) {
       workbook.sheets[index].isPopulated = true
     }
+    workbook.assets = self.takeOverAssets(of: run)
     let old = self.workbook
-    if workbook.assets != old.assets {
-      self.takeOverAssets(of: run)
-    }
     self.workbook = workbook
     if !run.movedSheets.isEmpty {
       self.cut = nil
@@ -2087,11 +2196,14 @@ final class WorkbookModel {
         }
       }
     }
+    return true
   }
 
   /// Keeps the data of the assets that a program has written, and for undo that of the previous
-  /// ones.
-  private func takeOverAssets(of run: WorkbookRun) {
+  /// ones. Returns the new catalog.
+  private func takeOverAssets(of run: WorkbookRun) -> AssetCatalog {
+    // Data of live files may have been taken over while the program was running
+    var catalog = self.workbook.assets
     for (key, data) in run.changedAssets {
       if let entry = self.workbook.assets[key] {
         try? self.assets.keep(entry.name)
@@ -2099,10 +2211,16 @@ final class WorkbookModel {
       if let data {
         _ = self.assets.add(data, name: key)
       }
+      if let entry = run.workbook.assets[key] {
+        catalog.set(entry)
+      } else {
+        catalog.remove(key)
+      }
       // The program itself knows about other assets
       self.needsRun = self.needsRun || EngineWorkbook.syntax(ofAsset: key) != nil
     }
-    _ = self.assets.update(from: self.workbook.assets, to: run.workbook.assets)
+    _ = self.assets.update(from: self.workbook.assets, to: catalog)
+    return catalog
   }
 
   /// Returns the cells of `old` that are different in `new`, or nil if there are other changes.
@@ -2224,7 +2342,7 @@ final class WorkbookModel {
 ///
 nonisolated private final class Load: @unchecked Sendable {
   private let workbook: Workbook
-  private let assets: (any AssetStore)?
+  private let assets: WorkbookAssets
   private let console: Console
   private let runs: Bool
 
@@ -2232,7 +2350,7 @@ nonisolated private final class Load: @unchecked Sendable {
   private(set) var outcome = EngineWorkbook.Outcome()
   private(set) var error: String? = nil
 
-  init(_ workbook: Workbook, assets: (any AssetStore)?, console: Console, runs: Bool) {
+  init(_ workbook: Workbook, assets: WorkbookAssets, console: Console, runs: Bool) {
     self.workbook = workbook
     self.assets = assets
     self.console = console
@@ -2241,7 +2359,8 @@ nonisolated private final class Load: @unchecked Sendable {
 
   func run(_ job: EvaluationJob) {
     do {
-      let engine = try EngineWorkbook(self.workbook, assets: self.assets, console: self.console)
+      let engine = try EngineWorkbook(self.workbook, assets: self.assets, live: self.assets.live,
+                                      console: self.console)
       self.engine = engine
       // Only now, since loading the libraries of LispKit must not be aborted
       job.use(engine.engine)
@@ -2273,6 +2392,7 @@ nonisolated private final class InitializerRun: @unchecked Sendable {
     for sheet in self.sheets {
       self.evaluations[sheet.id] = self.engine.runInitializer(of: sheet, job)
     }
+    self.engine.followLiveFiles()
   }
 }
 

@@ -92,6 +92,9 @@ nonisolated final class WorkbookRun {
   func flush() {
     // If this fails now, it is tried again when the program has ended
     try? self.takeOverFiles()
+    if self.canWrite {
+      self.engine.followLiveFiles()
+    }
     if !self.writtenAssets.isEmpty {
       let written = self.writtenAssets
       self.writtenAssets = []
@@ -207,10 +210,10 @@ nonisolated final class WorkbookRun {
   func deleteAsset(_ name: String) throws {
     try self.checkWriting()
     try self.takeOverFiles()
+    let name = try self.checkedName(name)
     guard self.workbook.assets[name] != nil else {
       throw RuntimeError.custom("error", "there is no asset $0", [.makeString(name)])
     }
-    let name = try self.checkedName(name)
     try self.files[AssetCatalog.key(name)]?.write(nil)
     self.changeAsset(name, nil) { $0.remove(name) }
   }
@@ -227,6 +230,12 @@ nonisolated final class WorkbookRun {
     }
     self.files[key] = file
     return file.url
+  }
+
+  /// Has the program changed an asset, or does it have a file of its own for it?
+  func hasChanged(asset name: String) -> Bool {
+    let key = AssetCatalog.key(name)
+    return self.changedAssets[key] != nil || self.files[key] != nil
   }
 
   /// Files that the program has changed or created become assets.
@@ -260,23 +269,14 @@ nonisolated final class WorkbookRun {
   /// Returns the name of the asset if there is one, or else the name for a new one. Throws if the
   /// asset cannot be changed.
   private func checkedName(_ name: String) throws -> String {
-    let catalog = self.workbook.assets
-    if let entry = catalog[name] {
-      guard !entry.isLocked else {
-        throw RuntimeError.custom("error", "the asset $0 is locked", [.makeString(entry.name)])
-      }
-      return entry.name
+    guard !(self.workbook.assets[name]?.isLocked ?? false) else {
+      throw RuntimeError.custom("error", "the asset $0 is locked", [.makeString(name)])
     }
-    guard AssetCatalog.isValid(name) else {
-      throw RuntimeError.custom("error", "$0 cannot be the name of an asset", [.makeString(name)])
+    guard !self.engine.live.contains(name) else {
+      throw RuntimeError.custom("error", "the asset $0 has a live file, so programs can only " +
+                                  "change this file", [.makeString(name)])
     }
-    guard !catalog.hasFolder(name) else {
-      throw RuntimeError.custom("error", "$0 is a folder of the assets", [.makeString(name)])
-    }
-    if let file = catalog.file(blocking: name) {
-      throw RuntimeError.custom("error", "the asset $0 is not a folder", [.makeString(file.name)])
-    }
-    return name.precomposedStringWithCanonicalMapping
+    return try self.engine.checkedAssetName(name, in: self.engine.currentAssetCatalog)
   }
 
   private func setAsset(_ name: String, _ data: Data) throws {

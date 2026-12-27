@@ -134,6 +134,9 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
   private let saved: (any AssetStore)?
   private let lock = NSLock()
 
+  /// The files that programs change directly. They are more recent than all other data.
+  let live = LiveAssets()
+
   /// The data of assets by their digests. It is kept when an asset is removed, for undo.
   private var data: [String: Data] = [:]
 
@@ -143,6 +146,13 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
   /// The digests of assets from the files whose data was kept, by their keys. The catalog has no
   /// digests for these.
   private var kept: [String: String] = [:]
+
+  /// The digests of data from live files, by the keys of the assets. Undo does not need this data,
+  /// so it can be dropped when there is newer one.
+  private var liveDigests: [String: String] = [:]
+
+  /// The keys of assets whose first data was not kept when that of a live file has replaced it
+  private var overwritten: Set<String> = []
 
   /// The keys of assets that the files may have, but the workbook does not
   private var removed: Set<String> = []
@@ -160,6 +170,7 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
     let digest = WorkbookAssets.digest(of: data)
     self.lock.withLock {
       self.data[digest] = data
+      self.liveDigests = self.liveDigests.filter { $0.value != digest }
     }
     return AssetCatalog.Entry(name: name, size: data.count, digest: digest,
                               isLocked: isLocked)
@@ -176,11 +187,54 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
     }
   }
 
+  /// Takes over the data of a live file.
+  func takeOver(_ content: LiveAssets.Content) {
+    let key = AssetCatalog.key(content.name)
+    self.lock.withLock {
+      guard self.digests[key] != content.digest else {
+        return
+      }
+      if self.digests[key] == nil && self.kept[key] == nil {
+        self.overwritten.insert(key)
+      }
+      if let old = self.liveDigests.removeValue(forKey: key) {
+        self.data[old] = nil
+      }
+      if self.data[content.digest] == nil {
+        self.data[content.digest] = content.data
+        self.liveDigests[key] = content.digest
+      }
+      self.digests[key] = content.digest
+      self.removed.remove(key)
+    }
+  }
+
+  /// Keeps the data that was taken over from live files, since undo needs it now.
+  func keepTakenOver() {
+    self.lock.withLock {
+      self.liveDigests = [:]
+    }
+  }
+
+  /// Is the data for an entry of an older catalog still known?
+  func hasData(for entry: AssetCatalog.Entry) -> Bool {
+    let key = AssetCatalog.key(entry.name)
+    return self.lock.withLock {
+      if let digest = entry.digest {
+        return self.data[digest] != nil
+      }
+      return self.kept[key] != nil || !self.overwritten.contains(key)
+    }
+  }
+
   /// To be called when the files were changed by another app or device.
   func reset() {
+    self.live.endAll()
     self.lock.withLock {
       self.digests = [:]
       self.kept = [:]
+      self.liveDigests = [:]
+      self.overwritten = []
       self.removed = []
     }
   }
@@ -215,6 +269,9 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
   }
 
   func data(ofAsset name: String) throws -> Data {
+    if let data = try self.live.data(ofAsset: name) {
+      return data
+    }
     let key = AssetCatalog.key(name)
     let (data, isRemoved) = self.lock.withLock {
       (self.digests[key].flatMap { self.data[$0] }, self.removed.contains(key))
