@@ -57,8 +57,9 @@ final class CellInput {
 }
 
 ///
-/// A workbook: formula bar, the grid of the selected sheet, the tabs of the sheets, and the
-/// programs, the tables or the format of the selected cells at the side
+/// A workbook. On macOS, the sidebar lists everything that it contains, the main view shows one of
+/// these items, and the inspector belongs to what is selected. On iOS, there is always a sheet, and
+/// the programs, the tables, the assets or the format of the selected cells are at the side.
 ///
 struct WorkbookView: View {
 
@@ -74,8 +75,11 @@ struct WorkbookView: View {
     case assets
     /// The name of an asset in this list
     case assetName
+    /// The sheets and programs in the sidebar, which only macOS has
+    case sidebar
   }
 
+  #if os(iOS)
   /// What is shown at the side
   private enum Panel: Identifiable {
     case programs
@@ -87,6 +91,7 @@ struct WorkbookView: View {
       return self
     }
   }
+  #endif
 
   /// How much the formula bar shows of a value that cannot be edited as text
   private static let maxPromptLength = 200
@@ -97,10 +102,30 @@ struct WorkbookView: View {
 
   @Environment(\.documentConfiguration) private var documentConfiguration
   @FocusState private var focus: Field?
-  @State private var sheetID: SheetID? = nil
+  @State private var navigation = WorkbookNavigation()
+  /// The identity of the selected asset
+  @State private var assetID: String? = nil
+  @State private var scrollOrigins = ScrollOrigins()
   @State private var cellInput = CellInput()
   #if os(macOS)
   @State private var textSelection: TextSelection? = nil
+  @AppStorage("ShowsInspector") private var showsInspector = true
+  @State private var editedTable: EditedTable? = nil
+  @State private var importsTable = false
+  /// The sheet that gets the imported table
+  @State private var targetID: SheetID? = nil
+  @State private var namesProgram = false
+  @State private var programName = ""
+
+  /// A table whose definition the user is editing. It may be new.
+  private struct EditedTable: Identifiable {
+    let table: TableDefinition
+    let sheet: SheetID
+
+    var id: TableID {
+      return self.table.id
+    }
+  }
   #endif
 
   /// The field that got the focus last, and when
@@ -110,8 +135,8 @@ struct WorkbookView: View {
   @State private var showsHandler = false
 
   @State private var error: String? = nil
-  @State private var panel: Panel? = nil
   #if os(iOS)
+  @State private var panel: Panel? = nil
   @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
   @State private var importsImages = false
@@ -122,51 +147,11 @@ struct WorkbookView: View {
   @State private var sheetName = ""
 
   var body: some View {
-    VStack(spacing: 0) {
-      self.banners
-      if let sheet = self.sheet {
-        self.formulaBar(sheet)
-        Divider()
-        self.grid(sheet)
-        self.message(sheet)
-      } else {
-        ContentUnavailableView("No Sheets", systemImage: "tablecells",
-                               description: Text("Add a sheet to enter data."))
-      }
-      Divider()
-      self.tabs
-    }
-    .inspector(isPresented: Binding {
-      self.panel != nil && !self.isCompact
-    } set: { shows in
-      if !shows && !self.isCompact {
-        self.panel = nil
-      }
-    }) {
-      self.panelView(self.panel)
-        .inspectorColumnWidth(min: 280, ideal: 380, max: 700)
-    }
-    #if os(iOS)
-    // An inspector is a sheet on an iPhone, too, but this sheet always has the full height
-    .sheet(item: Binding {
-      self.isCompact ? self.panel : nil
-    } set: { panel in
-      if self.isCompact {
-        self.panel = panel
-      }
-    }) { panel in
-      // The formatted cells should be visible, and can still be selected
-      self.panelView(panel)
-        .presentationDetents(panel == .format ? [.medium, .large] : [.large])
-        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
-        // Otherwise, the user could not scroll without covering the cells
-        .presentationContentInteraction(.scrolls)
-    }
-    #endif
+    self.layout
     .onChange(of: self.focus) {
       self.focusChanged()
     }
-    .focusedSceneValue(\.toggleStyle, self.isEditable && self.sheet != nil ? { property in
+    .focusedSceneValue(\.toggleStyle, self.isEditable && self.showsSheet ? { property in
       if let sheet = self.sheet {
         self.perform {
           try self.model.toggleStyle(property, in: self.selection(sheet).styleArea,
@@ -187,28 +172,40 @@ struct WorkbookView: View {
         .disabled(self.cellInput.draft != nil || !(self.model.undoManager?.canRedo ?? false))
       }
       #endif
-      ToolbarItemGroup {
-        if self.model.activity == .idle || self.model.activity == .loading {
-          Button("Run Programs", systemImage: "play") {
-            guard self.commit() else {
-              return
-            }
-            self.perform {
-              try self.programDraft.commit(to: self.model)
-              try await self.model.runPrograms()
-            }
-          }
-          .keyboardShortcut("r")
-          .disabled(!self.model.isTrusted || self.model.activity == .loading)
-          .help("Run the programs of the workbook and compute all formulas")
-        } else {
-          Button("Stop", systemImage: "stop") {
-            self.model.stop()
-          }
-          .keyboardShortcut(".")
-          .disabled(self.model.isStopping)
-          .help("Stop the evaluation")
+      #if os(macOS)
+      ToolbarItemGroup(placement: .navigation) {
+        Button("Back", systemImage: "chevron.backward") {
+          self.goBack()
         }
+        .disabled(!self.canGoBack)
+        .help("Show what was visible before")
+        Button("Forward", systemImage: "chevron.forward") {
+          self.goForward()
+        }
+        .disabled(!self.canGoForward)
+        .help("Show what was visible before going back")
+      }
+      ToolbarItemGroup {
+        self.runButton
+        self.commandMenu
+        Menu("Insert", systemImage: "plus") {
+          WorkbookInsertButtons(canInsertImage: self.showsSheet) {
+            self.perform($0)
+          }
+        }
+        .disabled(!self.isEditable)
+        .help("Add something to the workbook")
+      }
+      ToolbarSpacer(.fixed)
+      ToolbarItem {
+        Button("Inspector", systemImage: "sidebar.trailing") {
+          self.toggleInspector()
+        }
+        .help("Show or hide the inspector")
+      }
+      #else
+      ToolbarItemGroup {
+        self.runButton
         self.commandMenu
         self.toggle("Format", systemImage: "paintbrush", .format)
           .help("Show or hide the format of the selected cells")
@@ -219,6 +216,7 @@ struct WorkbookView: View {
         self.toggle("Programs", systemImage: "curlybraces", .programs)
           .help("Show or hide the programs of the workbook")
       }
+      #endif
     }
     .alert("New Sheet", isPresented: self.$namesSheet) {
       TextField("Name", text: self.$sheetName, prompt: Text(verbatim: self.newSheetName))
@@ -226,7 +224,7 @@ struct WorkbookView: View {
       Button("Add") {
         self.perform {
           let name = self.sheetName.isEmpty ? self.newSheetName : self.sheetName
-          self.sheetID = try self.model.addSheet(named: name)
+          self.show(.sheet(try self.model.addSheet(named: name)))
         }
       }
     }
@@ -258,6 +256,324 @@ struct WorkbookView: View {
     }
   }
 
+  // MARK: - Layout
+
+  @ViewBuilder
+  private var sheetView: some View {
+    if let sheet = self.sheet {
+      self.formulaBar(sheet)
+      Divider()
+      self.grid(sheet)
+      self.message(sheet)
+    } else {
+      ContentUnavailableView("No Sheets", systemImage: "tablecells",
+                             description: Text("Add a sheet to enter data."))
+    }
+    Divider()
+    self.tabs
+  }
+
+  #if os(macOS)
+  private var layout: some View {
+    NavigationSplitView {
+      SidebarView(model: self.model, item: self.item, assetID: self.$assetID,
+                  isEditable: self.isEditable, focus: self.$focus, open: { item, isClick in
+        self.open(item, isClick: isClick)
+      }, perform: { action in
+        self.perform(action)
+      }, commit: {
+        _ = self.commit(takesFocus: false)
+      })
+      .navigationSplitViewColumnWidth(min: 180, ideal: 230, max: 400)
+    } detail: {
+      InspectorSplitView(showsInspector: self.showsInspector) {
+        VStack(spacing: 0) {
+          self.banners
+          self.mainView
+        }
+      } inspector: {
+        self.inspector
+      }
+      // Two importers on the same view would hide each other
+      .fileImporter(isPresented: self.$importsTable, allowedContentTypes: [.data]) { result in
+        if let sheet = self.targetID {
+          self.perform {
+            let id = try await self.model.importTable(from: try result.get(), toSheet: sheet)
+            self.show(.table(id, sheet))
+          }
+        }
+      }
+    }
+    .focusedSceneValue(\.workbookMenu, self.menu)
+    .sheet(item: self.$editedTable) { edited in
+      if let sheet = self.model.snapshot(ofSheet: edited.sheet) {
+        TableEditor(model: self.model, sheet: sheet, table: edited.table) { table in
+          self.show(.table(table.id, sheet.id))
+        }
+      }
+    }
+    .alert("New Program", isPresented: self.$namesProgram) {
+      TextField("Name", text: self.$programName)
+      Button("Cancel", role: .cancel) {}
+      Button("Add") {
+        let program = WorkbookProgram(name: self.programName)
+        self.model.addProgram(program)
+        self.show(.code(.program(program.id)))
+      }
+      .disabled(self.programName.allSatisfy(\.isWhitespace) ||
+                self.model.workbook.programs.contains { $0.name == self.programName })
+    } message: {
+      Text("Other code can run it with (load \"name\").")
+    }
+  }
+
+  @ViewBuilder
+  private var mainView: some View {
+    switch self.item {
+      case .table(let id, let sheetID):
+        if let sheet = self.model.snapshot(ofSheet: sheetID),
+           let table = sheet.tables.first(where: { $0.id == id }) {
+          TableContentView(model: self.model, table: table, sheetName: sheet.name)
+            .id(id)
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded {
+              self.assetID = nil
+            })
+        }
+      case .code(let part):
+        VStack(alignment: .leading, spacing: 8) {
+          ProgramEditor(model: self.model, draft: self.programDraft, part: part,
+                        focus: self.$focus, isEditable: self.isEditable, showsSyntax: false)
+            .id(part)
+          ProgramOutcome(model: self.model)
+        }
+        .padding()
+      case .sheet, nil:
+        self.sheetView
+    }
+  }
+
+  @ViewBuilder
+  private var inspector: some View {
+    if let node = self.assetID.flatMap({ self.model.workbook.assets.node($0) }) {
+      AssetInspector(model: self.model, node: node) { sheet, pos in
+        if self.commit() {
+          self.show(.sheet(sheet))
+          self.cellInput.selections[sheet] = GridSelection(pos)
+          self.requestFocus(.grid)
+        }
+      }
+      .id(node.id)
+    } else {
+      switch self.item {
+        case .table(let id, let sheetID):
+          if let sheet = self.model.snapshot(ofSheet: sheetID),
+             let table = sheet.tables.first(where: { $0.id == id }) {
+            TableInspector(model: self.model, table: table, sheet: sheetID, sheetName: sheet.name,
+                           isEditable: self.isEditable) {
+              self.perform($0)
+            }
+            .id(id)
+          }
+        case .code(let part):
+          ProgramInspector(model: self.model, draft: self.programDraft, part: part,
+                           isEditable: self.isEditable)
+            .id(part)
+        case .sheet, nil:
+          if let sheet = self.sheet {
+            FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
+                       focus: self.$focus, isEditable: self.isEditable) {}
+          } else {
+            ContentUnavailableView("No Sheets", systemImage: "tablecells")
+          }
+      }
+    }
+  }
+
+  private func toggleInspector() {
+    _ = self.commit(takesFocus: false)
+    self.showsInspector.toggle()
+  }
+
+  private var menu: WorkbookMenu {
+    let isIdle = self.model.activity == .idle
+    return WorkbookMenu(
+      perform: self.isEditable ? { self.perform($0) } : nil,
+      canInsertImage: self.isEditable && self.showsSheet,
+      goBack: self.canGoBack ? { self.goBack() } : nil,
+      goForward: self.canGoForward ? { self.goForward() } : nil,
+      run: isIdle && self.model.isTrusted ? { self.run() } : nil,
+      stop: isIdle || self.model.activity == .loading || self.model.isStopping ? nil :
+        { self.model.stop() },
+      commands: self.model.commands.filter { $0.sheet == nil } + self.model.commands.filter {
+        $0.sheet != nil && $0.sheet == self.sheet?.id
+      },
+      runCommand: self.isEditable && !self.model.isWriting ? { self.run($0) } : nil,
+      showsInspector: self.showsInspector,
+      toggleInspector: { self.toggleInspector() })
+  }
+
+  // MARK: - Actions
+
+  /// Performs an action that the user has chosen in the sidebar or in a menu.
+  private func perform(_ action: WorkbookAction) {
+    guard self.commit() else {
+      return
+    }
+    // What was typed into a program that is deleted should come back with Undo
+    try? self.programDraft.commit(to: self.model)
+    switch action {
+      case .addSheet:
+        self.sheetName = ""
+        self.namesSheet = true
+      case .deleteSheet(let id):
+        self.perform {
+          try self.model.removeSheet(id)
+        }
+      case .importTable(let id):
+        if let sheet = self.target(id) {
+          self.targetID = sheet.id
+          self.importsTable = true
+        }
+      case .addTableFromCells(let id):
+        if let sheet = self.target(id) {
+          self.editedTable = EditedTable(table: self.model.newTable(from: self.selection(sheet),
+                                                                   of: sheet), sheet: sheet.id)
+        }
+      case .addTableFromProgram(let id):
+        if let sheet = self.target(id) {
+          self.editedTable = EditedTable(table: self.model.newProgramTable(inSheet: sheet.id),
+                                         sheet: sheet.id)
+        }
+      case .editTable(let id, let sheet):
+        if let table = self.model.workbook[sheet: sheet]?.tables.first(where: { $0.id == id }) {
+          self.editedTable = EditedTable(table: table, sheet: sheet)
+        }
+      case .deleteTable(let id, let sheet, let includingAsset):
+        self.perform {
+          try self.model.removeTable(id, ofSheet: sheet, includingAsset: includingAsset)
+        }
+      case .addProgram:
+        self.programName = ""
+        self.namesProgram = true
+      case .addLibrary:
+        self.show(.code(self.model.addNewLibrary()))
+      case .deleteCode(.program(let id)):
+        self.model.removeProgram(id)
+      case .deleteCode(.library(let id)):
+        self.model.removeLibrary(id)
+      case .deleteCode:
+        break
+      case .insertImage:
+        self.importsImages = self.showsSheet
+    }
+  }
+
+  /// The sheet for a new table. A table belongs to a sheet, so there is an error without one.
+  private func target(_ id: SheetID?) -> SheetSnapshot? {
+    let sheet = id.flatMap { self.model.snapshot(ofSheet: $0) } ?? self.sheet
+    if sheet == nil {
+      self.error = String(localized: "Tables belong to sheets. Add a sheet first.")
+    }
+    return sheet
+  }
+  #else
+  private var layout: some View {
+    VStack(spacing: 0) {
+      self.banners
+      self.sheetView
+    }
+    .inspector(isPresented: Binding {
+      self.panel != nil && !self.isCompact
+    } set: { shows in
+      if !shows && !self.isCompact {
+        self.panel = nil
+      }
+    }) {
+      self.panelView(self.panel)
+        .inspectorColumnWidth(min: 280, ideal: 380, max: 700)
+    }
+    // An inspector is a sheet on an iPhone, too, but this sheet always has the full height
+    .sheet(item: Binding {
+      self.isCompact ? self.panel : nil
+    } set: { panel in
+      if self.isCompact {
+        self.panel = panel
+      }
+    }) { panel in
+      // The formatted cells should be visible, and can still be selected
+      self.panelView(panel)
+        .presentationDetents(panel == .format ? [.medium, .large] : [.large])
+        .presentationBackgroundInteraction(.enabled(upThrough: .medium))
+        // Otherwise, the user could not scroll without covering the cells
+        .presentationContentInteraction(.scrolls)
+    }
+  }
+  #endif
+
+  // MARK: - Navigation
+
+  /// What the main view shows. If it was deleted, this is the last sheet.
+  private var item: WorkbookItem? {
+    if let item = self.navigation.item, self.model.workbook.contains(item) {
+      return item
+    }
+    return self.sheet.map { .sheet($0.id) }
+  }
+
+  private var showsSheet: Bool {
+    if case .sheet = self.item {
+      return true
+    }
+    return false
+  }
+
+  private func show(_ item: WorkbookItem) {
+    #if os(macOS)
+    self.assetID = nil
+    #endif
+    self.navigation.open(item, from: self.item)
+  }
+
+  #if os(macOS)
+  /// Shows what the user has selected in the sidebar. With the arrow keys, the focus stays there.
+  private func open(_ item: WorkbookItem, isClick: Bool) {
+    guard self.commit() else {
+      return
+    }
+    self.show(item)
+    if case .sheet = item, isClick {
+      self.requestFocus(.grid)
+    } else {
+      self.requestFocus(.sidebar)
+    }
+  }
+
+  private var canGoBack: Bool {
+    return self.navigation.canGoBack(from: self.item, in: self.model.workbook)
+  }
+
+  private var canGoForward: Bool {
+    return self.navigation.canGoForward(from: self.item, in: self.model.workbook)
+  }
+
+  private func goBack() {
+    if self.commit() {
+      self.assetID = nil
+      self.navigation.goBack(from: self.item, in: self.model.workbook)
+    }
+  }
+
+  private func goForward() {
+    if self.commit() {
+      self.assetID = nil
+      self.navigation.goForward(from: self.item, in: self.model.workbook)
+    }
+  }
+  #endif
+
   // MARK: - Commands
 
   private var failureTitle: String {
@@ -268,6 +584,49 @@ struct WorkbookView: View {
       return String(localized: "The latest changes of “\(asset)” are missing.")
     }
     return String(localized: "A change handler has failed.")
+  }
+
+  @ViewBuilder
+  private var runButton: some View {
+    if self.model.activity == .idle || self.model.activity == .loading {
+      Button("Run Programs", systemImage: "play") {
+        self.run()
+      }
+      #if os(iOS)
+      // On macOS, it belongs to the menu bar
+      .keyboardShortcut("r")
+      #endif
+      .disabled(!self.model.isTrusted || self.model.activity == .loading)
+      .help("Run the programs of the workbook and compute all formulas")
+    } else {
+      Button("Stop", systemImage: "stop") {
+        self.model.stop()
+      }
+      #if os(iOS)
+      .keyboardShortcut(".")
+      #endif
+      .disabled(self.model.isStopping)
+      .help("Stop the evaluation")
+    }
+  }
+
+  private func run() {
+    guard self.commit() else {
+      return
+    }
+    self.perform {
+      try self.programDraft.commit(to: self.model)
+      try await self.model.runPrograms()
+    }
+  }
+
+  private func run(_ command: WorkbookCommand) {
+    guard self.commit(), let sheet = self.sheet else {
+      return
+    }
+    self.perform {
+      try await self.model.runCommand(command, sheet: sheet.id)
+    }
   }
 
   /// The commands of the workbook, followed by those of the selected sheet
@@ -289,12 +648,7 @@ struct WorkbookView: View {
   private func buttons(_ commands: [WorkbookCommand]) -> some View {
     ForEach(commands, id: \.self) { command in
       Button {
-        guard self.commit(), let sheet = self.sheet else {
-          return
-        }
-        self.perform {
-          try await self.model.runCommand(command, sheet: sheet.id)
-        }
+        self.run(command)
       } label: {
         Text(verbatim: command.name)
       }
@@ -303,6 +657,7 @@ struct WorkbookView: View {
 
   // MARK: - Panels
 
+  #if os(iOS)
   private func toggle(_ title: LocalizedStringKey,
                       systemImage: String,
                       _ panel: Panel) -> some View {
@@ -316,11 +671,7 @@ struct WorkbookView: View {
 
   /// There is no space for a panel at the side
   private var isCompact: Bool {
-    #if os(iOS)
     return self.sizeClass == .compact
-    #else
-    return false
-    #endif
   }
 
   @ViewBuilder
@@ -342,9 +693,10 @@ struct WorkbookView: View {
           ContentUnavailableView("No Sheets", systemImage: "tablecells")
         }
       case .assets:
-        AssetsView(model: self.model, isEditable: self.isEditable, select: { sheet, pos in
+        AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
+                   select: { sheet, pos in
           if self.commit() {
-            self.sheetID = sheet
+            self.show(.sheet(sheet))
             self.cellInput.selections[sheet] = GridSelection(pos)
             if self.isCompact {
               self.panel = nil
@@ -368,6 +720,7 @@ struct WorkbookView: View {
         EmptyView()
     }
   }
+  #endif
 
   private var isEditable: Bool {
     return self.documentConfiguration?.isEditable ?? true
@@ -415,8 +768,9 @@ struct WorkbookView: View {
 
   // MARK: - Editing
 
+  /// The sheet that is visible, or was before a table or a program
   private var sheet: SheetSnapshot? {
-    return self.sheetID.flatMap { self.model.snapshot(ofSheet: $0) } ??
+    return self.navigation.sheet.flatMap { self.model.snapshot(ofSheet: $0) } ??
       self.model.workbook.sheets.first.flatMap { self.model.snapshot(ofSheet: $0.id) }
   }
 
@@ -634,10 +988,19 @@ struct WorkbookView: View {
   }
 
   private func focusChanged() {
+    #if os(macOS)
+    switch self.focus {
+      case .grid, .formula, .program, .sidebar:
+        // The inspector belongs to what has the focus
+        self.assetID = nil
+      case .format, .assets, .assetName, nil:
+        break
+    }
+    #endif
     switch self.focus {
       case .formula:
         self.moveCursorToEnd()
-      case .program, .format, .assets, .assetName:
+      case .program, .format, .assets, .assetName, .sidebar:
         _ = self.commit(takesFocus: false)
       case .grid:
         break
@@ -834,7 +1197,8 @@ struct WorkbookView: View {
 
   private func grid(_ sheet: SheetSnapshot) -> some View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
-              isEditable: self.isEditable, select: { selection, edits in
+              origins: self.scrollOrigins, isEditable: self.isEditable,
+              select: { selection, edits in
       guard self.commit() else {
         return
       }
@@ -945,7 +1309,10 @@ struct WorkbookView: View {
       return .handled
     }
     .onAppear {
-      self.focus = .grid
+      // With the arrow keys, the user can go through the sidebar
+      if self.focus != .sidebar && self.focus != .assets && self.focus != .assetName {
+        self.focus = .grid
+      }
     }
   }
 
@@ -960,7 +1327,7 @@ struct WorkbookView: View {
             let isSelected = sheet.id == self.sheet?.id
             Button {
               if self.commit() {
-                self.sheetID = sheet.id
+                self.show(.sheet(sheet.id))
               }
             } label: {
               Text(verbatim: sheet.name)

@@ -15,9 +15,17 @@ struct AssetsView: View {
   let model: WorkbookModel
   let isEditable: Bool
 
+  /// The identity of the selected file or folder
+  @Binding var selectedID: String?
+
+  #if os(macOS)
+  /// Called when the user leaves the list with the arrow key at its top
+  let leave: () -> Void
+  #else
   /// Called when the user chooses a cell that uses an asset
   let select: (SheetID, CellPosition) -> Void
   let close: () -> Void
+  #endif
 
   /// Puts what the user has typed into the selected cell. Otherwise, the formula bar would take the
   /// focus back from the field for a name.
@@ -27,7 +35,6 @@ struct AssetsView: View {
   #if os(iOS)
   @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
-  @State private var selectedID: String? = nil
   /// The folders whose content is visible
   @State private var expandedIDs: Set<String> = []
   /// The folder that is being opened or closed
@@ -54,58 +61,13 @@ struct AssetsView: View {
   var body: some View {
     let assets = self.model.workbook.assets
     let selected = self.selectedID.flatMap { assets.node($0) }
-    VStack(alignment: .leading, spacing: 8) {
-      #if os(iOS)
-      // On an iPhone, the assets cover the workbook and its toolbar
-      if self.sizeClass == .compact {
-        HStack {
-          Text("Assets")
-            .font(.headline)
-          Spacer()
-          Button("Done", action: self.close)
-        }
-      }
+    Group {
+      #if os(macOS)
+      self.section(assets)
+      #else
+      self.panel(assets, selected)
       #endif
-      HStack {
-        Button("Add Files…") {
-          self.importsFiles = true
-        }
-        .fileImporter(isPresented: self.$importsFiles, allowedContentTypes: [.item, .folder],
-                      allowsMultipleSelection: true) { result in
-          let folder = self.targetFolder
-          self.perform {
-            let urls = try result.get()
-            self.add(try await Task.detached { try ImportedFile.read(urls) }.value, to: folder)
-          }
-        }
-        .disabled(!self.isEditable)
-        Spacer()
-        Menu("Add or Change", systemImage: "ellipsis.circle") {
-          Button("New Folder", systemImage: "folder.badge.plus") {
-            self.addFolder()
-          }
-          .disabled(!self.isEditable)
-          if let selected {
-            Divider()
-            self.menu(for: selected)
-          }
-        }
-        .labelStyle(.iconOnly)
-        .fixedSize()
-        // Two importers on the same view would hide each other
-        .fileImporter(isPresented: self.$importsReplacement,
-                      allowedContentTypes: [.item]) { result in
-          self.replace(with: result)
-        }
-      }
-      self.list(assets)
-      if let selected {
-        Divider()
-        AssetDetails(model: self.model, node: selected, select: self.select)
-          .id(selected.id)
-      }
     }
-    .padding()
     .fileExporter(isPresented: Binding(get: { self.exported != nil },
                                        set: { _ in self.exported = nil }),
                   item: self.exported, contentTypes: [.data],
@@ -141,6 +103,93 @@ struct AssetsView: View {
     }
   }
 
+  #if os(macOS)
+  /// The section of the sidebar
+  private func section(_ assets: AssetCatalog) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      SidebarHeader("Assets") {
+        Button("Add Files…") {
+          self.importsFiles = true
+        }
+        Button("New Folder") {
+          self.addFolder()
+        }
+      }
+      .disabled(!self.isEditable)
+      .fileImporter(isPresented: self.$importsFiles, allowedContentTypes: [.item, .folder],
+                    allowsMultipleSelection: true) { result in
+        self.importFiles(result)
+      }
+      self.list(assets)
+        // Two importers on the same view would hide each other
+        .fileImporter(isPresented: self.$importsReplacement,
+                      allowedContentTypes: [.item]) { result in
+          self.replace(with: result)
+        }
+    }
+  }
+  #else
+  private func panel(_ assets: AssetCatalog, _ selected: AssetNode?) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      // On an iPhone, the assets cover the workbook and its toolbar
+      if self.sizeClass == .compact {
+        HStack {
+          Text("Assets")
+            .font(.headline)
+          Spacer()
+          Button("Done", action: self.close)
+        }
+      }
+      HStack {
+        Button("Add Files…") {
+          self.importsFiles = true
+        }
+        .fileImporter(isPresented: self.$importsFiles, allowedContentTypes: [.item, .folder],
+                      allowsMultipleSelection: true) { result in
+          self.importFiles(result)
+        }
+        .disabled(!self.isEditable)
+        Spacer()
+        Menu("Add or Change", systemImage: "ellipsis.circle") {
+          Button("New Folder", systemImage: "folder.badge.plus") {
+            self.addFolder()
+          }
+          .disabled(!self.isEditable)
+          if let selected {
+            Divider()
+            self.menu(for: selected)
+          }
+        }
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        // Two importers on the same view would hide each other
+        .fileImporter(isPresented: self.$importsReplacement,
+                      allowedContentTypes: [.item]) { result in
+          self.replace(with: result)
+        }
+      }
+      self.list(assets)
+      if let selected {
+        Divider()
+        AssetDetails(model: self.model, node: selected, select: self.select)
+          .id(selected.id)
+      }
+    }
+    .padding()
+    .onDisappear {
+      self.selectedID = nil
+    }
+  }
+  #endif
+
+  private func importFiles(_ result: Result<[URL], Error>) {
+    let folder = self.targetFolder
+    self.perform {
+      let urls = try result.get()
+      self.add(try await Task.detached { try ImportedFile.read(urls) }.value, to: folder)
+    }
+  }
+
   // MARK: - List
 
   /// This is not a `List`. On macOS, a list shows that files can be dropped between its rows. On
@@ -150,28 +199,57 @@ struct AssetsView: View {
     let nodes = assets.tree
     Group {
       if nodes.isEmpty {
+        #if os(macOS)
+        Text("Drop files here to add them.")
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .padding(.leading, 20)
+          .padding(.bottom, 32)
+        #else
         ContentUnavailableView {
           Label("No Assets", systemImage: "folder")
         } description: {
           Text("Assets are files that belong to the workbook. Drop files here to add them.")
         }
+        #endif
       } else {
+        #if os(macOS)
         let rows = self.rows(for: nodes, in: self.expandedIDs)
+        self.stack(nodes)
+          .onChange(of: self.sliding) {
+            self.slide()
+          }
+          .focusable()
+          .focusEffectDisabled()
+          .focused(self.$focus, equals: .assets)
+          .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
+                      phases: [.down, .repeat]) { press in
+            self.moveSelection(with: press.key, in: rows.map(\.node))
+            return .handled
+          }
+          .onKeyPress(keys: [.return, .delete, .deleteForward, "\u{7F}"]) { press in
+            guard self.isEditable, self.renamedID == nil,
+                  let node = rows.first(where: { $0.node.id == self.selectedID })?.node else {
+              return .ignored
+            }
+            if press.key == .return {
+              self.rename(node.id)
+            } else {
+              self.delete(node)
+            }
+            return .handled
+          }
+          .onKeyPress(.escape) {
+            guard self.selectedID != nil && self.renamedID == nil else {
+              return .ignored
+            }
+            self.selectedID = nil
+            return .handled
+          }
+        #else
         ScrollViewReader { proxy in
           ScrollView {
-            LazyVStack(spacing: 0) {
-              ForEach(self.items(for: nodes)) { item in
-                switch item {
-                  case .row(let node, let depth):
-                    self.row(node, depth: depth)
-                  case .content(let folder, let rows):
-                    self.content(rows, isVisible: self.expandedIDs.contains(folder.id))
-                }
-              }
-            }
-            .id(self.stackID)
-            // There is always some space for clicks and drops that mean the top level
-            .padding(.bottom, 32)
+            self.stack(nodes)
           }
           .onChange(of: self.sliding) {
             self.slide()
@@ -185,40 +263,13 @@ struct AssetsView: View {
             }
           }
         }
-        #if os(macOS)
-        .focusable()
-        .focusEffectDisabled()
-        .focused(self.$focus, equals: .assets)
-        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
-                    phases: [.down, .repeat]) { press in
-          self.moveSelection(with: press.key, in: rows.map(\.node))
-          return .handled
-        }
-        .onKeyPress(keys: [.return, .delete, .deleteForward, "\u{7F}"]) { press in
-          guard self.isEditable, self.renamedID == nil,
-                let node = rows.first(where: { $0.node.id == self.selectedID })?.node else {
-            return .ignored
-          }
-          if press.key == .return {
-            self.rename(node.id)
-          } else {
-            self.delete(node)
-          }
-          return .handled
-        }
-        .onKeyPress(.escape) {
-          guard self.selectedID != nil && self.renamedID == nil else {
-            return .ignored
-          }
-          self.selectedID = nil
-          return .handled
-        }
         #endif
       }
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity)
     #if os(macOS)
-    .background(.background)
+    .frame(maxWidth: .infinity, alignment: .leading)
+    #else
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
     #endif
     .overlay {
       if self.isTargeted || self.dropFolder?.isEmpty == true {
@@ -260,6 +311,22 @@ struct AssetsView: View {
         }
       }
     }
+  }
+
+  private func stack(_ nodes: [AssetNode]) -> some View {
+    LazyVStack(spacing: 0) {
+      ForEach(self.items(for: nodes)) { item in
+        switch item {
+          case .row(let node, let depth):
+            self.row(node, depth: depth)
+          case .content(let folder, let rows):
+            self.content(rows, isVisible: self.expandedIDs.contains(folder.id))
+        }
+      }
+    }
+    .id(self.stackID)
+    // There is always some space for clicks and drops that mean the top level
+    .padding(.bottom, 32)
   }
 
   /// The assets and folders that are visible, with the number of folders around them
@@ -358,7 +425,7 @@ struct AssetsView: View {
       #endif
       if self.renamedID == node.id {
         HStack {
-          AssetIcon(node: node, size: 24, model: self.model)
+          AssetIcon(node: node, size: AssetsView.iconSize, model: self.model)
           AssetNameField(name: node.name, isFolder: node.isFolder,
                          isSelected: self.selectedID == node.id, focus: self.$focus) { name in
             self.finishRenaming(node, name)
@@ -372,8 +439,8 @@ struct AssetsView: View {
       self.disclosureButton(node)
       #endif
     }
-    .padding(.leading, CGFloat(depth) * 20)
-    .background(.tint.opacity(self.highlight(of: node)))
+    .padding(.leading, CGFloat(depth) * AssetsView.indentation)
+    .background(.tint.opacity(self.highlight(of: node)), in: .rect(cornerRadius: 6))
     .contentShape(Rectangle())
     // The space next to the label must not react like the empty space of the list
     .onTapGesture {
@@ -398,7 +465,7 @@ struct AssetsView: View {
 
   private func label(_ node: AssetNode) -> some View {
     HStack {
-      AssetIcon(node: node, size: 24, model: self.model)
+      AssetIcon(node: node, size: AssetsView.iconSize, model: self.model)
       Text(verbatim: node.name)
         .lineLimit(1)
         .truncationMode(.middle)
@@ -409,11 +476,13 @@ struct AssetsView: View {
           .foregroundStyle(.secondary)
           .accessibilityLabel("Locked")
       }
+      #if os(iOS)
       if let size = node.entry?.size {
         Text(Int64(size), format: .byteCount(style: .file))
           .font(.caption)
           .foregroundStyle(.secondary)
       }
+      #endif
     }
     .padding(.vertical, AssetsView.rowPadding)
     .padding(.trailing, 8)
@@ -464,9 +533,25 @@ struct AssetsView: View {
     }
   }
 
+  private static var iconSize: CGFloat {
+    #if os(macOS)
+    return SidebarMetrics.iconSize
+    #else
+    return 24
+    #endif
+  }
+
+  private static var indentation: CGFloat {
+    #if os(macOS)
+    return SidebarMetrics.indentation
+    #else
+    return 20
+    #endif
+  }
+
   private static var rowPadding: CGFloat {
     #if os(macOS)
-    return 3
+    return SidebarMetrics.padding
     #else
     return 10
     #endif
@@ -502,7 +587,11 @@ struct AssetsView: View {
     let node = nodes[index]
     switch key {
       case .upArrow:
-        self.selectedID = nodes[max(index - 1, 0)].id
+        if index == 0 {
+          self.leave()
+        } else {
+          self.selectedID = nodes[index - 1].id
+        }
       case .downArrow:
         self.selectedID = nodes[min(index + 1, nodes.count - 1)].id
       case .rightArrow:
@@ -874,7 +963,7 @@ private struct AssetNameField: View {
 ///
 /// The selected asset: a picture if it is an image, and where the workbook uses it
 ///
-private struct AssetDetails: View {
+struct AssetDetails: View {
   let model: WorkbookModel
   let node: AssetNode
   let select: (SheetID, CellPosition) -> Void
@@ -957,7 +1046,7 @@ private struct AssetDetails: View {
 ///
 /// A small picture of an image, or a symbol for the kind of a file
 ///
-private struct AssetIcon: View {
+struct AssetIcon: View {
   let node: AssetNode
   let size: CGFloat
   let model: WorkbookModel

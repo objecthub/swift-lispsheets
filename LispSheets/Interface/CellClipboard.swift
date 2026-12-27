@@ -262,8 +262,9 @@ struct ClipboardCommands: Commands {
   #endif
 }
 
+#if os(iOS)
 ///
-/// The menu Insert
+/// The menu Insert. On macOS, it has more items (see `WorkbookCommands.swift`).
 ///
 struct InsertCommands: Commands {
   @FocusedValue(\.cellAction) private var cellAction
@@ -277,6 +278,7 @@ struct InsertCommands: Commands {
     }
   }
 }
+#endif
 
 extension FocusedValues {
   private struct CellActionKey: FocusedValueKey {
