@@ -8,68 +8,6 @@ import LispKitCS
 import SwiftUI
 
 ///
-/// The main view with the inspector at its right side. The width of the inspector can be changed.
-///
-/// `inspector(isPresented:)` is not used: together with a `NavigationSplitView`, macOS 27 can show
-/// or hide the sidebar while the window is resized, and crash when the sidebar is made wider.
-///
-struct InspectorSplitView<Main: View, Inspector: View>: View {
-  let showsInspector: Bool
-  @ViewBuilder let main: Main
-  @ViewBuilder let inspector: Inspector
-
-  @AppStorage("InspectorWidth") private var width = 300.0
-  /// The width when the user has started to drag the border
-  @State private var startWidth: Double? = nil
-
-  private static var widths: ClosedRange<Double> {
-    return 260...600
-  }
-
-  private static var minMainWidth: CGFloat {
-    return 320
-  }
-
-  var body: some View {
-    HStack(spacing: 0) {
-      self.main
-        .frame(minWidth: InspectorSplitView.minMainWidth, maxWidth: .infinity,
-               maxHeight: .infinity)
-      if self.showsInspector {
-        Divider()
-          .overlay {
-            self.handle
-          }
-          .zIndex(1)
-        self.inspector
-          .frame(maxHeight: .infinity, alignment: .top)
-          .frame(width: self.width)
-          .background(.background.secondary)
-      }
-    }
-  }
-
-  private var handle: some View {
-    Color.clear
-      .frame(width: 9)
-      .contentShape(Rectangle())
-      .pointerStyle(.columnResize)
-      .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
-        .onChanged { drag in
-          let start = self.startWidth ?? self.width
-          self.startWidth = start
-          let widths = InspectorSplitView.widths
-          self.width = min(max(start - drag.translation.width, widths.lowerBound),
-                           widths.upperBound)
-        }
-        .onEnded { _ in
-          self.startWidth = nil
-        })
-      .accessibilityHidden(true)
-  }
-}
-
-///
 /// The inspector of a table
 ///
 struct TableInspector: View {
@@ -128,6 +66,8 @@ struct TableInspector: View {
       }
     }
     .formStyle(.grouped)
+    // The material of the inspector is visible instead
+    .scrollContentBackground(.hidden)
   }
 }
 
@@ -176,6 +116,8 @@ struct ProgramInspector: View {
       }
     }
     .formStyle(.grouped)
+    // The material of the inspector is visible instead
+    .scrollContentBackground(.hidden)
   }
 
   private func set(_ syntax: CSSyntax) {

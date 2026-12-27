@@ -425,7 +425,7 @@ struct AssetsView: View {
       #endif
       if self.renamedID == node.id {
         HStack(spacing: AssetsView.spacing) {
-          AssetIcon(node: node, size: AssetsView.iconSize, model: self.model)
+          self.icon(node)
           AssetNameField(name: node.name, isFolder: node.isFolder,
                          isSelected: self.selectedID == node.id, focus: self.$focus) { name in
             self.finishRenaming(node, name)
@@ -465,7 +465,7 @@ struct AssetsView: View {
 
   private func label(_ node: AssetNode) -> some View {
     HStack(spacing: AssetsView.spacing) {
-      AssetIcon(node: node, size: AssetsView.iconSize, model: self.model)
+      self.icon(node)
       Text(verbatim: node.name)
         .lineLimit(1)
         .truncationMode(.middle)
@@ -536,11 +536,14 @@ struct AssetsView: View {
     }
   }
 
-  private static var iconSize: CGFloat {
+  /// On macOS, the symbols look like the others in the sidebar. The inspector shows the image.
+  private func icon(_ node: AssetNode) -> some View {
     #if os(macOS)
-    return SidebarMetrics.iconSize
+    Image(systemName: AssetIcon.symbol(for: node))
+      .foregroundStyle(.tint)
+      .frame(width: SidebarMetrics.iconSize, height: SidebarMetrics.iconSize)
     #else
-    return 24
+    AssetIcon(node: node, size: 24, model: self.model)
     #endif
   }
 
@@ -1083,7 +1086,7 @@ struct AssetIcon: View {
           .resizable()
           .aspectRatio(contentMode: .fit)
       } else {
-        Image(systemName: self.symbol)
+        Image(systemName: AssetIcon.symbol(for: self.node))
           .foregroundStyle(.secondary)
       }
     }
@@ -1115,14 +1118,14 @@ struct AssetIcon: View {
     return node.entry != nil && (type?.conforms(to: .image) ?? false)
   }
 
-  private var symbol: String {
-    if self.node.isFolder {
+  static func symbol(for node: AssetNode) -> String {
+    if node.isFolder {
       return "folder"
-    } else if AssetIcon.isImage(self.node) {
+    } else if AssetIcon.isImage(node) {
       return "photo"
-    } else if EngineWorkbook.syntax(ofAsset: self.node.name) != nil {
+    } else if EngineWorkbook.syntax(ofAsset: node.name) != nil {
       return "curlybraces"
-    } else if TableReader.source(forAsset: self.node.name) != nil {
+    } else if TableReader.source(forAsset: node.name) != nil {
       return "tablecells"
     }
     return "doc"

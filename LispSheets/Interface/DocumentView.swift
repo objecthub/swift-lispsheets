@@ -196,13 +196,6 @@ struct WorkbookView: View {
         .disabled(!self.isEditable)
         .help("Add something to the workbook")
       }
-      ToolbarSpacer(.fixed)
-      ToolbarItem {
-        Button("Inspector", systemImage: "sidebar.trailing") {
-          self.toggleInspector()
-        }
-        .help("Show or hide the inspector")
-      }
       #else
       ToolbarItemGroup {
         self.runButton
@@ -286,13 +279,23 @@ struct WorkbookView: View {
       })
       .navigationSplitViewColumnWidth(min: 180, ideal: 230, max: 400)
     } detail: {
-      InspectorSplitView(showsInspector: self.showsInspector) {
-        VStack(spacing: 0) {
-          self.banners
-          self.mainView
-        }
-      } inspector: {
+      VStack(spacing: 0) {
+        self.banners
+        self.mainView
+      }
+      .inspector(isPresented: self.$showsInspector) {
         self.inspector
+          .inspectorColumnWidth(min: 260, ideal: 300, max: 600)
+          .toolbar {
+            // Above the inspector, there is only its button
+            ToolbarSpacer(.flexible)
+            ToolbarItem {
+              Button("Inspector", systemImage: "sidebar.trailing") {
+                self.toggleInspector()
+              }
+              .help("Show or hide the inspector")
+            }
+          }
       }
       // Two importers on the same view would hide each other
       .fileImporter(isPresented: self.$importsTable, allowedContentTypes: [.data]) { result in
@@ -385,6 +388,8 @@ struct WorkbookView: View {
           if let sheet = self.sheet {
             FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
                        focus: self.$focus, isEditable: self.isEditable) {}
+              // The material of the inspector is visible instead
+              .scrollContentBackground(.hidden)
           } else {
             ContentUnavailableView("No Sheets", systemImage: "tablecells")
           }
