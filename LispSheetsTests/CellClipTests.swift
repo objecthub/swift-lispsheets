@@ -58,12 +58,17 @@ struct CellClipTests {
 
   private func copy(_ source: String,
                     to target: String,
-                    _ part: CellClip.Part = .all,
-                    sheet: Int = 0,
                     _ model: WorkbookModel) async throws {
-    let clip = try model.copyCells(in: self.area(source), ofSheet: model.workbook.sheets[0].id)
-    try await model.paste(clip, part, into: self.area(target),
-                          ofSheet: model.workbook.sheets[sheet].id)
+    try await self.copy(source, to: target, .all, model)
+  }
+
+  private func copy(_ source: String,
+                    to target: String,
+                    _ part: CellClip.Part,
+                    _ model: WorkbookModel) async throws {
+    let id = model.workbook.sheets[0].id
+    let clip = try model.copyCells(in: self.area(source), ofSheet: id)
+    try await model.paste(clip, part, into: self.area(target), ofSheet: id)
     await model.waitUntilIdle()
   }
 
@@ -132,7 +137,7 @@ struct CellClipTests {
 
   @Test func pastesOnlyAPart() async throws {
     let model = try await self.makeModel(["A1": "1", "B1": "=A1 + 1", "B3": "x",
-                                          "C1": "=1/\"a\""]) {
+                                          "C1": "=1 / \"a\""]) {
       $0.cells[try self.position("B1")]?.style = self.red
     }
     try await self.copy("B1", to: "B2", .values, model)
@@ -357,7 +362,7 @@ struct CellClipTests {
   }
 
   @Test func clipsSurviveTheClipboard() async throws {
-    let model = try await self.makeModel(["A1": "1.50", "B1": "=A1 * 2", "C1": "=1/\"a\"",
+    let model = try await self.makeModel(["A1": "1.50", "B1": "=A1 * 2", "C1": "=1 / \"a\"",
                                           "A2": "@(1 2 3)"]) {
       $0.cells[try self.position("A1")]?.style = self.red
       $0.styles.columns[0] = CellStyle(bold: true)

@@ -534,11 +534,6 @@ struct SheetGrid: View {
                    locale: settings.locale,
                    isSelected: self.selection.contains(pos))
             .frame(width: frame.width, height: frame.height)
-            #if os(macOS)
-            .contextMenu {
-              self.menu(for: self.selection.contains(pos) ? self.selection : GridSelection(pos))
-            }
-            #endif
             .offset(x: frame.minX, y: frame.minY)
         }
       }
@@ -546,7 +541,16 @@ struct SheetGrid: View {
                   columns: columns, rows: rows)
       self.selectedArea(geometry)
       self.cutArea(geometry)
-      #if os(iOS)
+      #if os(macOS)
+      ContextMenuArea { location in
+        let pos = geometry.position(at: CGPoint(x: location.x + self.visible.minX,
+                                                y: location.y + self.visible.minY))
+        return self.menu(for: self.selection.contains(pos) ? self.selection : GridSelection(pos))
+      }
+      .frame(width: self.visible.width, height: self.visible.height)
+      .offset(x: self.visible.minX, y: self.visible.minY)
+      .accessibilityHidden(true)
+      #else
       self.menuArea(geometry)
       if self.isEditable || !self.selection.isSingleCell {
         self.handles(geometry)
@@ -557,6 +561,48 @@ struct SheetGrid: View {
     .gesture(self.selecting(.cells, geometry))
   }
 }
+
+#if os(macOS)
+///
+/// Opens a menu that depends on where the user clicks. The modifier `contextMenu` cannot do this,
+/// and one for each visible cell makes scrolling slower.
+///
+private struct ContextMenuArea: NSViewRepresentable {
+
+  final class MenuView: NSView {
+    var content: ((CGPoint) -> CellMenu)? = nil
+
+    override var isFlipped: Bool {
+      return true
+    }
+
+    /// All other events belong to the views below.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      guard let event = NSApp.currentEvent, event.type == .rightMouseDown ||
+              event.type == .leftMouseDown && event.modifierFlags.contains(.control) else {
+        return nil
+      }
+      return super.hitTest(point)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+      return self.content.map {
+        NSHostingMenu(rootView: $0(self.convert(event.locationInWindow, from: nil)))
+      }
+    }
+  }
+
+  let content: (CGPoint) -> CellMenu
+
+  func makeNSView(context: Context) -> MenuView {
+    return MenuView()
+  }
+
+  func updateNSView(_ view: MenuView, context: Context) {
+    view.content = self.content
+  }
+}
+#endif
 
 ///
 /// Shows where the user can drag the border between two names. On macOS, it is visible while the

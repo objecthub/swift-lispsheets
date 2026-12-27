@@ -528,10 +528,10 @@ final class WorkbookModel {
         self.states[sheet.id] = [:]
       }
       if sheet.cells != oldCells {
-        for pos in Set(sheet.cells.keys).union(oldCells.keys)
-            where sheet.cells[pos] != oldCells[pos] {
-          self.showEdited(pos, sheet: sheet, previous: revision.states[sheet.id]?[pos])
+        let edited = Set(sheet.cells.keys).union(oldCells.keys).filter {
+          sheet.cells[$0] != oldCells[$0]
         }
+        self.showEdited(edited, sheet: sheet) { revision.states[sheet.id]?[$0] }
       }
     }
     for sheet in old.sheets where new[sheet: sheet.id] == nil {
@@ -546,18 +546,27 @@ final class WorkbookModel {
     self.runWaitingActions()
   }
 
-  /// Shows the changed content of a cell, and marks it for the engine. A formula shows the
-  /// result in `previous` until it is computed.
-  private func showEdited(_ pos: CellPosition, sheet: WorkbookSheet, previous: CellState?) {
-    var state = sheet.cells[pos]?.content.map { WorkbookModel.preliminaryState(of: $0) }
-    if state?.isPending ?? false, let previous {
-      state?.text = previous.text
-      state?.value = previous.value
-      state?.error = previous.error
+  /// Shows the changed contents of cells, and marks them for the engine. A formula shows the
+  /// result that `previous` returns until it is computed. The states change at once, since each
+  /// change notifies the views, which takes long for many cells.
+  private func showEdited<Positions: Sequence<CellPosition>>(
+    _ positions: Positions,
+    sheet: WorkbookSheet,
+    previous: (CellPosition) -> CellState?
+  ) {
+    var states = self.states[sheet.id] ?? [:]
+    for pos in positions {
+      var state = sheet.cells[pos]?.content.map { WorkbookModel.preliminaryState(of: $0) }
+      if state?.isPending ?? false, let previous = previous(pos) {
+        state?.text = previous.text
+        state?.value = previous.value
+        state?.error = previous.error
+      }
+      states[pos] = state
     }
-    self.states[sheet.id, default: [:]][pos] = state
-    self.stopped[sheet.id]?.remove(pos)
-    self.edited[sheet.id, default: []].insert(pos)
+    self.states[sheet.id] = states
+    self.stopped[sheet.id]?.subtract(positions)
+    self.edited[sheet.id, default: []].formUnion(positions)
   }
 
   // MARK: - Cells
@@ -691,12 +700,15 @@ final class WorkbookModel {
       guard let index = self.workbook.sheets.firstIndex(where: { $0.id == id }) else {
         continue
       }
+      var sheet = self.workbook.sheets[index]
       for (pos, cell) in cells {
-        old[id, default: [:]][pos] = self.workbook.sheets[index].cells[pos] ?? Cell()
-        self.workbook.sheets[index].cells[pos] = cell.isEmpty ? nil : cell
-        let state = self.state(of: pos, sheet: id)
-        self.showEdited(pos, sheet: self.workbook.sheets[index],
-                        previous: CellState(text: state?.text ?? "", value: state?.value))
+        old[id, default: [:]][pos] = sheet.cells[pos] ?? Cell()
+        sheet.cells[pos] = cell.isEmpty ? nil : cell
+      }
+      self.workbook.sheets[index] = sheet
+      let states = self.states[id] ?? [:]
+      self.showEdited(cells.keys, sheet: sheet) {
+        CellState(text: states[$0]?.text ?? "", value: states[$0]?.value)
       }
     }
     guard !old.isEmpty else {
