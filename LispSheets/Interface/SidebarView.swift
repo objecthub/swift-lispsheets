@@ -350,7 +350,8 @@ struct SidebarHeader<Items: View>: View {
       .menuIndicator(.hidden)
       .fixedSize()
     }
-    .padding(.horizontal, 6)
+    .padding(.leading, 8)
+    .padding(.trailing, 6)
     .padding(.top, 14)
     .padding(.bottom, 4)
   }
@@ -398,21 +399,19 @@ struct SidebarRow<Status: View>: View {
 
   var body: some View {
     HStack(spacing: 0) {
-      Group {
-        if let isExpanded = self.isExpanded {
-          Button(action: self.toggle) {
-            Image(systemName: "chevron.right")
-              .rotationEffect(.degrees(isExpanded ? 90 : 0))
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-              .contentShape(Rectangle())
-          }
-          .buttonStyle(.borderless)
-          .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
+      if let isExpanded = self.isExpanded {
+        Button(action: self.toggle) {
+          SidebarChevron(isExpanded: isExpanded)
         }
+        .buttonStyle(.plain)
+        .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
+      } else {
+        // The symbols of all rows with the same depth are below each other
+        Color.clear
+          .frame(width: SidebarMetrics.chevronWidth, height: SidebarMetrics.iconSize)
       }
-      .frame(width: 20, height: SidebarMetrics.iconSize)
       Button(action: self.select) {
-        HStack {
+        HStack(spacing: SidebarMetrics.spacing) {
           Image(systemName: self.systemImage)
             .foregroundStyle(.tint)
             .frame(width: SidebarMetrics.iconSize, height: SidebarMetrics.iconSize)
@@ -450,8 +449,28 @@ struct SidebarRow<Status: View>: View {
 ///
 enum SidebarMetrics {
   static let iconSize: CGFloat = 18
+  /// The space before the symbol, also in rows with nothing below them
+  static let chevronWidth: CGFloat = 22
+  /// The space between the symbol and the name
+  static let spacing: CGFloat = 6
   static let indentation: CGFloat = 16
-  static let padding: CGFloat = 4
+  static let padding: CGFloat = 5
+}
+
+///
+/// The arrow of a row with something below it
+///
+struct SidebarChevron: View {
+  let isExpanded: Bool
+
+  var body: some View {
+    Image(systemName: "chevron.right")
+      .font(.caption.weight(.semibold))
+      .foregroundStyle(.secondary)
+      .rotationEffect(.degrees(self.isExpanded ? 90 : 0))
+      .frame(width: SidebarMetrics.chevronWidth, height: SidebarMetrics.iconSize)
+      .contentShape(Rectangle())
+  }
 }
 
 ///

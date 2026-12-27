@@ -203,7 +203,7 @@ struct AssetsView: View {
         Text("Drop files here to add them.")
           .font(.callout)
           .foregroundStyle(.secondary)
-          .padding(.leading, 20)
+          .padding(.leading, SidebarMetrics.chevronWidth)
           .padding(.bottom, 32)
         #else
         ContentUnavailableView {
@@ -424,7 +424,7 @@ struct AssetsView: View {
       self.disclosureButton(node)
       #endif
       if self.renamedID == node.id {
-        HStack {
+        HStack(spacing: AssetsView.spacing) {
           AssetIcon(node: node, size: AssetsView.iconSize, model: self.model)
           AssetNameField(name: node.name, isFolder: node.isFolder,
                          isSelected: self.selectedID == node.id, focus: self.$focus) { name in
@@ -464,7 +464,7 @@ struct AssetsView: View {
   }
 
   private func label(_ node: AssetNode) -> some View {
-    HStack {
+    HStack(spacing: AssetsView.spacing) {
       AssetIcon(node: node, size: AssetsView.iconSize, model: self.model)
       Text(verbatim: node.name)
         .lineLimit(1)
@@ -509,26 +509,29 @@ struct AssetsView: View {
   @ViewBuilder
   private func disclosureButton(_ node: AssetNode) -> some View {
     let isExpanded = self.expandedIDs.contains(node.id)
-    #if os(macOS)
-    let size = CGSize(width: 20, height: 24)
-    #else
-    let size = CGSize(width: 44, height: 44)
-    #endif
     if node.isFolder {
       Button {
         self.setExpanded(node.id)
       } label: {
+        #if os(macOS)
+        SidebarChevron(isExpanded: isExpanded)
+        #else
         Image(systemName: "chevron.right")
           .rotationEffect(.degrees(isExpanded ? 90 : 0))
-          .frame(width: size.width, height: size.height)
+          .frame(width: 44, height: 44)
           .contentShape(Rectangle())
+        #endif
       }
+      #if os(macOS)
+      .buttonStyle(.plain)
+      #else
       .buttonStyle(.borderless)
+      #endif
       .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
     } else {
       #if os(macOS)
       Color.clear
-        .frame(width: size.width, height: size.height)
+        .frame(width: SidebarMetrics.chevronWidth, height: SidebarMetrics.iconSize)
       #endif
     }
   }
@@ -538,6 +541,15 @@ struct AssetsView: View {
     return SidebarMetrics.iconSize
     #else
     return 24
+    #endif
+  }
+
+  /// The space between the symbol and the name; nil is the default of the system
+  private static var spacing: CGFloat? {
+    #if os(macOS)
+    return SidebarMetrics.spacing
+    #else
+    return nil
     #endif
   }
 
