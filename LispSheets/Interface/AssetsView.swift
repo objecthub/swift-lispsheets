@@ -19,57 +19,28 @@ struct AssetsView: View {
   let select: (SheetID, CellPosition) -> Void
   let close: () -> Void
 
-  /// A name that the user enters
-  private enum Naming {
-    case newFolder(in: String)
-    case rename(AssetNode)
-    /// Moves something into a new folder
-    case newFolderFor(AssetNode)
+  /// Puts what the user has typed into the selected cell. Otherwise, the formula bar would take the
+  /// focus back from the field for a name.
+  let commit: () -> Void
 
-    var title: LocalizedStringKey {
-      if case .rename = self {
-        return "Rename"
-      }
-      return "New Folder"
-    }
-
-    /// The name that the user changes
-    var name: String {
-      if case .rename(let node) = self {
-        return node.name
-      }
-      return ""
-    }
-  }
-
-  /// An asset or a folder that is dragged within the list
-  private struct DraggedAsset: Codable, Transferable {
-    /// Identifies the list
-    let list: UUID
-    let path: String
-
-    static var transferRepresentation: some TransferRepresentation {
-      CodableRepresentation(contentType: .lispSheetsAsset).visibility(.ownProcess)
-    }
-  }
-
+  @FocusState.Binding var focus: WorkbookView.Field?
   #if os(iOS)
   @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
-  @State private var listID = UUID()
   @State private var selectedID: String? = nil
-  #if os(iOS)
   /// The folders whose content is visible
   @State private var expandedIDs: Set<String> = []
-  #endif
-  /// The folder over which something is dragged
+  /// The row over which something is dragged
   @State private var targetID: String? = nil
+  /// Is something dragged over the space next to the rows?
+  @State private var isTargeted = false
+  /// The file or folder whose name is a text field
+  @State private var renamedID: String? = nil
   @State private var importsFiles = false
   @State private var importsReplacement = false
   /// The asset whose content the user is replacing
   @State private var replaced: String? = nil
   @State private var exported: AssetExport? = nil
-  @State private var naming: Naming? = nil
   /// What the user wants to delete although it is used
   @State private var deleted: (node: AssetNode, uses: [AssetUse])? = nil
   /// Where the old name of a renamed asset is still mentioned
@@ -106,8 +77,8 @@ struct AssetsView: View {
         .disabled(!self.isEditable)
         Spacer()
         Menu("Add or Change", systemImage: "ellipsis.circle") {
-          Button("New Folder…", systemImage: "folder.badge.plus") {
-            self.naming = .newFolder(in: self.targetFolder)
+          Button("New Folder", systemImage: "folder.badge.plus") {
+            self.addFolder()
           }
           .disabled(!self.isEditable)
           if let selected {
@@ -139,15 +110,6 @@ struct AssetsView: View {
         self.error = error.localizedDescription
       }
     }
-    .background {
-      if let naming = self.naming {
-        NameAlert(title: naming.title, name: naming.name) { name in
-          self.finish(naming, name)
-        } close: {
-          self.naming = nil
-        }
-      }
-    }
     .alert("“\(self.deleted?.node.name ?? "")” is used.",
            isPresented: Binding(get: { self.deleted != nil }, set: { _ in self.deleted = nil }),
            presenting: self.deleted) { deleted in
@@ -177,6 +139,8 @@ struct AssetsView: View {
 
   // MARK: - List
 
+  /// This is not a `List`. On macOS, a list shows that files can be dropped between its rows. On
+  /// iOS, it does not pass on what is dropped onto its rows.
   @ViewBuilder
   private func list(_ assets: AssetCatalog) -> some View {
     let nodes = assets.tree
@@ -188,38 +152,71 @@ struct AssetsView: View {
           Text("Assets are files that belong to the workbook. Drop files here to add them.")
         }
       } else {
-        #if os(iOS)
-        // The rows of a `List` do not get what is dropped onto them
-        ScrollView {
-          LazyVStack(spacing: 0) {
-            ForEach(self.rows(for: nodes), id: \.node.id) { node, depth in
-              self.row(node, depth: depth)
+        let rows = self.rows(for: nodes)
+        ScrollViewReader { proxy in
+          ScrollView {
+            LazyVStack(spacing: 0) {
+              ForEach(rows, id: \.node.id) { node, depth in
+                self.row(node, depth: depth)
+              }
+            }
+          }
+          .onChange(of: self.selectedID) {
+            if let id = self.selectedID {
+              proxy.scrollTo(id)
             }
           }
         }
-        #else
-        List(selection: self.$selectedID) {
-          ForEach(nodes) { node in
-            OutlineGroup(node, children: \.children) { node in
-              self.row(node)
-            }
+        #if os(macOS)
+        .focusable()
+        .focusEffectDisabled()
+        .focused(self.$focus, equals: .assets)
+        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
+                    phases: [.down, .repeat]) { press in
+          self.moveSelection(with: press.key, in: rows.map(\.node))
+          return .handled
+        }
+        .onKeyPress(keys: [.return, .delete, .deleteForward, "\u{7F}"]) { press in
+          guard self.isEditable, self.renamedID == nil,
+                let node = rows.first(where: { $0.node.id == self.selectedID })?.node else {
+            return .ignored
           }
-          // The list does not pass on what is dropped next to its rows
-          .onInsert(of: self.dropTypes) { _, providers in
-            _ = self.drop(providers, into: "")
+          if press.key == .return {
+            self.rename(node.id)
+          } else {
+            self.delete(node)
           }
+          return .handled
         }
         #endif
       }
     }
     .frame(maxWidth: .infinity, maxHeight: .infinity)
+    #if os(macOS)
+    .background(.background)
+    #endif
+    .overlay {
+      if self.isTargeted {
+        Rectangle()
+          .strokeBorder(.tint, lineWidth: 2)
+          .allowsHitTesting(false)
+      }
+    }
     .contentShape(Rectangle())
-    .onDrop(of: self.dropTypes, isTargeted: nil) { providers in
+    .onDrop(of: self.dropTypes, isTargeted: self.$isTargeted) { providers in
       self.drop(providers, into: "")
+    }
+    .task(id: self.targetID) {
+      // A folder opens if something is held over it
+      if let id = self.targetID, assets.hasFolder(id) {
+        try? await Task.sleep(for: .seconds(1))
+        if !Task.isCancelled {
+          self.expandedIDs.insert(id)
+        }
+      }
     }
   }
 
-  #if os(iOS)
   /// The assets and folders that are visible, with the number of folders around them
   private func rows(for nodes: [AssetNode], depth: Int = 0) -> [(node: AssetNode, depth: Int)] {
     return nodes.flatMap { node in
@@ -229,32 +226,31 @@ struct AssetsView: View {
   }
 
   private func row(_ node: AssetNode, depth: Int) -> some View {
-    let isExpanded = self.expandedIDs.contains(node.id)
-    return HStack(spacing: 0) {
-      self.row(node)
-      if node.isFolder {
-        self.acceptDrops(for: node, on: Button {
-          withAnimation {
-            self.expandedIDs.formSymmetricDifference([node.id])
+    HStack(spacing: 0) {
+      #if os(macOS)
+      self.disclosureButton(node)
+      #endif
+      if self.renamedID == node.id {
+        HStack {
+          AssetIcon(node: node, size: 24, model: self.model)
+          AssetNameField(name: node.name, isFolder: node.isFolder, focus: self.$focus) { name in
+            self.finishRenaming(node, name)
           }
-        } label: {
-          Image(systemName: "chevron.right")
-            .rotationEffect(.degrees(isExpanded ? 90 : 0))
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
         }
-        .accessibilityLabel(isExpanded ? "Collapse" : "Expand"))
+        .padding(.vertical, AssetsView.rowPadding)
+      } else {
+        self.label(node)
       }
+      #if os(iOS)
+      self.disclosureButton(node)
+      #endif
     }
     .padding(.leading, CGFloat(depth) * 20)
-    .background(.tint.opacity(self.selectedID == node.id ? 0.15 : 0))
-  }
-  #endif
-
-  /// Lets `view` accept what is dropped onto a folder, or onto a file and thus into its folder
-  private func acceptDrops(for node: AssetNode, on view: some View) -> some View {
-    let folder = node.isFolder ? node.path : AssetCatalog.folder(of: node.path)
-    return view.onDrop(of: self.dropTypes, isTargeted: Binding {
+    .background(.tint.opacity(self.selectedID == node.id ? 0.2 : 0))
+    .background(.tint.opacity(self.isInTarget(node) ? 0.3 : 0))
+    .contentShape(Rectangle())
+    // A file stands for the folder that contains it
+    .onDrop(of: self.dropTypes, isTargeted: Binding {
       self.targetID == node.id
     } set: { isTargeted in
       if isTargeted {
@@ -263,12 +259,12 @@ struct AssetsView: View {
         self.targetID = nil
       }
     }) { providers in
-      self.drop(providers, into: folder)
+      self.drop(providers, into: self.folder(for: node))
     }
   }
 
-  private func row(_ node: AssetNode) -> some View {
-    self.acceptDrops(for: node, on: HStack {
+  private func label(_ node: AssetNode) -> some View {
+    HStack {
       AssetIcon(node: node, size: 24, model: self.model)
       Text(verbatim: node.name)
         .lineLimit(1)
@@ -280,27 +276,113 @@ struct AssetsView: View {
           .foregroundStyle(.secondary)
       }
     }
-    #if os(iOS)
-    .padding(.vertical, 10)
-    #endif
+    .padding(.vertical, AssetsView.rowPadding)
+    .padding(.trailing, 8)
     .contentShape(Rectangle())
-    .background {
-      if node.isFolder && self.targetID == node.id {
-        RoundedRectangle(cornerRadius: 4)
-          .fill(.tint.opacity(0.3))
-      }
-    }
     .accessibilityElement(children: .combine)
-    #if os(iOS)
+    .accessibilityAddTraits(self.selectedID == node.id ? [.isButton, .isSelected] : .isButton)
     .onTapGesture {
       self.selectedID = node.id
+      #if os(macOS)
+      self.focus = .assets
+      #endif
     }
-    .accessibilityAddTraits(self.selectedID == node.id ? [.isButton, .isSelected] : .isButton)
-    #endif
-    .draggable(DraggedAsset(list: self.listID, path: node.path)))
+    .draggable(DraggedAsset(workbook: self.model.id, path: node.path))
     .contextMenu {
       self.menu(for: node)
     }
+  }
+
+  /// Opens and closes a folder. For a file, there is only space.
+  @ViewBuilder
+  private func disclosureButton(_ node: AssetNode) -> some View {
+    let isExpanded = self.expandedIDs.contains(node.id)
+    #if os(macOS)
+    let size = CGSize(width: 20, height: 24)
+    #else
+    let size = CGSize(width: 44, height: 44)
+    #endif
+    if node.isFolder {
+      Button {
+        withAnimation {
+          _ = self.expandedIDs.formSymmetricDifference([node.id])
+        }
+      } label: {
+        Image(systemName: "chevron.right")
+          .rotationEffect(.degrees(isExpanded ? 90 : 0))
+          .frame(width: size.width, height: size.height)
+          .contentShape(Rectangle())
+      }
+      .buttonStyle(.borderless)
+      .accessibilityLabel(isExpanded ? "Collapse" : "Expand")
+    } else {
+      #if os(macOS)
+      Color.clear
+        .frame(width: size.width, height: size.height)
+      #endif
+    }
+  }
+
+  private static var rowPadding: CGFloat {
+    #if os(macOS)
+    return 3
+    #else
+    return 10
+    #endif
+  }
+
+  /// The folder itself, or the one that contains a file
+  private func folder(for node: AssetNode) -> String {
+    return node.isFolder ? node.path : AssetCatalog.folder(of: node.path)
+  }
+
+  /// Is the row part of the folder into which something would be dropped?
+  private func isInTarget(_ node: AssetNode) -> Bool {
+    guard let target = self.targetID.flatMap({ self.model.workbook.assets.node($0) }) else {
+      return false
+    }
+    let folder = self.folder(for: target)
+    // The top level contains everything
+    return folder.isEmpty || AssetCatalog.isPath(node.path, in: folder)
+  }
+
+  #if os(macOS)
+  private func moveSelection(with key: KeyEquivalent, in nodes: [AssetNode]) {
+    guard let index = nodes.firstIndex(where: { $0.id == self.selectedID }) else {
+      self.selectedID = nodes.first?.id
+      return
+    }
+    let node = nodes[index]
+    switch key {
+      case .upArrow:
+        self.selectedID = nodes[max(index - 1, 0)].id
+      case .downArrow:
+        self.selectedID = nodes[min(index + 1, nodes.count - 1)].id
+      case .rightArrow:
+        if node.isFolder {
+          self.expandedIDs.insert(node.id)
+        }
+      case .leftArrow:
+        let folder = AssetCatalog.folder(of: node.path)
+        if self.expandedIDs.contains(node.id) {
+          self.expandedIDs.remove(node.id)
+        } else if !folder.isEmpty {
+          self.selectedID = AssetCatalog.key(folder)
+        }
+      default:
+        break
+    }
+  }
+  #endif
+
+  /// Selects a file or folder, and opens the folders around it.
+  private func show(_ path: String) {
+    var folder = AssetCatalog.folder(of: path)
+    while !folder.isEmpty {
+      self.expandedIDs.insert(AssetCatalog.key(folder))
+      folder = AssetCatalog.folder(of: folder)
+    }
+    self.selectedID = AssetCatalog.key(path)
   }
 
   /// The folder that new files get into: the selected one, or the one with the selected file
@@ -308,7 +390,7 @@ struct AssetsView: View {
     guard let node = self.selectedID.flatMap({ self.model.workbook.assets.node($0) }) else {
       return ""
     }
-    return node.isFolder ? node.path : AssetCatalog.folder(of: node.path)
+    return self.folder(for: node)
   }
 
   // MARK: - Dragging
@@ -319,20 +401,12 @@ struct AssetsView: View {
 
   private func drop(_ providers: [NSItemProvider], into folder: String) -> Bool {
     self.targetID = nil
-    let type = UTType.lispSheetsAsset
-    if let provider = providers.first(where: {
-      $0.hasItemConformingToTypeIdentifier(type.identifier)
-    }) {
-      let data = DroppedItems.data(of: provider, type)
+    if let asset = DroppedItems.asset(providers) {
       self.perform {
-        guard let data = await data.value,
-              let dragged = try? JSONDecoder().decode(DraggedAsset.self, from: data),
-              // Another workbook has other assets
-              dragged.list == self.listID,
-              let node = self.model.workbook.assets.node(AssetCatalog.key(dragged.path)) else {
-          return
+        if let asset = try await asset.value?.checked(for: self.model),
+           let node = self.model.workbook.assets.node(AssetCatalog.key(asset.path)) {
+          try self.move(node, to: folder)
         }
-        try self.move(node, to: folder)
       }
     } else {
       let files = DroppedItems.files(providers)
@@ -348,8 +422,13 @@ struct AssetsView: View {
   @ViewBuilder
   private func menu(for node: AssetNode) -> some View {
     Group {
-      Button("Rename…", systemImage: "pencil") {
-        self.naming = .rename(node)
+      Button("Rename", systemImage: "pencil") {
+        self.rename(node.id)
+      }
+      Button("Duplicate", systemImage: "plus.square.on.square") {
+        self.attempt {
+          self.show(try self.model.duplicateAsset(at: node.path))
+        }
       }
       Menu("Move to", systemImage: "folder") {
         let folder = AssetCatalog.key(AssetCatalog.folder(of: node.path))
@@ -372,8 +451,8 @@ struct AssetsView: View {
           }
         }
         Divider()
-        Button("New Folder…") {
-          self.naming = .newFolderFor(node)
+        Button("New Folder") {
+          self.addFolder(for: node)
         }
       }
       if !node.isFolder {
@@ -384,6 +463,9 @@ struct AssetsView: View {
       }
     }
     .disabled(!self.isEditable)
+    Button("Copy File Path", systemImage: "doc.on.clipboard") {
+      CellClipboard.write(text: node.path)
+    }
     if !node.isFolder {
       Button("Export…", systemImage: "square.and.arrow.up") {
         self.perform {
@@ -399,20 +481,54 @@ struct AssetsView: View {
     .disabled(!self.isEditable)
   }
 
-  private func finish(_ naming: Naming, _ name: String) {
-    let name = name.trimmingCharacters(in: .whitespaces)
-    self.perform {
-      switch naming {
-        case .newFolder(let folder):
-          let path = AssetCatalog.path(name, in: folder)
-          try self.model.addAssetFolder(path)
-          self.selectedID = AssetCatalog.key(path)
-        case .rename(let node):
-          let folder = AssetCatalog.folder(of: node.path)
-          try self.move(node, toPath: AssetCatalog.path(name, in: folder))
-        case .newFolderFor(let node):
-          let folder = AssetCatalog.path(name, in: AssetCatalog.folder(of: node.path))
-          try self.move(node, to: folder)
+  /// Adds a folder to the selected one, and lets the user enter its name.
+  private func addFolder() {
+    let path = self.newFolderPath(in: self.targetFolder)
+    self.attempt {
+      try self.model.addAssetFolder(path)
+      self.show(path)
+      self.rename(AssetCatalog.key(path))
+    }
+  }
+
+  /// Moves something into a new folder next to it, and lets the user enter the name of the folder.
+  private func addFolder(for node: AssetNode) {
+    let path = self.newFolderPath(in: AssetCatalog.folder(of: node.path))
+    self.attempt {
+      try self.move(node, to: path)
+      self.rename(AssetCatalog.key(path))
+    }
+  }
+
+  private func newFolderPath(in folder: String) -> String {
+    let assets = self.model.workbook.assets
+    return AssetCatalog.path(String(localized: "New Folder"), in: folder)
+      .unusedName(hasExtension: false) { assets.contains($0) }
+  }
+
+  /// Shows a text field instead of the name.
+  private func rename(_ id: String) {
+    self.commit()
+    self.selectedID = id
+    self.renamedID = id
+  }
+
+  /// `name` is nil if the user has cancelled this.
+  private func finishRenaming(_ node: AssetNode, _ name: String?) {
+    // The user may have started to rename something else
+    if self.renamedID == node.id {
+      self.renamedID = nil
+    }
+    let name = name?.trimmingCharacters(in: .whitespaces) ?? ""
+    if !name.isEmpty && name != node.name {
+      let folder = AssetCatalog.folder(of: node.path)
+      let selectedID = self.selectedID
+      self.attempt {
+        try self.move(node, toPath: AssetCatalog.path(name, in: folder))
+        // The user may have clicked something else
+        if selectedID != node.id {
+          self.selectedID = selectedID
+        }
       }
     }
   }
@@ -423,13 +539,18 @@ struct AssetsView: View {
 
   private func move(_ node: AssetNode, toPath path: String) throws {
     self.leftUses = try self.model.moveAsset(at: node.path, to: path)
-    self.selectedID = AssetCatalog.key(path)
+    // Open folders stay open
+    self.expandedIDs = Set(self.expandedIDs.map { id in
+      AssetCatalog.isPath(id, in: node.path) ?
+        AssetCatalog.key(AssetCatalog.path(id, movedFrom: node.path, to: path)) : id
+    })
+    self.show(path)
   }
 
   private func add(_ files: [ImportedFile], to folder: String) {
     self.perform {
       if let path = try self.model.addAssets(files, toFolder: folder).first {
-        self.selectedID = AssetCatalog.key(path)
+        self.show(path)
       }
     }
   }
@@ -465,6 +586,15 @@ struct AssetsView: View {
     return titles + (uses.count > 10 ? ", …" : "")
   }
 
+  /// Performs a change right away, so that the list never shows the old state again.
+  private func attempt(_ action: () throws -> Void) {
+    do {
+      try action()
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
   private func perform(_ action: @escaping () async throws -> Void) {
     Task {
       do {
@@ -477,35 +607,76 @@ struct AssetsView: View {
 }
 
 ///
-/// Asks for a name. This is a view of its own, since the text field of an alert does not always
-/// show a name that changes at the same time as the alert opens.
+/// The text field for the name of a file or folder in the list. The Return key and a click
+/// elsewhere change the name, and the Escape key cancels this.
 ///
-private struct NameAlert: View {
-  let title: LocalizedStringKey
+private struct AssetNameField: View {
   @State var name: String
-  let finish: (String) -> Void
-  let close: () -> Void
+  let isFolder: Bool
+  @FocusState.Binding var focus: WorkbookView.Field?
+  let finish: (String?) -> Void
 
-  @State private var isPresented = false
+  @State private var selection: TextSelection? = nil
+  @State private var hadFocus = false
+  @State private var isFinished = false
 
   var body: some View {
-    Color.clear
-      .onAppear {
-        self.isPresented = true
+    TextField("Name", text: self.$name, selection: self.$selection)
+      .labelsHidden()
+      .textFieldStyle(.roundedBorder)
+      .autocorrectionDisabled()
+      #if os(iOS)
+      .textInputAutocapitalization(.never)
+      #endif
+      .focused(self.$focus, equals: .assetName)
+      .onSubmit {
+        self.end(self.name)
       }
-      .onChange(of: self.isPresented) {
-        if !self.isPresented {
-          self.close()
-        }
+      .onKeyPress(.escape) {
+        self.end(nil)
+        return .handled
       }
-      .alert(self.title, isPresented: self.$isPresented) {
-        TextField("Name", text: self.$name)
-        Button("Cancel", role: .cancel) {}
-        Button("OK") {
+      .onChange(of: self.focus) {
+        if self.focus == .assetName {
+          self.hadFocus = true
+          self.selectName()
+        } else if self.hadFocus && !self.isFinished {
+          self.isFinished = true
           self.finish(self.name)
         }
-        .disabled(self.name.allSatisfy(\.isWhitespace))
       }
+      .task {
+        // The menu that has started this gives the focus back when it closes
+        while !self.hadFocus && !Task.isCancelled {
+          self.focus = .assetName
+          try? await Task.sleep(for: .milliseconds(100))
+        }
+      }
+  }
+
+  private func end(_ name: String?) {
+    guard !self.isFinished else {
+      return
+    }
+    self.isFinished = true
+    #if os(macOS)
+    self.focus = .assets
+    #else
+    self.focus = nil
+    #endif
+    self.finish(name)
+  }
+
+  /// Selects the name without its extension.
+  private func selectName() {
+    let base = self.isFolder ? self.name : (self.name as NSString).deletingPathExtension
+    Task {
+      // macOS selects the whole text when the field gets the focus
+      if self.name.hasPrefix(base) {
+        self.selection = TextSelection(range: self.name.startIndex..<self.name.index(
+          self.name.startIndex, offsetBy: base.count))
+      }
+    }
   }
 }
 

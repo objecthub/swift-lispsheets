@@ -354,7 +354,8 @@ formula bar and in other text fields, the commands apply to the text.
 - **Assets.** An asset that the workbook already has is not stored again. If another one has the
   same name, the new one gets a number, and the pasted formulas refer to it. Undo also removes
   the asset. Clearing the cell does not, since programs may use it.
-- **Image files** can also be dropped onto a cell, or chosen with Insert Image. Other files cannot be
+- **Image files** can also be dropped onto a cell, or chosen with Insert Image. An image can also be
+  dragged from the panel Assets; the cell then gets the formula that loads it. Other files cannot be
   dropped onto cells; they are imported as tables in the panel Tables.
 - **Sizes.** Columns and rows do not grow when an image is pasted. A double-click on the border
   between two names fits them to the image.
@@ -481,11 +482,14 @@ one undo step.
   and stay when their last file is moved or deleted. A folder and a file cannot have the same path.
 - **Adding.** Files and folders can be chosen or dropped onto a folder of the list. Hidden files are
   left out. If another file has the same name, the new one gets a number.
-- **Renaming and moving.** The user can change the whole name, including the extension, and drag
-  files and folders to other folders. Formulas follow if the name is a literal argument of
+- **Renaming and moving.** The user edits the name in the list, including the extension, and drags
+  files and folders to other folders. What is dropped onto a file gets into its folder. Formulas follow if the name is a literal argument of
   `image-asset` or `read-asset`, and so do tables, which keep their file type. The text of programs
   does not change, since the app cannot know what a name means there. It shows where the old name
   still appears in quotes. Change handlers are not called.
+- **Duplicating** copies a file, or a folder with everything in it, in the same folder. The copy gets
+  a number.
+- **Copy File Path** copies the name with its folders, as `image-asset` and `read-asset` expect it.
 - **Replacing.** A file can get new content under its old name. What uses it is computed again.
 - **Deleting.** If the workbook uses the file, the app lists the places and asks first. The user can
   still delete it; formulas and tables that use it then fail.

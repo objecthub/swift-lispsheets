@@ -78,6 +78,7 @@ final class WorkbookModel {
     case duplicateAsset(String)
     case assetIsNoFolder(String)
     case folderInItself
+    case assetOfOtherWorkbook
     case cutNeedsPaste
 
     var errorDescription: String? {
@@ -131,6 +132,9 @@ final class WorkbookModel {
           return "“\(name)” is a file and cannot contain other files."
         case .folderInItself:
           return "A folder cannot be moved into itself."
+        case .assetOfOtherWorkbook:
+          return "This file belongs to another workbook. Export it there, and add the exported " +
+            "file here."
         case .cutNeedsPaste:
           return "Cells that were cut can only be moved with Paste. Copy them to use Paste Special."
       }
@@ -268,6 +272,9 @@ final class WorkbookModel {
 
   /// Formulas that the user stopped
   private var stopped: [SheetID: Set<CellPosition>] = [:]
+
+  /// Tells apart the models of open workbooks, e.g. when the user drags an asset
+  let id = UUID()
 
   /// Changes are registered here, so that the user can undo them
   @ObservationIgnored weak var undoManager: UndoManager? = nil
@@ -1604,11 +1611,7 @@ final class WorkbookModel {
     guard !workbook.assets.contains(newPath) else {
       throw ModelError.duplicateAsset(newPath)
     }
-    let depth = path.split(separator: "/").count
-    let moved = { (old: String) -> String in
-      ([newPath] + old.split(separator: "/").dropFirst(depth).map { String($0) })
-        .joined(separator: "/")
-    }
+    let moved = { AssetCatalog.path($0, movedFrom: path, to: newPath) }
     for folder in folders {
       workbook.assets.addFolder(moved(folder))
     }
@@ -1628,6 +1631,36 @@ final class WorkbookModel {
     }
     // If only the case has changed, the old names are still valid
     return self.uses(ofAssets: entries.map(\.name).filter { workbook.assets[$0] == nil })
+  }
+
+  /// Copies an asset, or a folder with everything in it, in the same folder. The copy gets a
+  /// number. Returns its path.
+  @discardableResult
+  func duplicateAsset(at path: String) throws -> String {
+    var catalog = self.workbook.assets
+    guard catalog.contains(path) else {
+      throw ModelError.unknownAsset(path)
+    }
+    let isFolder = catalog.hasFolder(path)
+    let newPath = path.unusedName(hasExtension: !isFolder) { catalog.contains($0) }
+    for folder in catalog.folders(at: path) {
+      catalog.addFolder(AssetCatalog.path(folder, movedFrom: path, to: newPath))
+    }
+    for entry in catalog.entries(at: path) {
+      let name = AssetCatalog.path(entry.name, movedFrom: path, to: newPath)
+      catalog.set(self.assets.add(try self.assets.data(ofAsset: entry.name), name: name))
+    }
+    self.change(isFolder ? "Duplicate Folder" : "Duplicate File") { $0.assets = catalog }
+    return newPath
+  }
+
+  /// Enters the formula into a cell that loads an image from the assets.
+  func insertImage(ofAsset name: String, at pos: CellPosition, sheet id: SheetID) throws {
+    guard let entry = self.workbook.assets[name],
+          ImageFile(try self.assets.data(ofAsset: entry.name), name: nil) != nil else {
+      throw ModelError.noImages
+    }
+    try self.setContent(AssetReference.formula(forImage: entry.name), at: pos, sheet: id)
   }
 
   /// Replaces the data of an asset. What uses the asset is computed again.

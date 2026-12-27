@@ -49,6 +49,15 @@ enum CellClipboard {
     #endif
   }
 
+  static func write(text: String) {
+    #if os(macOS)
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+    #else
+    UIPasteboard.general.string = text
+    #endif
+  }
+
   /// Returns nil if there is nothing that cells can contain.
   static func read() -> Content? {
     #if os(macOS)

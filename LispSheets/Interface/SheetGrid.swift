@@ -30,7 +30,7 @@ struct SheetGrid: View {
   /// Called when the user chooses an item of the menu of cells, which are then selected
   let perform: (CellAction, GridSelection) -> Void
 
-  /// Called when the user drops files or images onto a cell
+  /// Called when the user drops files, images or an asset onto a cell
   let drop: ([NSItemProvider], CellPosition) -> Void
 
   /// The cell over which something is dragged
@@ -587,10 +587,10 @@ struct SheetGrid: View {
 }
 
 ///
-/// Finds the cell onto which files or images are dropped
+/// Finds the cell onto which files, images or an asset are dropped
 ///
 private struct CellDrop: DropDelegate {
-  static let types: [UTType] = [.fileURL, .image]
+  static let types: [UTType] = [.lispSheetsAsset, .fileURL, .image]
 
   let geometry: GridGeometry
   let isEditable: Bool

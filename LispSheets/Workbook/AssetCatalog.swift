@@ -127,6 +127,13 @@ nonisolated struct AssetCatalog: Hashable, Sendable {
     return folder.isEmpty ? name : folder + "/" + name
   }
 
+  /// Returns the path that `path` gets if `old`, which is the same or a folder around it, becomes
+  /// `new`.
+  static func path(_ path: String, movedFrom old: String, to new: String) -> String {
+    let rest = path.split(separator: "/").dropFirst(old.split(separator: "/").count)
+    return ([new] + rest.map { String($0) }).joined(separator: "/")
+  }
+
   /// Is `path` the same as `folder`, or something in this folder?
   static func isPath(_ path: String, in folder: String) -> Bool {
     let (key, folderKey) = (self.key(path), self.key(folder))
@@ -219,10 +226,10 @@ nonisolated extension AssetCatalog {
 
 nonisolated extension String {
 
-  /// Appends a number, before the extension, if the name is used.
-  func unusedName(isUsed: (String) -> Bool) -> String {
-    let fileExtension = (self as NSString).pathExtension
-    let base = (self as NSString).deletingPathExtension
+  /// Appends a number, before the extension, if the name is used. Folders have no extension.
+  func unusedName(hasExtension: Bool = true, isUsed: (String) -> Bool) -> String {
+    let fileExtension = hasExtension ? (self as NSString).pathExtension : ""
+    let base = hasExtension ? (self as NSString).deletingPathExtension : self
     var (result, number) = (self, 2)
     while isUsed(result) {
       result = "\(base)\(number)" + (fileExtension.isEmpty ? "" : "." + fileExtension)

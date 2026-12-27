@@ -244,6 +244,43 @@ struct AssetTests {
     #expect(try self.text("A1", model) == "abc")
   }
 
+  @Test func duplicatesFilesAndFolders() async throws {
+    let model = try await self.makeModel(
+      files: [self.file("v1.2/a.txt"), self.file("v1.2/In/b.txt", "x"),
+              ImportedFile(path: "v1.2/Empty", data: nil)])
+    let original = model.workbook
+    #expect(try model.duplicateAsset(at: "v1.2/a.txt") == "v1.2/a2.txt")
+    #expect(try model.assets.data(ofAsset: "v1.2/a2.txt") == Data("abc".utf8))
+    #expect(self.undoManager.undoActionName == "Duplicate File")
+    await self.undo(model)
+    #expect(model.workbook == original)
+    #expect(try model.duplicateAsset(at: "v1.2") == "v1.22")
+    #expect(model.workbook.assets.folders ==
+              ["v1.2", "v1.2/Empty", "v1.2/In", "v1.22", "v1.22/Empty", "v1.22/In"])
+    #expect(try model.assets.data(ofAsset: "v1.22/In/b.txt") == Data("x".utf8))
+    #expect(throws: WorkbookModel.ModelError.unknownAsset("x")) {
+      try model.duplicateAsset(at: "x")
+    }
+  }
+
+  @Test func insertsImagesOfAssets() async throws {
+    let png = try #require(Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ" +
+                                  "AAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="))
+    let model = try await self.makeModel(
+      files: [ImportedFile(path: "Images/a.png", data: png), self.file("a.txt")])
+    let sheet = model.workbook.sheets[0].id
+    let pos = try self.position("B2")
+    try model.insertImage(ofAsset: "Images/a.png", at: pos, sheet: sheet)
+    await model.waitUntilIdle()
+    #expect(try self.input("B2", model) == "=image-asset(\"Images/a.png\")")
+    #expect(model.state(of: pos, sheet: sheet)?.error == nil)
+    #expect(throws: WorkbookModel.ModelError.noImages) {
+      try model.insertImage(ofAsset: "a.txt", at: pos, sheet: sheet)
+    }
+    await self.undo(model)
+    #expect(try self.input("B2", model) == nil)
+  }
+
   @Test func findsNamesInQuotes() {
     let keys: Set<String> = [AssetCatalog.key("Images/a.png"), AssetCatalog.key("x\"y.txt")]
     let isMentioned = { AssetReference.isMentioned(keys, in: $0) }

@@ -70,6 +70,10 @@ struct WorkbookView: View {
     case program
     /// A text field of the format
     case format
+    /// The list of the assets
+    case assets
+    /// The name of an asset in this list
+    case assetName
   }
 
   /// What is shown at the side
@@ -343,9 +347,11 @@ struct WorkbookView: View {
               self.panel = nil
             }
           }
-        }) {
+        }, close: {
           self.panel = nil
-        }
+        }, commit: {
+          _ = self.commit(takesFocus: false)
+        }, focus: self.$focus)
       case .format:
         if let sheet = self.sheet {
           FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
@@ -628,7 +634,7 @@ struct WorkbookView: View {
     switch self.focus {
       case .formula:
         self.moveCursorToEnd()
-      case .program, .format:
+      case .program, .format, .assets, .assetName:
         _ = self.commit(takesFocus: false)
       case .grid:
         break
@@ -653,6 +659,12 @@ struct WorkbookView: View {
 
   /// Does something cover the workbook that needs the focus?
   private var isPresenting: Bool {
+    #if os(macOS)
+    // Dialogs of the panels
+    if let window = NSApp.keyWindow, window.isSheet || window.attachedSheet != nil {
+      return true
+    }
+    #endif
     return self.namesSheet || self.reviewsCode || self.error != nil ||
       self.model.commandError != nil
   }
@@ -852,9 +864,17 @@ struct WorkbookView: View {
     }, drop: { providers, pos in
       if self.commit() {
         self.cellInput.selections[sheet.id] = GridSelection(pos)
-        let files = DroppedItems.files(providers)
-        self.insertImages {
-          try await files.value
+        if let asset = DroppedItems.asset(providers) {
+          self.perform {
+            if let asset = try await asset.value?.checked(for: self.model) {
+              try self.model.insertImage(ofAsset: asset.path, at: pos, sheet: sheet.id)
+            }
+          }
+        } else {
+          let files = DroppedItems.files(providers)
+          self.insertImages {
+            try await files.value
+          }
         }
       }
     })

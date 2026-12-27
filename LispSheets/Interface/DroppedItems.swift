@@ -3,8 +3,29 @@
 //  LispSheets
 //
 
-import Foundation
+import SwiftUI
 import UniformTypeIdentifiers
+
+///
+/// An asset or a folder that the user drags from the list of the assets
+///
+struct DraggedAsset: Codable, Transferable {
+  /// Identifies the model of the workbook
+  let workbook: UUID
+  let path: String
+
+  static var transferRepresentation: some TransferRepresentation {
+    CodableRepresentation(contentType: .lispSheetsAsset).visibility(.ownProcess)
+  }
+
+  /// Fails if the asset belongs to another workbook.
+  func checked(for model: WorkbookModel) throws -> DraggedAsset {
+    guard self.workbook == model.id else {
+      throw WorkbookModel.ModelError.assetOfOtherWorkbook
+    }
+    return self
+  }
+}
 
 ///
 /// What the user drops onto the cells or onto the list of the assets. These functions have to be
@@ -12,6 +33,20 @@ import UniformTypeIdentifiers
 /// they start to load everything at once, and return a task for the result.
 ///
 enum DroppedItems {
+
+  /// Returns nil if no asset was dropped.
+  static func asset(_ providers: [NSItemProvider]) -> Task<DraggedAsset?, Never>? {
+    let type = UTType.lispSheetsAsset
+    guard let provider = providers.first(where: {
+      $0.hasItemConformingToTypeIdentifier(type.identifier)
+    }) else {
+      return nil
+    }
+    let data = self.data(of: provider, type)
+    return Task {
+      await data.value.flatMap { try? JSONDecoder().decode(DraggedAsset.self, from: $0) }
+    }
+  }
 
   /// Reads the dropped files and folders. Images from apps that provide no file get a name.
   static func files(_ providers: [NSItemProvider]) -> Task<[ImportedFile], Error> {
@@ -29,7 +64,7 @@ enum DroppedItems {
     }
   }
 
-  static func data(of provider: NSItemProvider, _ type: UTType) -> Task<Data?, Never> {
+  private static func data(of provider: NSItemProvider, _ type: UTType) -> Task<Data?, Never> {
     return Task.immediate {
       await withCheckedContinuation { continuation in
         _ = provider.loadDataRepresentation(for: type) { data, _ in
