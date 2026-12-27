@@ -265,6 +265,32 @@ nonisolated final class EngineSheet: CSSheet {
     return invalidated
   }
 
+  /// Does the same without going through all formulas. `index` has to contain the formulas of this
+  /// sheet, whose results must not have changed since it was made, except that some are pending.
+  func invalidate(dependingOn changes: EngineChanges,
+                  index: FormulaIndex) -> Set<CellPosition> {
+    var invalidated: Set<CellPosition> = []
+    for pos in index.takeFormulas(dependingOn: changes) {
+      if case .formula(let formula, .some) = self.contents[pos] {
+        self.contents[pos] = .formula(formula, nil)
+        invalidated.insert(pos)
+      }
+    }
+    self.changed.formUnion(invalidated)
+    return invalidated
+  }
+
+  /// Returns an index of the formulas that have results.
+  func makeIndex() -> FormulaIndex {
+    let index = FormulaIndex()
+    for (pos, content) in self.contents {
+      if case .formula(_, .some(let result)) = content {
+        index.add(pos, dependencies: result.dependencies)
+      }
+    }
+    return index
+  }
+
   // MARK: - Tables
 
   func table(_ name: String) -> EngineTable? {
@@ -489,7 +515,7 @@ nonisolated struct CellState: Hashable, Sendable {
 /// Cells and tables that have changed
 ///
 nonisolated struct EngineChanges {
-  private var cells: [ObjectIdentifier: Set<CellPosition>] = [:]
+  fileprivate private(set) var cells: [ObjectIdentifier: Set<CellPosition>] = [:]
   private var tables: [ObjectIdentifier: Set<String>] = [:]
 
   var isEmpty: Bool {
@@ -521,5 +547,78 @@ nonisolated struct EngineChanges {
           dependency.includes(sheet: dependency.sheet, column: $0.column, row: $0.row)
         } ?? false
     }
+  }
+}
+
+///
+/// Finds the formulas of a sheet that have read something. It is only used while the changes of an
+/// edit spread along a chain of formulas, such as a running total: going through all formulas for
+/// each step would take long.
+///
+nonisolated final class FormulaIndex {
+
+  /// The number of rows for which ranges are kept together
+  private static let blockSize = 64
+
+  /// Ranges that extend over more blocks are not kept by blocks.
+  private static let maxBlocks = 4
+
+  /// The dependencies on a sheet
+  private struct Readers {
+    /// The formulas that have read a cell
+    var cells: [CellPosition: [CellPosition]] = [:]
+    /// The ranges with rows of a block, and the formulas that have read them
+    var ranges: [Int: [(range: CSDependency, formula: CellPosition)]] = [:]
+  }
+
+  private var readers: [ObjectIdentifier: Readers] = [:]
+
+  /// The formulas that have read tables, long ranges, or whole columns. Often, many formulas read
+  /// the same ones.
+  private var others: [CSDependency: [CellPosition]] = [:]
+
+  func add<Dependencies: Sequence<CSDependency>>(_ formula: CellPosition,
+                                                 dependencies: Dependencies) {
+    for dependency in dependencies {
+      let sheet = ObjectIdentifier(dependency.sheet)
+      switch dependency {
+        case .cell(_, let column, let row):
+          self.readers[sheet, default: Readers()]
+            .cells[CellPosition(column: column, row: row), default: []].append(formula)
+        case .range(_, _, .some(let first), _, .some(let last))
+            where last / FormulaIndex.blockSize - first / FormulaIndex.blockSize <
+                    FormulaIndex.maxBlocks && first <= last:
+          for block in (first / FormulaIndex.blockSize)...(last / FormulaIndex.blockSize) {
+            self.readers[sheet, default: Readers()]
+              .ranges[block, default: []].append((dependency, formula))
+          }
+        case .range, .table:
+          self.others[dependency, default: []].append(formula)
+      }
+    }
+  }
+
+  /// Returns the formulas that have read something of `changes`. It may return them again for later
+  /// changes, but not always.
+  func takeFormulas(dependingOn changes: EngineChanges) -> Set<CellPosition> {
+    var formulas: Set<CellPosition> = []
+    for (sheet, positions) in changes.cells {
+      guard let readers = self.readers[sheet] else {
+        continue
+      }
+      for pos in positions {
+        formulas.formUnion(readers.cells[pos] ?? [])
+        for (range, formula) in readers.ranges[pos.row / FormulaIndex.blockSize] ?? []
+            where range.includes(sheet: range.sheet, column: pos.column, row: pos.row) {
+          formulas.insert(formula)
+        }
+      }
+    }
+    for (dependency, readers) in self.others where changes.affect(dependency) {
+      formulas.formUnion(readers)
+      // All of them are pending now
+      self.others[dependency] = nil
+    }
+    return formulas
   }
 }

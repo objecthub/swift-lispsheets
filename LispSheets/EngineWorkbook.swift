@@ -469,12 +469,22 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     self.invalidate(changes)
   }
 
+  /// The number of steps for which it is faster to go through all formulas than to index them
+  private static let maxStepsWithoutIndex = 3
+
   private func invalidate(_ changes: EngineChanges) {
     var changes = changes
+    var step = 0
+    var indices: [FormulaIndex] = []
     while !changes.isEmpty {
+      step += 1
+      if step == EngineWorkbook.maxStepsWithoutIndex + 1 {
+        indices = self.sheets.map { $0.makeIndex() }
+      }
       var next = EngineChanges()
-      for sheet in self.sheets {
-        next.add(sheet.invalidate(dependingOn: changes), of: sheet)
+      for (index, sheet) in self.sheets.enumerated() {
+        next.add(indices.isEmpty ? sheet.invalidate(dependingOn: changes) :
+                   sheet.invalidate(dependingOn: changes, index: indices[index]), of: sheet)
         for table in sheet.tables where table.dependencies.contains(where: { changes.affect($0) }) {
           if self.refreshesTables || table.definition.source.isRegion {
             table.invalidate()
