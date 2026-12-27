@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 ///
 /// The content of a document window
@@ -851,8 +852,9 @@ struct WorkbookView: View {
     }, drop: { providers, pos in
       if self.commit() {
         self.cellInput.selections[sheet.id] = GridSelection(pos)
+        let files = DroppedItems.files(providers)
         self.insertImages {
-          try await DroppedItems.files(providers)
+          try await files.value
         }
       }
     })

@@ -56,6 +56,17 @@ struct AssetTests {
     await model.waitUntilIdle()
   }
 
+  /// Makes a change that is an undo step of its own. Otherwise, all changes are one step until the
+  /// run loop of the app gets the next event.
+  private func step(_ change: () throws -> Void) rethrows {
+    self.undoManager.groupsByEvent = false
+    self.undoManager.beginUndoGrouping()
+    defer {
+      self.undoManager.endUndoGrouping()
+    }
+    try change()
+  }
+
   private static let read = "=utf8->string(read-asset(\"a.txt\"))"
 
   // MARK: - Folders
@@ -139,10 +150,14 @@ struct AssetTests {
   @Test func formulasFollowReplacedAndDeletedAssets() async throws {
     let model = try await self.makeModel(["A1": AssetTests.read], files: [self.file("a.txt")])
     #expect(try self.text("A1", model) == "abc")
-    try model.replaceAsset("a.txt", with: Data("def".utf8))
+    try self.step {
+      try model.replaceAsset("a.txt", with: Data("def".utf8))
+    }
     await model.waitUntilIdle()
     #expect(try self.text("A1", model) == "def")
-    try model.removeAsset(at: "a.txt")
+    try self.step {
+      try model.removeAsset(at: "a.txt")
+    }
     await model.waitUntilIdle()
     #expect(try self.text("A1", model) == nil)
     await self.undo(model)
@@ -161,11 +176,16 @@ struct AssetTests {
        "A3": "=string-append(\"a.txt\", \"\")", "A4": "=sum(self.sales.n)", "A5": "'\"a.txt\""],
       initializer: initializer, files: [self.file("a.txt")])
     let sheet = model.workbook.sheets[0].id
-    let table = try model.importTable(from: Data("n\n1\n2\n".utf8), fileName: "sales.csv",
-                                      toSheet: sheet)
+    try self.step {
+      try model.importTable(from: Data("n\n1\n2\n".utf8), fileName: "sales.csv", toSheet: sheet)
+    }
+    let table = try #require(model.workbook.sheets[0].tables.first?.id)
     await model.waitUntilIdle()
     let original = model.workbook
-    let uses = try model.moveAsset(at: "a.txt", to: "Texts/b.md")
+    var uses: [AssetUse] = []
+    try self.step {
+      uses = try model.moveAsset(at: "a.txt", to: "Texts/b.md")
+    }
     await model.waitUntilIdle()
     #expect(self.undoManager.undoActionName == "Move File")
     #expect(try self.input("A1", model) == "=utf8->string(read-asset(\"Texts/b.md\"))")
@@ -181,7 +201,9 @@ struct AssetTests {
     #expect(try self.text("A1", model) == "abc")
 
     // The table stays a CSV table even if the extension changes
-    try model.moveAsset(at: "sales.csv", to: "sales.txt")
+    try self.step {
+      try model.moveAsset(at: "sales.csv", to: "sales.txt")
+    }
     await model.waitUntilIdle()
     #expect(self.undoManager.undoActionName == "Rename File")
     #expect(model.workbook.sheets[0].tables[0].source == .csv(asset: "sales.txt"))

@@ -25,13 +25,32 @@ struct AssetsView: View {
     case rename(AssetNode)
     /// Moves something into a new folder
     case newFolderFor(AssetNode)
+
+    var title: LocalizedStringKey {
+      if case .rename = self {
+        return "Rename"
+      }
+      return "New Folder"
+    }
+
+    /// The name that the user changes
+    var name: String {
+      if case .rename(let node) = self {
+        return node.name
+      }
+      return ""
+    }
   }
 
   /// An asset or a folder that is dragged within the list
-  private struct DraggedAsset: Codable {
+  private struct DraggedAsset: Codable, Transferable {
     /// Identifies the list
     let list: UUID
     let path: String
+
+    static var transferRepresentation: some TransferRepresentation {
+      CodableRepresentation(contentType: .lispSheetsAsset).visibility(.ownProcess)
+    }
   }
 
   #if os(iOS)
@@ -47,7 +66,6 @@ struct AssetsView: View {
   @State private var replaced: String? = nil
   @State private var exported: AssetExport? = nil
   @State private var naming: Naming? = nil
-  @State private var name = ""
   /// What the user wants to delete although it is used
   @State private var deleted: (node: AssetNode, uses: [AssetUse])? = nil
   /// Where the old name of a renamed asset is still mentioned
@@ -85,7 +103,7 @@ struct AssetsView: View {
         Spacer()
         Menu("Add or Change", systemImage: "ellipsis.circle") {
           Button("New Folder…", systemImage: "folder.badge.plus") {
-            self.startNaming(.newFolder(in: self.targetFolder), name: "")
+            self.naming = .newFolder(in: self.targetFolder)
           }
           .disabled(!self.isEditable)
           if let selected {
@@ -117,17 +135,14 @@ struct AssetsView: View {
         self.error = error.localizedDescription
       }
     }
-    .alert(self.namingTitle, isPresented: Binding(get: { self.naming != nil },
-                                                  set: { _ in self.naming = nil })) {
-      TextField("Name", text: self.$name)
-      Button("Cancel", role: .cancel) {}
-      Button("OK") {
-        // The alert sets `naming` to nil
-        if let naming = self.naming {
-          self.finish(naming, self.name)
+    .background {
+      if let naming = self.naming {
+        NameAlert(title: naming.title, name: naming.name) { name in
+          self.finish(naming, name)
+        } close: {
+          self.naming = nil
         }
       }
-      .disabled(self.name.allSatisfy(\.isWhitespace))
     }
     .alert("“\(self.deleted?.node.name ?? "")” is used.",
            isPresented: Binding(get: { self.deleted != nil }, set: { _ in self.deleted = nil }),
@@ -169,8 +184,16 @@ struct AssetsView: View {
           Text("Assets are files that belong to the workbook. Drop files here to add them.")
         }
       } else {
-        List(nodes, children: \.children, selection: self.$selectedID) { node in
-          self.row(node)
+        List(selection: self.$selectedID) {
+          ForEach(nodes) { node in
+            OutlineGroup(node, children: \.children) { node in
+              self.row(node)
+            }
+          }
+          // The list does not pass on what is dropped next to its rows
+          .onInsert(of: self.dropTypes) { _, providers in
+            _ = self.drop(providers, into: "")
+          }
         }
         #if os(iOS)
         .listStyle(.plain)
@@ -193,7 +216,7 @@ struct AssetsView: View {
         .truncationMode(.middle)
       Spacer()
       if let size = node.entry?.size {
-        Text(size, format: .byteCount(style: .file))
+        Text(Int64(size), format: .byteCount(style: .file))
           .font(.caption)
           .foregroundStyle(.secondary)
       }
@@ -206,9 +229,7 @@ struct AssetsView: View {
       }
     }
     .accessibilityElement(children: .combine)
-    .onDrag {
-      self.itemProvider(for: node)
-    }
+    .draggable(DraggedAsset(list: self.listID, path: node.path))
     .onDrop(of: self.dropTypes, isTargeted: Binding {
       self.targetID == node.id
     } set: { isTargeted in
@@ -239,24 +260,15 @@ struct AssetsView: View {
     return self.isEditable ? [.lispSheetsAsset, .fileURL, .data] : []
   }
 
-  private func itemProvider(for node: AssetNode) -> NSItemProvider {
-    let provider = NSItemProvider()
-    let data = try? JSONEncoder().encode(DraggedAsset(list: self.listID, path: node.path))
-    provider.registerDataRepresentation(for: .lispSheetsAsset, visibility: .ownProcess) { load in
-      load(data, nil)
-      return nil
-    }
-    return provider
-  }
-
   private func drop(_ providers: [NSItemProvider], into folder: String) -> Bool {
     self.targetID = nil
     let type = UTType.lispSheetsAsset
     if let provider = providers.first(where: {
       $0.hasItemConformingToTypeIdentifier(type.identifier)
     }) {
+      let data = DroppedItems.data(of: provider, type)
       self.perform {
-        guard let data = await DroppedItems.data(of: provider, type),
+        guard let data = await data.value,
               let dragged = try? JSONDecoder().decode(DraggedAsset.self, from: data),
               // Another workbook has other assets
               dragged.list == self.listID,
@@ -266,8 +278,9 @@ struct AssetsView: View {
         try self.move(node, to: folder)
       }
     } else {
+      let files = DroppedItems.files(providers)
       self.perform {
-        self.add(try await DroppedItems.files(providers), to: folder)
+        self.add(try await files.value, to: folder)
       }
     }
     return true
@@ -279,7 +292,7 @@ struct AssetsView: View {
   private func menu(for node: AssetNode) -> some View {
     Group {
       Button("Rename…", systemImage: "pencil") {
-        self.startNaming(.rename(node), name: node.name)
+        self.naming = .rename(node)
       }
       Menu("Move to", systemImage: "folder") {
         let folder = AssetCatalog.key(AssetCatalog.folder(of: node.path))
@@ -303,7 +316,7 @@ struct AssetsView: View {
         }
         Divider()
         Button("New Folder…") {
-          self.startNaming(.newFolderFor(node), name: "")
+          self.naming = .newFolderFor(node)
         }
       }
       if !node.isFolder {
@@ -327,18 +340,6 @@ struct AssetsView: View {
       self.delete(node)
     }
     .disabled(!self.isEditable)
-  }
-
-  private func startNaming(_ naming: Naming, name: String) {
-    self.name = name
-    self.naming = naming
-  }
-
-  private var namingTitle: LocalizedStringKey {
-    if case .rename = self.naming {
-      return "Rename"
-    }
-    return "New Folder"
   }
 
   private func finish(_ naming: Naming, _ name: String) {
@@ -419,6 +420,39 @@ struct AssetsView: View {
 }
 
 ///
+/// Asks for a name. This is a view of its own, since the text field of an alert does not always
+/// show a name that changes at the same time as the alert opens.
+///
+private struct NameAlert: View {
+  let title: LocalizedStringKey
+  @State var name: String
+  let finish: (String) -> Void
+  let close: () -> Void
+
+  @State private var isPresented = false
+
+  var body: some View {
+    Color.clear
+      .onAppear {
+        self.isPresented = true
+      }
+      .onChange(of: self.isPresented) {
+        if !self.isPresented {
+          self.close()
+        }
+      }
+      .alert(self.title, isPresented: self.$isPresented) {
+        TextField("Name", text: self.$name)
+        Button("Cancel", role: .cancel) {}
+        Button("OK") {
+          self.finish(self.name)
+        }
+        .disabled(self.name.allSatisfy(\.isWhitespace))
+      }
+  }
+}
+
+///
 /// The selected asset: a picture if it is an image, and where the workbook uses it
 ///
 private struct AssetDetails: View {
@@ -438,8 +472,9 @@ private struct AssetDetails: View {
   /// Nil until they are known
   @State private var uses: [AssetUse]? = nil
 
+  /// The functions of this view must not capture the workbook. Otherwise, SwiftUI compares all
+  /// cells with the previous ones after each edit.
   var body: some View {
-    let workbook = self.model.workbook
     VStack(alignment: .leading, spacing: 6) {
       if self.node.entry != nil && AssetIcon.isImage(self.node) {
         AssetIcon(node: self.node, size: 120, model: self.model)
@@ -460,11 +495,11 @@ private struct AssetDetails: View {
                   Button {
                     self.select(sheet, pos)
                   } label: {
-                    Text(verbatim: workbook.title(of: use))
+                    Text(verbatim: self.model.workbook.title(of: use))
                   }
                   .buttonStyle(.borderless)
                 } else {
-                  Text(verbatim: workbook.title(of: use))
+                  Text(verbatim: self.model.workbook.title(of: use))
                 }
               }
               if uses.count > AssetDetails.maxCount {
@@ -480,6 +515,14 @@ private struct AssetDetails: View {
       }
     }
     .task(id: Version(node: self.node, workbook: self.model.version)) {
+      // The search goes through all formulas, so it waits until the user pauses with editing
+      if self.uses != nil {
+        try? await Task.sleep(for: .milliseconds(500))
+        if Task.isCancelled {
+          return
+        }
+      }
+      let workbook = self.model.workbook
       let names = workbook.assets.entries(at: self.node.path).map(\.name)
       let assets = self.model.assets
       let uses = await Task.detached {
