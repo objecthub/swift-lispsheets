@@ -30,6 +30,10 @@ struct AssetsView: View {
   @State private var selectedID: String? = nil
   /// The folders whose content is visible
   @State private var expandedIDs: Set<String> = []
+  /// The folder that is being opened or closed
+  @State private var sliding: SlidingFolder? = nil
+  /// Identifies the stack with the rows
+  @State private var stackID = 0
   /// The row over which something is dragged
   @State private var targetID: String? = nil
   /// Is something dragged over the space next to the rows?
@@ -152,20 +156,32 @@ struct AssetsView: View {
           Text("Assets are files that belong to the workbook. Drop files here to add them.")
         }
       } else {
-        let rows = self.rows(for: nodes)
+        let rows = self.rows(for: nodes, in: self.expandedIDs)
         ScrollViewReader { proxy in
           ScrollView {
             LazyVStack(spacing: 0) {
-              AssetTree(nodes: nodes, depth: 0, expandedIDs: self.expandedIDs) { node, depth in
-                self.row(node, depth: depth)
+              ForEach(self.items(for: nodes)) { item in
+                switch item {
+                  case .row(let node, let depth):
+                    self.row(node, depth: depth)
+                  case .content(let folder, let rows):
+                    self.content(rows, isVisible: self.expandedIDs.contains(folder.id))
+                }
               }
             }
+            .id(self.stackID)
             // There is always some space for clicks and drops that mean the top level
             .padding(.bottom, 32)
           }
+          .onChange(of: self.sliding) {
+            self.slide()
+          }
           .onChange(of: self.selectedID) {
             if let id = self.selectedID {
-              proxy.scrollTo(AssetRowID(node: id))
+              // The list has to know the row first
+              Task {
+                proxy.scrollTo(id)
+              }
             }
           }
         }
@@ -175,12 +191,12 @@ struct AssetsView: View {
         .focused(self.$focus, equals: .assets)
         .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
                     phases: [.down, .repeat]) { press in
-          self.moveSelection(with: press.key, in: rows)
+          self.moveSelection(with: press.key, in: rows.map(\.node))
           return .handled
         }
         .onKeyPress(keys: [.return, .delete, .deleteForward, "\u{7F}"]) { press in
           guard self.isEditable, self.renamedID == nil,
-                let node = rows.first(where: { $0.id == self.selectedID }) else {
+                let node = rows.first(where: { $0.node.id == self.selectedID })?.node else {
             return .ignored
           }
           if press.key == .return {
@@ -240,18 +256,98 @@ struct AssetsView: View {
       if let id = self.targetID, assets.hasFolder(id) {
         try? await Task.sleep(for: .seconds(1))
         if !Task.isCancelled {
-          withAnimation {
-            _ = self.expandedIDs.insert(id)
-          }
+          self.setExpanded(id, true)
         }
       }
     }
   }
 
-  /// The assets and folders that are visible, from top to bottom
-  private func rows(for nodes: [AssetNode]) -> [AssetNode] {
+  /// The assets and folders that are visible, with the number of folders around them
+  private func rows(for nodes: [AssetNode], in expandedIDs: Set<String>,
+                    depth: Int = 0) -> [(node: AssetNode, depth: Int)] {
     return nodes.flatMap { node in
-      [node] + self.rows(for: self.expandedIDs.contains(node.id) ? node.children ?? [] : [])
+      let children = expandedIDs.contains(node.id) ? node.children ?? [] : []
+      return [(node, depth)] + self.rows(for: children, in: expandedIDs, depth: depth + 1)
+    }
+  }
+
+  /// The number of rows that move when a folder is opened or closed. Nobody sees more of them, but
+  /// they would take time.
+  private static let maxSlidingCount = 60
+
+  /// The items of the list: the visible rows. While a folder is opened or closed, its content is a
+  /// single item.
+  private func items(for nodes: [AssetNode]) -> [AssetItem] {
+    guard let sliding = self.sliding else {
+      return self.rows(for: nodes, in: self.expandedIDs).map { .row($0.node, depth: $0.depth) }
+    }
+    return self.rows(for: nodes, in: self.expandedIDs.subtracting([sliding.id])).flatMap { row in
+      let item = AssetItem.row(row.node, depth: row.depth)
+      guard row.node.id == sliding.id else {
+        return [item]
+      }
+      let rows = self.rows(for: row.node.children ?? [], in: self.expandedIDs, depth: row.depth + 1)
+      return [item, .content(sliding, Array(rows.prefix(AssetsView.maxSlidingCount)))]
+    }
+  }
+
+  /// The content of a folder that is being opened or closed. It slides out of the row of the
+  /// folder, or below it. The views in a lazy stack cannot do this together.
+  private func content(_ rows: [(node: AssetNode, depth: Int)], isVisible: Bool) -> some View {
+    VStack(spacing: 0) {
+      if isVisible {
+        VStack(spacing: 0) {
+          ForEach(rows, id: \.node.id) { node, depth in
+            self.row(node, depth: depth)
+          }
+        }
+        .transition(.move(edge: .top))
+      }
+    }
+    // Without content, the stack would not have a width, and cut off the rows at the sides
+    .frame(maxWidth: .infinity)
+    .clipped()
+    // The part that is cut off would otherwise get clicks on the rows above
+    .allowsHitTesting(false)
+  }
+
+  /// Opens or closes a folder. Without `isExpanded`, this depends on whether it is open.
+  private func setExpanded(_ id: String, _ isExpanded: Bool? = nil) {
+    // With quick clicks, the previous change may not have started yet
+    if let sliding = self.sliding {
+      self.update(sliding)
+    }
+    let wasExpanded = self.expandedIDs.contains(id)
+    if isExpanded != wasExpanded {
+      self.sliding = SlidingFolder(id: id, isExpanded: !wasExpanded)
+    }
+  }
+
+  private func update(_ folder: SlidingFolder) {
+    if folder.isExpanded {
+      self.expandedIDs.insert(folder.id)
+    } else {
+      self.expandedIDs.remove(folder.id)
+    }
+  }
+
+  /// This is called when the content of a folder that is being opened or closed is a single item.
+  private func slide() {
+    guard let sliding = self.sliding else {
+      return
+    }
+    withAnimation {
+      self.update(sliding)
+    } completion: {
+      if self.sliding == sliding {
+        self.sliding = nil
+        // A lazy stack estimates its height from the views it has had. The content of the folder
+        // was a single, high view.
+        let nodes = self.model.workbook.assets.tree
+        if self.rows(for: nodes, in: self.expandedIDs).count > AssetsView.maxSlidingCount {
+          self.stackID += 1
+        }
+      }
     }
   }
 
@@ -345,9 +441,7 @@ struct AssetsView: View {
     #endif
     if node.isFolder {
       Button {
-        withAnimation {
-          self.expandedIDs.formSymmetricDifference([node.id])
-        }
+        self.setExpanded(node.id)
       } label: {
         Image(systemName: "chevron.right")
           .rotationEffect(.degrees(isExpanded ? 90 : 0))
@@ -407,16 +501,12 @@ struct AssetsView: View {
         self.selectedID = nodes[min(index + 1, nodes.count - 1)].id
       case .rightArrow:
         if node.isFolder {
-          withAnimation {
-            _ = self.expandedIDs.insert(node.id)
-          }
+          self.setExpanded(node.id, true)
         }
       case .leftArrow:
         let folder = AssetCatalog.folder(of: node.path)
         if self.expandedIDs.contains(node.id) {
-          withAnimation {
-            _ = self.expandedIDs.remove(node.id)
-          }
+          self.setExpanded(node.id, false)
         } else if !folder.isEmpty {
           self.selectedID = AssetCatalog.key(folder)
         }
@@ -658,39 +748,27 @@ struct AssetsView: View {
 }
 
 ///
-/// Identifies the row of a file or folder, without the content of the folder
+/// A folder that is being opened or closed
 ///
-private struct AssetRowID: Hashable {
-  let node: String
+private struct SlidingFolder: Equatable {
+  let token = UUID()
+  let id: String
+  let isExpanded: Bool
 }
 
 ///
-/// The rows of files and folders. The content of a folder is a view of its own, so that it slides
-/// below the row of the folder when it closes.
+/// An item of the list
 ///
-private struct AssetTree<Row: View>: View {
-  let nodes: [AssetNode]
-  /// The number of folders around the nodes
-  let depth: Int
-  let expandedIDs: Set<String>
-  let row: (AssetNode, Int) -> Row
+private enum AssetItem: Identifiable {
+  case row(AssetNode, depth: Int)
+  case content(SlidingFolder, [(node: AssetNode, depth: Int)])
 
-  var body: some View {
-    ForEach(self.nodes) { node in
-      self.row(node, self.depth)
-        .id(AssetRowID(node: node.id))
-      if let children = node.children {
-        VStack(spacing: 0) {
-          if self.expandedIDs.contains(node.id) {
-            VStack(spacing: 0) {
-              AssetTree(nodes: children, depth: self.depth + 1, expandedIDs: self.expandedIDs,
-                        row: self.row)
-            }
-            .transition(.move(edge: .top))
-          }
-        }
-        .clipped()
-      }
+  var id: String {
+    switch self {
+      case .row(let node, _):
+        return node.id
+      case .content(let folder, _):
+        return folder.token.uuidString
     }
   }
 }
@@ -870,11 +948,22 @@ private struct AssetIcon: View {
   let size: CGFloat
   let model: WorkbookModel
 
+  /// The rows are created again when a folder is opened or closed. Images must not flicker then.
+  private static let thumbnails = NSCache<NSString, CGImage>()
+
   @State private var image: CGImage? = nil
+
+  /// Assets whose data has not been read yet have no digest.
+  private var key: NSString {
+    let entry = self.node.entry
+    let content = entry?.digest ??
+      "\(self.model.id) \(entry?.name ?? "") \(entry?.size ?? 0)"
+    return "\(content) \(Int(self.size))" as NSString
+  }
 
   var body: some View {
     Group {
-      if let image = self.image {
+      if let image = AssetIcon.thumbnails.object(forKey: self.key) ?? self.image {
         Image(decorative: image, scale: 1)
           .resizable()
           .aspectRatio(contentMode: .fit)
@@ -888,6 +977,9 @@ private struct AssetIcon: View {
       guard let entry = self.node.entry, AssetIcon.isImage(self.node) else {
         return
       }
+      guard AssetIcon.thumbnails.object(forKey: self.key) == nil else {
+        return
+      }
       let assets = self.model.assets
       // For screens with a high resolution
       let pixels = Int(self.size) * 3
@@ -896,6 +988,9 @@ private struct AssetIcon: View {
       }.value
       if !Task.isCancelled {
         self.image = image
+        if let image {
+          AssetIcon.thumbnails.setObject(image, forKey: self.key)
+        }
       }
     }
   }
