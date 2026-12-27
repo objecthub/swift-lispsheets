@@ -351,11 +351,9 @@ nonisolated final class TableLoader {
       case .yaml(let asset):
         return try TableReader.yaml(try self.data(asset))
       case .sqliteTable(let asset, let name):
-        return try DatabaseReader(try self.data(asset), isCancelled: isCancelled)
-          .rows(ofTable: name)
+        return try self.database(asset, isCancelled).rows(ofTable: name)
       case .sqliteQuery(let asset, let query, let parameters):
-        return try DatabaseReader(try self.data(asset), isCancelled: isCancelled)
-          .rows(query, parameters: parameters)
+        return try self.database(asset, isCancelled).rows(query, parameters: parameters)
       case .region(let area):
         dependencies.append(.range(table.sheet, column1: area.columns.lowerBound,
                                    row1: area.rows.lowerBound, column2: area.columns.upperBound,
@@ -366,6 +364,14 @@ nonisolated final class TableLoader {
       case .other:
         throw TableError("The source of this table needs a newer version of LispSheets.")
     }
+  }
+
+  private func database(_ asset: String,
+                        _ isCancelled: @escaping () -> Bool) throws -> DatabaseReader {
+    if let file = self.workbook.live.url(ofAsset: asset) {
+      return try DatabaseReader(file: file, isCancelled: isCancelled)
+    }
+    return try DatabaseReader(try self.data(asset), isCancelled: isCancelled)
   }
 
   private func data(_ asset: String) throws -> Data {

@@ -61,6 +61,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The files for libraries that cannot read the data of assets
   let assetFiles = AssetFiles()
 
+  /// The files that programs change directly
+  let live: LiveAssets
+
   /// The commands and change handlers that programs have added
   let hooks = ProgramHooks()
 
@@ -86,12 +89,16 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The program that is running and that may write
   private(set) var writingRun: WorkbookRun? = nil
 
-  init(_ workbook: Workbook, assets: (any AssetStore)?, console: Console = Console()) throws {
+  init(_ workbook: Workbook,
+       assets: (any AssetStore)?,
+       live: LiveAssets = LiveAssets(),
+       console: Console = Console()) throws {
     self.engine = try SchemeEngine(console: console)
     self.initializer = workbook.initializer
     self.programs = workbook.programs
     self.libraries = workbook.libraries
     self.assets = assets
+    self.live = live
     self.assetCatalog = workbook.assets
     self.hooksEnvironment = Environment(in: self.engine.context)
     self.procedureCall = try ProcedureCall(self.engine)
@@ -110,6 +117,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   }
 
   func data(ofAsset name: String) throws -> Data {
+    if let data = try self.live.data(ofAsset: name) {
+      return data
+    }
     if let changed = self.writingRun?.changedAssets[AssetCatalog.key(name)] {
       guard let data = changed else {
         throw RuntimeError.custom("error", "there is no asset $0", [.makeString(name)])
@@ -124,17 +134,71 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
 
   /// Returns a file with the data of an asset. A program that may write can change the file, or
   /// create it if there is no such asset. All other code gets a file that is only for reading, and
-  /// so do programs if the asset is locked.
+  /// so do programs if the asset is locked. If the asset has a live file, programs that may write
+  /// get this file.
   func file(ofAsset name: String) throws -> URL {
     if let run = self.writingRun, run.canWrite, !(self.assetCatalog[name]?.isLocked ?? false) {
-      return try run.file(ofAsset: name)
+      return try self.live.contains(name) ? self.liveFile(ofAsset: name) : run.file(ofAsset: name)
     }
-    guard let entry = self.assetCatalog[name] else {
+    return try self.copy(ofAsset: name)
+  }
+
+  private func copy(ofAsset name: String) throws -> URL {
+    guard var entry = self.currentAssetCatalog[name] else {
       throw RuntimeError.custom("error", "there is no asset $0", [.makeString(name)])
+    }
+    if let version = self.live.version(ofAsset: name) {
+      entry.digest = version
     }
     return try self.assetFiles.copy(of: entry) {
       try self.data(ofAsset: entry.name)
     }
+  }
+
+  /// Returns the live file of an asset, which programs share and change directly (see
+  /// `LiveAssets`). If the asset is locked, it is a copy that is only for reading.
+  func liveFile(ofAsset name: String) throws -> URL {
+    guard self.scope != nil, self.writingRun?.canWrite ?? true else {
+      throw RuntimeError.custom("error", "only initializers, and programs that can change the " +
+                                  "workbook, can use live files of assets", [])
+    }
+    guard !(self.assetCatalog[name]?.isLocked ?? false) else {
+      return try self.copy(ofAsset: name)
+    }
+    guard !(self.writingRun?.hasChanged(asset: name) ?? false) else {
+      throw RuntimeError.custom("error", "the program has already changed the asset $0, or used " +
+                                  "asset-path for it", [.makeString(name)])
+    }
+    let name = try self.checkedAssetName(name, in: self.currentAssetCatalog)
+    return try self.live.open(name) {
+      try self.assetCatalog[name] == nil ? nil : self.data(ofAsset: name)
+    }
+  }
+
+  /// The catalog of the assets, including those that programs have just created as live files
+  var currentAssetCatalog: AssetCatalog {
+    var catalog = self.assetCatalog
+    for name in self.live.names where catalog[name] == nil {
+      catalog.set(AssetCatalog.Entry(name: name))
+    }
+    return catalog
+  }
+
+  /// Returns the name of the asset if there is one, or else the name for a new one.
+  func checkedAssetName(_ name: String, in catalog: AssetCatalog) throws -> String {
+    if let entry = catalog[name] {
+      return entry.name
+    }
+    guard AssetCatalog.isValid(name) else {
+      throw RuntimeError.custom("error", "$0 cannot be the name of an asset", [.makeString(name)])
+    }
+    guard !catalog.hasFolder(name) else {
+      throw RuntimeError.custom("error", "$0 is a folder of the assets", [.makeString(name)])
+    }
+    if let file = catalog.file(blocking: name) {
+      throw RuntimeError.custom("error", "the asset $0 is not a folder", [.makeString(file.name)])
+    }
+    return name.precomposedStringWithCanonicalMapping
   }
 
   // MARK: - Environments
@@ -232,6 +296,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     for sheet in self.sheets {
       outcome.sheets[sheet.id] = self.runInitializer(of: sheet, job)
     }
+    self.followLiveFiles()
     // Initializers can read formulas, which were then computed too early
     self.invalidateFormulas()
     return outcome
@@ -402,6 +467,8 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
     run.removeFiles()
     run.flush()
+    // These changes stay even if the program has failed
+    self.followLiveFiles()
     self.scope = nil
     self.writingRun = nil
     if job.isCancelled || error != nil {
@@ -581,6 +648,14 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     self.invalidate(Dictionary(uniqueKeysWithValues: self.sheets.map {
       ($0.id, $0.invalidateFormulas(usingAssets: names))
     }))
+  }
+
+  /// Makes the tables and formulas pending that use assets whose live files have changed.
+  func followLiveFiles() {
+    let changed = self.live.follow()
+    if !changed.isEmpty {
+      self.assetsWritten(changed)
+    }
   }
 
   // MARK: - Formulas

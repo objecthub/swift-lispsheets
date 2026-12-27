@@ -67,6 +67,16 @@ struct AssetTests {
     try change()
   }
 
+  /// Does the same for changes that programs make later. `change` has to wait for them.
+  private func asyncStep<Result>(_ change: () async throws -> Result) async rethrows -> Result {
+    self.undoManager.groupsByEvent = false
+    self.undoManager.beginUndoGrouping()
+    defer {
+      self.undoManager.endUndoGrouping()
+    }
+    return try await change()
+  }
+
   private static let read = "=utf8->string(read-asset(\"a.txt\"))"
 
   // MARK: - Folders
@@ -367,13 +377,10 @@ struct AssetTests {
 
   /// See `step`: on macOS, the run loop does not separate the changes of a test.
   private func run(_ command: WorkbookCommand, _ model: WorkbookModel) async throws {
-    self.undoManager.groupsByEvent = false
-    self.undoManager.beginUndoGrouping()
-    defer {
-      self.undoManager.endUndoGrouping()
+    try await self.asyncStep {
+      try await model.runCommand(command, sheet: model.workbook.sheets[0].id)
+      await model.waitUntilIdle()
     }
-    try await model.runCommand(command, sheet: model.workbook.sheets[0].id)
-    await model.waitUntilIdle()
   }
 
   private func string(_ asset: String, _ model: WorkbookModel) -> String? {
@@ -565,5 +572,221 @@ struct AssetTests {
     #expect(try self.text("A1", model) == "7")
     await self.undo(model)
     #expect(try self.text("A1", model) == "3")
+  }
+
+  // MARK: - Live files
+
+  /// A workbook that opens its database once. The first command inserts a record, the second one
+  /// inserts one and fails.
+  private static let liveInitializer = """
+    (import (lispkit sqlite))
+    (define db (open-database (live-asset-path "Shop.sqlite")))
+    (define (run sql)
+      (process-statement (prepare-statement db sql)))
+    (define (insert n)
+      (run (string-append "INSERT INTO items VALUES (" (number->string n) ")")))
+    (run "CREATE TABLE IF NOT EXISTS items (n INTEGER)")
+    (add-command! "Insert" (lambda () (insert 1)))
+    (add-command! "Fail" (lambda ()
+      (insert 10)
+      (cell-set! #f "B1" "x")
+      (error "failed")))
+    (add-command! "Read" (lambda ()
+      (insert 100)
+      (cell-set! #f "B2" (cell-ref #f 0 0))))
+    (add-command! "Begin" (lambda ()
+      (run "BEGIN EXCLUSIVE")
+      (insert 1000)))
+    (add-command! "Commit" (lambda () (run "COMMIT")))
+    """
+
+  private func total(_ data: Data) throws -> Int {
+    return try DatabaseReader(data).rows(ofTable: "items").rows.reduce(0) { sum, row in
+      if case .integer(let n) = row[0] {
+        return sum + n
+      }
+      return sum
+    }
+  }
+
+  private func makeLiveModel() async throws -> WorkbookModel {
+    // The initializer changes a live file, which is an undo step
+    let model = try await self.asyncStep {
+      try await self.makeModel(["A1": "=sum(self.items.n)"],
+                               initializer: AssetTests.liveInitializer)
+    }
+    #expect(model.outcome.sheets.values.compactMap(\.error) == [])
+    #expect(model.workbook.assets.entries.map(\.name) == ["Shop.sqlite"])
+    try self.step {
+      try model.addTable(TableDefinition(name: "items", source: .sqliteTable(asset: "Shop.sqlite",
+                                                                            table: "items")),
+                         toSheet: model.workbook.sheets[0].id)
+    }
+    await model.waitUntilIdle()
+    return model
+  }
+
+  @Test func liveFilesStayBetweenCommands() async throws {
+    let model = try await self.makeLiveModel()
+    let original = model.workbook
+    try await self.run(model.commands[0], model)
+    #expect(model.commandError == nil)
+    #expect(try self.text("A1", model) == "1")
+    #expect(self.undoManager.undoActionName == "Insert")
+    // Undo does not change the database
+    await self.undo(model)
+    #expect(model.workbook == original)
+    #expect(try self.text("A1", model) == "1")
+    // The database keeps the changes of a program that fails, but the sheet does not
+    try await self.run(model.commands[1], model)
+    #expect(model.commandError?.message.contains("failed") == true)
+    #expect(try self.input("B1", model) == nil)
+    #expect(try self.text("A1", model) == "11")
+    #expect(self.undoManager.undoActionName == "Fail")
+    try await self.run(model.commands[2], model)
+    #expect(try self.input("B2", model) == "111")
+    await self.undo(model)
+    #expect(try self.input("B2", model) == nil)
+    #expect(try self.text("A1", model) == "111")
+    // The next run of the programs starts with the current content
+    try await model.runPrograms()
+    await model.waitUntilIdle()
+    #expect(try self.text("A1", model) == "111")
+    try await self.run(model.commands[0], model)
+    #expect(try self.text("A1", model) == "112")
+    #expect(try self.total(model.assets.data(ofAsset: "Shop.sqlite")) == 112)
+  }
+
+  @Test func liveFilesAreSaved() async throws {
+    let trust = CodeTrust(defaults: try #require(UserDefaults(suiteName: "test." +
+                                                                UUID().uuidString)))
+    let document = WorkbookDocument(codeTrust: trust)
+    document.start()
+    let model = try #require(document.model)
+    model.undoManager = self.undoManager
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.initializer.syntax = .lispkit
+    sheet.initializer.source = AssetTests.liveInitializer
+    try await self.asyncStep {
+      try model.addSheet(sheet)
+      await model.waitUntilIdle()
+    }
+    #expect(model.outcome.sheets[sheet.id]?.error == nil)
+    let files = WorkbookFiles()
+    var root: FileWrapper? = nil
+    for count in 1...3 {
+      try await self.run(try #require(model.commands.first), model)
+      root = try files.write(try document.makeSnapshot(), previous: root)
+      let other = WorkbookFiles()
+      let workbook = try other.read(try #require(root)).workbook
+      #expect(workbook == model.workbook.withoutDigests)
+      #expect(try self.total(other.data(ofAsset: "Shop.sqlite")) == count)
+    }
+    // Undoing something else must not bring back an older database
+    while self.undoManager.canUndo && model.workbook[sheet: sheet.id] != nil {
+      await self.undo(model)
+      #expect(try self.total(model.assets.data(ofAsset: "Shop.sqlite")) == 3)
+    }
+    root = try files.write(try document.makeSnapshot(), previous: root)
+    #expect(try self.total(files.data(ofAsset: "Shop.sqlite")) == 3)
+  }
+
+  @Test func openTransactionsAreReported() async throws {
+    let model = try await self.makeLiveModel()
+    model.saveLiveAssets()
+    let saved = model.workbook.assets
+    try await self.run(model.commands[0], model)
+    // Now the database is locked, so even the first change cannot be read
+    try await self.run(model.commands[3], model)
+    #expect(model.commandError == nil)
+    model.saveLiveAssets()
+    #expect(model.commandError?.asset == "Shop.sqlite")
+    #expect(model.workbook.assets == saved)
+    #expect(throws: WorkbookModel.ModelError.self) {
+      try model.setAsset("Shop.sqlite", isLocked: true)
+    }
+    #expect(!model.needsRun)
+    // The next command is an undo step, so the system saves the document again
+    try await self.run(model.commands[4], model)
+    #expect(model.commandError == nil)
+    #expect(self.undoManager.undoActionName == "Commit")
+    model.saveLiveAssets()
+    #expect(model.commandError == nil)
+    #expect(model.workbook.assets != saved)
+    #expect(try self.total(model.assets.data(ofAsset: "Shop.sqlite")) == 1001)
+    #expect(try self.text("A1", model) == "1001")
+  }
+
+  @Test func lockingEndsLiveFiles() async throws {
+    let model = try await self.makeLiveModel()
+    try await self.run(model.commands[0], model)
+    try self.step {
+      try model.setAsset("Shop.sqlite", isLocked: true)
+    }
+    await model.waitUntilIdle()
+    #expect(model.needsRun)
+    // The program still has the old file
+    try await self.run(model.commands[0], model)
+    #expect(try self.text("A1", model) == "1")
+    #expect(try self.total(model.assets.data(ofAsset: "Shop.sqlite")) == 1)
+    // Now it gets a file that is only for reading
+    try await model.runPrograms()
+    await model.waitUntilIdle()
+    #expect(model.outcome.sheets.values.compactMap(\.error) == [])
+    try await self.run(model.commands[0], model)
+    #expect(model.commandError != nil)
+    #expect(try self.total(model.assets.data(ofAsset: "Shop.sqlite")) == 1)
+  }
+
+  @Test func replacingEndsLiveFiles() async throws {
+    let model = try await self.makeLiveModel()
+    try await self.run(model.commands[0], model)
+    let empty = try await self.makeLiveModel().assets.data(ofAsset: "Shop.sqlite")
+    try self.step {
+      try model.replaceAsset("Shop.sqlite", with: empty)
+    }
+    await model.waitUntilIdle()
+    #expect(try self.total(model.assets.data(ofAsset: "Shop.sqlite")) == 0)
+    #expect(model.needsRun)
+    // Undo restores what the live file contained
+    await self.undo(model)
+    #expect(try self.total(model.assets.data(ofAsset: "Shop.sqlite")) == 1)
+    #expect(try self.text("A1", model) == "1")
+  }
+
+  @Test(arguments: ["(live-asset-path \"a.txt\") (write-asset! \"a.txt\" \"x\")",
+                    "(live-asset-path \"a.txt\") (delete-asset! \"a.txt\")",
+                    "(write-asset! \"a.txt\" \"x\") (live-asset-path \"a.txt\")",
+                    "(asset-path \"a.txt\") (live-asset-path \"a.txt\")",
+                    "(live-asset-path \"a.txt/b.txt\")"])
+  func liveFilesExcludeOtherChanges(_ body: String) async throws {
+    let model = try await self.makeModel(initializer: self.command(body),
+                                         files: [self.file("a.txt")])
+    try await self.runCommand(model)
+    #expect(model.commandError != nil)
+    #expect(self.string("a.txt", model) == "abc")
+  }
+
+  @Test func allCodeReadsLiveFiles() async throws {
+    let model = try await self.makeModel(
+      ["A1": AssetTests.read, "A2": "@=(live-asset-path \"a.txt\")",
+       "A3": "@=(call-with-input-file (asset-path \"a.txt\") read-line)"],
+      initializer: self.command("""
+        (call-with-output-file (live-asset-path "a.txt")
+          (lambda (port) (write-string "new" port)))
+        (cell-set! #f "B1" (equal? (asset-path "a.txt") (live-asset-path "a.txt")))
+        (cell-set! #f "B2" (utf8->string (read-asset "a.txt")))
+        (cell-set! #f "B3" (cell-ref #f 0 0))
+        """), files: [self.file("a.txt")])
+    let sheet = model.workbook.sheets[0].id
+    #expect(model.state(of: try self.position("A2"), sheet: sheet)?.error != nil)
+    #expect(try self.text("A3", model) == "abc")
+    try await self.runCommand(model)
+    #expect(model.commandError == nil)
+    #expect(try self.input("B1", model) == "true")
+    #expect(try self.input("B2", model) == "new")
+    #expect(try self.input("B3", model) == "new")
+    #expect(try self.text("A1", model) == "new")
+    #expect(try self.text("A3", model) == "new")
   }
 }

@@ -454,14 +454,14 @@ A YAML asset must contain a list of mappings, one per row, with the column names
 behind `(lispkit yaml)`, and builds the data frame from the result. Reading a file this way does not
 need the interpreter.
 
-**SQLite.** To load a table, the app opens a temporary copy of the database for reading only. A
-query is a single `SELECT` statement. Programs can read and write every database asset. The
-difference between the two SQLite sources only concerns editing in the app, which is not implemented
-yet. For a database table, the app can know which record each row comes from (by its `rowid` or
-primary key), so it can change, add and delete records. If the database rejects a change, for
-example because of a constraint, the row keeps its old values and the app shows the error. The rows
-of a query can come from several tables or be computed, so there is not always a record to change.
-Views are treated like queries.
+**SQLite.** To load a table, the app opens the database in memory, or its [live
+file](#programs-and-asset-files) if there is one, for reading only. A query is a single `SELECT`
+statement. Programs can read and write every database asset. The difference between the two SQLite
+sources only concerns editing in the app, which is not implemented yet. For a database table, the
+app can know which record each row comes from (by its `rowid` or primary key), so it can change, add
+and delete records. If the database rejects a change, for example because of a constraint, the row
+keeps its old values and the app shows the error. The rows of a query can come from several tables
+or be computed, so there is not always a record to change. Views are treated like queries.
 
 Further sources, such as a web address, can be added to `TableSource` later. An older app keeps a
 source it does not know, and shows the table as unavailable.
@@ -616,7 +616,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
-| Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `write-asset!`, `delete-asset!` |
+| Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |
 | Commands | `add-command!` (a name for the menu and a procedure without arguments); procedures for listing and removing commands, and for change handlers: see below |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
@@ -747,9 +747,40 @@ other code had called `asset-path` before.
 If it fails, nothing changes. What uses a changed asset is computed again. Change handlers are not
 called.
 
+**Live files.** With `asset-path`, a command copies a database each time, and cannot leave it open.
+`(live-asset-path name)` returns a file that all programs share. It is copied once and stays until
+the programs run again. Initializers can call it, too, so they can open a database that all commands
+use. Formulas cannot.
+
+| | `asset-path` | `live-asset-path` |
+| --- | --- | --- |
+| Copying into the private folder | In each program that uses it | Once |
+| Database can stay open between commands | No | Yes |
+| Changes get into the workbook | When the program succeeds | When the workbook is saved |
+| Undo, and taking changes back if the program fails | Yes | No |
+| Old versions stay in memory for undo | Yes | No |
+| Locked asset | Copy that is only for reading | Copy that is only for reading |
+
+- **Current data.** While there is a live file, tables, formulas and `read-asset` read this file. The
+  app compares its size and date after each program, and computes again what depends on it.
+- **Saving.** The system only saves a workbook if there is something to undo. So a program that only
+  changes a live file adds an undo step, which has no effect on the file. Undoing other steps keeps
+  the current data of such assets, too.
+- **Locked databases.** If a program leaves a transaction open that locks the whole database, the app
+  cannot read it. The workbook is still saved, with an earlier version of this asset, and the app
+  shows a message. The next program that ends adds an undo step, so that the system saves again. The
+  user cannot lock, move or delete the asset until the transaction has ended.
+- **Changes by the user.** If the user locks, renames, moves, replaces or deletes the asset, the
+  workbook keeps the changes made so far, and ignores later ones. The app says that the programs have
+  to run again.
+- **Not the file in the document.** Programs never get the path of the file in the document. The
+  system replaces the document when it saves, so changes of an open database could be lost, and it
+  could copy a database in the middle of a transaction. New assets have no file before the first
+  save.
+
 **Locked assets.** `write-asset!` and `delete-asset!` fail if the user has locked the asset, and
-`asset-path` returns a copy that is only for reading, for programs that may write, too. This copy
-never gets back into the assets.
+`asset-path` and `live-asset-path` return a copy that is only for reading, for programs that may
+write, too. This copy never gets back into the assets.
 
 **Running programs again.** If a program writes an asset with the extension `.scm` or `.lcs`, the app
 says that the programs have to run again, as after a change by the user. For other assets, it does

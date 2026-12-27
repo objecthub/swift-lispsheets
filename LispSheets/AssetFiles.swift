@@ -15,7 +15,7 @@ import SQLite3
 nonisolated final class AssetFiles {
 
   /// Tells whether a file was changed
-  nonisolated private struct Stamp: Equatable {
+  nonisolated fileprivate struct Stamp: Equatable {
     let number: Int?
     let size: Int?
     let date: Date?
@@ -42,18 +42,27 @@ nonisolated final class AssetFiles {
     /// The file is in a folder of its own, since SQLite creates further files next to it
     let url: URL
 
+    /// Differs if the file has changed
+    nonisolated struct State: Equatable, CustomStringConvertible {
+      fileprivate let file: Stamp?
+      /// SQLite can keep recent changes in a second file
+      fileprivate let log: Stamp?
+
+      var description: String {
+        return [self.file, self.log].map { stamp in
+          stamp.map {
+            "\($0.number ?? 0) \($0.size ?? 0) \($0.date?.timeIntervalSinceReferenceDate ?? 0)"
+          } ?? "-"
+        }.joined(separator: " ")
+      }
+    }
+
     /// The state of the file when it had the data of the asset
-    private var stamp: Stamp? = nil
-    private var logStamp: Stamp? = nil
+    private var state = State(file: nil, log: nil)
 
     fileprivate init(name: String, url: URL) {
       self.name = name
       self.url = url
-    }
-
-    /// SQLite can keep recent changes in this file
-    private var logURL: URL {
-      return self.companion("-wal")
     }
 
     private func companion(_ suffix: String) -> URL {
@@ -63,6 +72,17 @@ nonisolated final class AssetFiles {
 
     var exists: Bool {
       return Stamp(self.url) != nil
+    }
+
+    var currentState: State {
+      let log = Stamp(self.companion("-wal"))
+      // Reading a database can create an empty log
+      return State(file: Stamp(self.url), log: log?.size == 0 ? nil : log)
+    }
+
+    /// Returns the content of the file.
+    func data() throws -> Data {
+      return try AssetFiles.data(of: self.url, name: self.name)
     }
 
     /// Replaces the file, or removes it if `data` is nil.
@@ -75,21 +95,19 @@ nonisolated final class AssetFiles {
       } else if self.exists {
         try FileManager.default.removeItem(at: self.url)
       }
-      self.stamp = Stamp(self.url)
-      self.logStamp = nil
+      self.state = self.currentState
     }
 
     /// Returns the data of the file if it was changed since the last call. If the program has
     /// removed the file, the asset stays as it is.
     mutating func changedData() throws -> Data? {
       // If the file changes while it is read, it is read again the next time
-      let (stamp, logStamp) = (Stamp(self.url), Stamp(self.logURL))
-      guard stamp != nil, stamp != self.stamp || logStamp != self.logStamp else {
+      let state = self.currentState
+      guard state.file != nil && state != self.state else {
         return nil
       }
-      let data = try AssetFiles.data(of: self.url, name: self.name)
-      self.stamp = stamp
-      self.logStamp = logStamp
+      let data = try self.data()
+      self.state = state
       return data
     }
 

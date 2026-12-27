@@ -90,7 +90,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   folders are saved in `workbook.pb`, since many tools drop empty folders. `Workbook.uses` finds
   where assets are used, and `Workbook.renameUses` changes their names in formulas and tables.
   Programs write assets through `WorkbookRun`. `AssetFiles` makes the private files for
-  `asset-path`; `WorkbookRun` takes over those that the program has changed.
+  `asset-path`; `WorkbookRun` takes over those that the program has changed. `LiveAssets` holds the
+  files for `live-asset-path`. While there is such a file, it is the data of the asset, and
+  `WorkbookModel.takeOverLiveAssets` puts it into the document before saving.
 - **Images.** A pasted image becomes an asset (`ImageFile`) and a formula that loads it
   (`AssetReference`). `CellImage` is the picture of an image or drawing that a formula has
   returned. The engine makes it, so that the interface never uses objects of LispKit.
