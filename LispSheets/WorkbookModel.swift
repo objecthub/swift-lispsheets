@@ -73,6 +73,11 @@ final class WorkbookModel {
     case noResult(CellPosition)
     case noFormatting
     case imageIsNoValue
+    case noImages
+    case unknownAsset(String)
+    case duplicateAsset(String)
+    case assetIsNoFolder(String)
+    case folderInItself
     case cutNeedsPaste
 
     var errorDescription: String? {
@@ -116,6 +121,16 @@ final class WorkbookModel {
         case .imageIsNoValue:
           return "An image is not a value that a cell can contain. Use Paste, which enters " +
             "a formula."
+        case .noImages:
+          return "Cells can only show images. Files with records can be imported as tables."
+        case .unknownAsset(let name):
+          return "The workbook has no file “\(name)” any more."
+        case .duplicateAsset(let name):
+          return "The workbook already has a file or folder “\(name)”."
+        case .assetIsNoFolder(let name):
+          return "“\(name)” is a file and cannot contain other files."
+        case .folderInItself:
+          return "A folder cannot be moved into itself."
         case .cutNeedsPaste:
           return "Cells that were cut can only be moved with Paste. Copy them to use Paste Special."
       }
@@ -201,7 +216,7 @@ final class WorkbookModel {
   }
 
   /// Counts the changes of the document
-  @ObservationIgnored private var version = 0
+  @ObservationIgnored private(set) var version = 0
 
   /// The last result of `input(at:sheet:)`, until the workbook changes
   @ObservationIgnored
@@ -261,7 +276,8 @@ final class WorkbookModel {
   @ObservationIgnored private(set) var console = Console()
 
   @ObservationIgnored private var engine: EngineWorkbook? = nil
-  @ObservationIgnored private let assets: WorkbookAssets
+  /// Provides the data of the assets
+  @ObservationIgnored let assets: WorkbookAssets
   @ObservationIgnored private let codeTrust: CodeTrust
 
   /// The running job
@@ -521,6 +537,10 @@ final class WorkbookModel {
     if new.assets != old.assets {
       editedAssets = self.assets.update(from: old.assets, to: new.assets)
       self.editedAssets.formUnion(editedAssets)
+      // Programs may have read them
+      self.needsRun = self.needsRun ||
+        editedAssets.contains { EngineWorkbook.syntax(ofAsset: $0) != nil } ||
+        !new.programs(usingAssets: editedAssets) { try? self.assets.data(ofAsset: $0) }.isEmpty
     }
     for sheet in new.sheets {
       let oldSheet = old[sheet: sheet.id]
@@ -890,21 +910,17 @@ final class WorkbookModel {
     var names: [String: String] = [:]
     for (name, data) in assets.sorted(by: { $0.key < $1.key }) where AssetCatalog.isValid(name) {
       let digest = WorkbookAssets.digest(of: data)
-      let isSame = { (other: AssetCatalog.Entry) -> Bool in
-        if let otherDigest = other.digest {
-          return otherDigest == digest
-        }
-        return (other.size ?? data.count) == data.count &&
-          (try? self.assets.data(ofAsset: other.name)) == data
-      }
       let catalog = workbook.assets
       let newName: String
-      if let entry = catalog[name], isSame(entry) {
+      if let entry = catalog[name], self.asset(entry, has: data, digest) {
         continue
-      } else if let entry = catalog.entries.first(where: isSame) {
+      } else if let entry = catalog.entries.first(where: { self.asset($0, has: data, digest) }) {
         newName = entry.name
       } else {
-        newName = name.unusedName { catalog[$0] != nil }
+        // If its folder cannot be created, the file goes to the top level
+        let path = catalog.file(blocking: name) == nil ? name :
+          String(name.split(separator: "/").last ?? "Image")
+        newName = path.unusedName { catalog.contains($0) }
         workbook.assets.set(self.assets.add(data, name: newName))
       }
       if newName != name {
@@ -912,6 +928,15 @@ final class WorkbookModel {
       }
     }
     return names
+  }
+
+  /// Is `data`, which has the given digest, the data of an asset?
+  private func asset(_ entry: AssetCatalog.Entry, has data: Data, _ digest: String) -> Bool {
+    if let other = entry.digest {
+      return other == digest
+    }
+    return (entry.size ?? data.count) == data.count &&
+      (try? self.assets.data(ofAsset: entry.name)) == data
   }
 
   /// Returns the image that a cell shows, in the formats for other apps. If the formula just loads
@@ -1279,7 +1304,7 @@ final class WorkbookModel {
   /// the file. Of a database, this is the first table. Returns the identifier of the table.
   @discardableResult
   func importTable(from data: Data, fileName: String, toSheet id: SheetID) throws -> TableID {
-    let asset = fileName.unusedName { self.workbook.assets[$0] != nil }
+    let asset = fileName.unusedName { self.workbook.assets.contains($0) }
     guard AssetCatalog.isValid(asset) else {
       throw WorkbookBundle.BundleError.invalidAssetName(asset)
     }
@@ -1508,6 +1533,141 @@ final class WorkbookModel {
       }
     }
     return results
+  }
+
+  // MARK: - Assets
+
+  /// Adds files and folders to a folder of the assets, which is the top level if its path is empty.
+  /// If another asset has the same name, the new one gets a number. Returns the paths.
+  @discardableResult
+  func addAssets(_ files: [ImportedFile], toFolder folder: String = "") throws -> [String] {
+    var catalog = self.workbook.assets
+    var names: [String] = []
+    for file in files {
+      let path = AssetCatalog.path(file.path, in: folder)
+      try self.checkPath(path, in: catalog)
+      guard let data = file.data else {
+        guard catalog[path] == nil else {
+          throw ModelError.assetIsNoFolder(path)
+        }
+        catalog.addFolder(path)
+        names.append(path)
+        continue
+      }
+      if let entry = catalog[path],
+         self.asset(entry, has: data, WorkbookAssets.digest(of: data)) {
+        names.append(entry.name)
+        continue
+      }
+      let name = path.unusedName { catalog.contains($0) }
+      catalog.set(self.assets.add(data, name: name))
+      names.append(name)
+    }
+    if catalog != self.workbook.assets {
+      self.change(files.count == 1 ? "Add File" : "Add Files") { $0.assets = catalog }
+    }
+    return names
+  }
+
+  /// Adds an empty folder.
+  func addAssetFolder(_ path: String) throws {
+    let path = path.precomposedStringWithCanonicalMapping
+    try self.checkPath(path, in: self.workbook.assets)
+    guard !self.workbook.assets.contains(path) else {
+      throw ModelError.duplicateAsset(path)
+    }
+    self.change("Add Folder") { $0.assets.addFolder(path) }
+  }
+
+  /// Gives an asset, or a folder with everything in it, another path. This renames or moves it.
+  /// Formulas and tables get the new names, but the text of programs stays as it is. Returns where
+  /// the old names are still mentioned.
+  @discardableResult
+  func moveAsset(at path: String, to newPath: String) throws -> [AssetUse] {
+    let newPath = newPath.precomposedStringWithCanonicalMapping
+    var workbook = self.workbook
+    guard workbook.assets.contains(path) else {
+      throw ModelError.unknownAsset(path)
+    }
+    guard newPath != path else {
+      return []
+    }
+    let isFolder = workbook.assets.hasFolder(path)
+    guard !isFolder || AssetCatalog.key(newPath) == AssetCatalog.key(path) ||
+            !AssetCatalog.isPath(newPath, in: path) else {
+      throw ModelError.folderInItself
+    }
+    let entries = workbook.assets.entries(at: path)
+    let folders = workbook.assets.folders(at: path)
+    workbook.assets.removeAll(at: path)
+    try self.checkPath(newPath, in: workbook.assets)
+    guard !workbook.assets.contains(newPath) else {
+      throw ModelError.duplicateAsset(newPath)
+    }
+    let depth = path.split(separator: "/").count
+    let moved = { (old: String) -> String in
+      ([newPath] + old.split(separator: "/").dropFirst(depth).map { String($0) })
+        .joined(separator: "/")
+    }
+    for folder in folders {
+      workbook.assets.addFolder(moved(folder))
+    }
+    var names: [String: String] = [:]
+    for entry in entries {
+      let name = moved(entry.name)
+      let data = try self.assets.data(ofAsset: entry.name)
+      // Undo needs the data under the old name
+      try self.assets.keep(entry.name)
+      workbook.assets.set(self.assets.add(data, name: name))
+      names[AssetCatalog.key(entry.name)] = name
+    }
+    workbook.renameUses(ofAssets: names)
+    let isRenamed = AssetCatalog.folder(of: path) == AssetCatalog.folder(of: newPath)
+    self.change((isRenamed ? "Rename " : "Move ") + (isFolder ? "Folder" : "File")) {
+      $0 = workbook
+    }
+    // If only the case has changed, the old names are still valid
+    return self.uses(ofAssets: entries.map(\.name).filter { workbook.assets[$0] == nil })
+  }
+
+  /// Replaces the data of an asset. What uses the asset is computed again.
+  func replaceAsset(_ name: String, with data: Data) throws {
+    guard let entry = self.workbook.assets[name] else {
+      throw ModelError.unknownAsset(name)
+    }
+    guard !self.asset(entry, has: data, WorkbookAssets.digest(of: data)) else {
+      return
+    }
+    try self.assets.keep(entry.name)
+    let new = self.assets.add(data, name: entry.name)
+    self.change("Replace File") { $0.assets.set(new) }
+  }
+
+  /// Removes an asset, or a folder with everything in it. What uses the assets fails.
+  func removeAsset(at path: String) throws {
+    guard self.workbook.assets.contains(path) else {
+      throw ModelError.unknownAsset(path)
+    }
+    for entry in self.workbook.assets.entries(at: path) {
+      try self.assets.keep(entry.name)
+    }
+    self.change(self.workbook.assets.hasFolder(path) ? "Delete Folder" : "Delete File") {
+      $0.assets.removeAll(at: path)
+    }
+  }
+
+  /// Returns where the workbook uses assets (see `Workbook.uses`).
+  func uses(ofAssets names: [String]) -> [AssetUse] {
+    return self.workbook.uses(ofAssets: names) { try? self.assets.data(ofAsset: $0) }
+  }
+
+  private func checkPath(_ path: String, in catalog: AssetCatalog) throws {
+    guard AssetCatalog.isValid(path) else {
+      throw WorkbookBundle.BundleError.invalidAssetName(path)
+    }
+    if let file = catalog.file(blocking: path) {
+      throw ModelError.assetIsNoFolder(file.name)
+    }
   }
 
   /// Performs `action` when the engine is free: right away, or after the running job.

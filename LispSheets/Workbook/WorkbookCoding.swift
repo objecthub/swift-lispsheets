@@ -334,6 +334,8 @@ nonisolated struct WorkbookManifest: Hashable, Sendable {
   var libraries: [LibraryID]
   var sheets: [SheetID]
   var settings: WorkbookSettings
+  /// The paths of the folders of the assets that contain nothing
+  var emptyAssetFolders: [String]
   var unknown = UnknownFields()
 
   init(_ workbook: Workbook) {
@@ -342,6 +344,7 @@ nonisolated struct WorkbookManifest: Hashable, Sendable {
     self.libraries = workbook.libraries.map(\.id)
     self.sheets = workbook.sheets.map(\.id)
     self.settings = workbook.settings
+    self.emptyAssetFolders = workbook.assets.emptyFolders
     self.unknown = workbook.unknown
   }
 
@@ -368,6 +371,7 @@ nonisolated struct WorkbookManifest: Hashable, Sendable {
       throw FormatError("an identifier is used twice")
     }
     self.settings = WorkbookSettings(message.settings)
+    self.emptyAssetFolders = message.emptyAssetFolders
     self.unknown = UnknownFields(message.withUnknownFields)
   }
 
@@ -381,6 +385,7 @@ nonisolated struct WorkbookManifest: Hashable, Sendable {
     message.libraries = self.libraries.map(\.name)
     message.sheets = self.sheets.map(\.name)
     message.settings = self.settings.message
+    message.emptyAssetFolders = self.emptyAssetFolders
     return message
   }
 }

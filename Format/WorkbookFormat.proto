@@ -33,6 +33,8 @@ message Workbook {
   // Identifiers in the order of the tabs
   repeated string sheets = 7;
   Settings settings = 8;
+  // The paths of the folders of the assets that contain nothing
+  repeated string empty_asset_folders = 9;
 }
 
 enum Syntax {

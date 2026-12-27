@@ -209,6 +209,11 @@ nonisolated struct WorkbookBundle {
     workbook.sheets = manifest.sheets.map { self.sheet($0, &problems) }
     let assets = self.assets()
     workbook.assets = assets.catalog
+    for folder in manifest.emptyAssetFolders
+        where AssetCatalog.isValid(folder) && workbook.assets[folder] == nil &&
+          workbook.assets.file(blocking: folder) == nil {
+      workbook.assets.addFolder(folder)
+    }
     problems += assets.problems
     workbook.settings = manifest.settings
     workbook.unknown = manifest.unknown

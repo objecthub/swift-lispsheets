@@ -83,6 +83,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **Cut, copy and paste.** `CellClip` holds copied cells independently of the workbook, and
   `CellClipboard` exchanges it with the clipboard of the system. After a cut, `CellMove` changes the
   references to the moved cells.
+- **Assets.** `AssetCatalog` contains the names of the assets and the folders. The names of empty
+  folders are saved in `workbook.pb`, since many tools drop empty folders. `Workbook.uses` finds
+  where assets are used, and `Workbook.renameUses` changes their names in formulas and tables.
 - **Images.** A pasted image becomes an asset (`ImageFile`) and a formula that loads it
   (`AssetReference`). `CellImage` is the picture of an image or drawing that a formula has
   returned. The engine makes it, so that the interface never uses objects of LispKit.

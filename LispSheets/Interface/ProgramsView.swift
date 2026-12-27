@@ -69,7 +69,7 @@ struct ProgramsView: View {
           self.part = part
         }) {
           ForEach(self.parts, id: \.self) { part in
-            Text(verbatim: self.title(part)).tag(part)
+            Text(verbatim: self.model.workbook.title(of: part)).tag(part)
           }
         }
         .labelsHidden()
@@ -150,25 +150,6 @@ struct ProgramsView: View {
     return .program(self.model.workbook.initializer.id)
   }
 
-  private func title(_ part: WorkbookBundle.Part) -> String {
-    let workbook = self.model.workbook
-    switch part {
-      case .program(workbook.initializer.id):
-        return String(localized: "Workbook Initializer")
-      case .program(let id):
-        return workbook.programs.first { $0.id == id }?.name ?? ""
-      case .sheetInitializer(let id):
-        return String(localized: "Initializer of \(workbook[sheet: id]?.name ?? "")")
-      case .library(let id):
-        // The name is part of the source: (define-library (my library) …
-        let source = workbook.libraries.first { $0.id == id }?.source ?? ""
-        let name = source.split(separator: "(", maxSplits: 2).last?.prefix { $0 != ")" }
-        return String(localized: "Library (\(name.map { String($0) } ?? ""))")
-      default:
-        return part.title
-    }
-  }
-
   // MARK: - Outcome
 
   /// Errors with the name of the program
@@ -182,11 +163,11 @@ struct ProgramsView: View {
       switch part {
         case .sheetInitializer(let id):
           if let error = outcome.sheets[id]?.error {
-            errors.append(self.title(part) + ": " + error)
+            errors.append(self.model.workbook.title(of: part) + ": " + error)
           }
         case .library(let id):
           if let error = outcome.libraries[id] {
-            errors.append(self.title(part) + ": " + error)
+            errors.append(self.model.workbook.title(of: part) + ": " + error)
           }
         default:
           break
@@ -309,6 +290,28 @@ private struct ProgramEditor: View {
       self.error = nil
     } catch {
       self.error = error.localizedDescription
+    }
+  }
+}
+
+extension Workbook {
+
+  /// The name of a program for the user
+  func title(of part: WorkbookBundle.Part) -> String {
+    switch part {
+      case .program(self.initializer.id):
+        return String(localized: "Workbook Initializer")
+      case .program(let id):
+        return self.programs.first { $0.id == id }?.name ?? ""
+      case .sheetInitializer(let id):
+        return String(localized: "Initializer of \(self[sheet: id]?.name ?? "")")
+      case .library(let id):
+        // The name is part of the source: (define-library (my library) …
+        let source = self.libraries.first { $0.id == id }?.source ?? ""
+        let name = source.split(separator: "(", maxSplits: 2).last?.prefix { $0 != ")" }
+        return String(localized: "Library (\(name.map { String($0) } ?? ""))")
+      default:
+        return part.title
     }
   }
 }

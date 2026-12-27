@@ -1,0 +1,594 @@
+//
+//  AssetsView.swift
+//  LispSheets
+//
+
+import ImageIO
+import SwiftUI
+import UniformTypeIdentifiers
+
+///
+/// Shows the assets of a workbook with their folders, and lets the user add, rename, move, replace,
+/// export and delete them
+///
+struct AssetsView: View {
+  let model: WorkbookModel
+  let isEditable: Bool
+
+  /// Called when the user chooses a cell that uses an asset
+  let select: (SheetID, CellPosition) -> Void
+  let close: () -> Void
+
+  /// A name that the user enters
+  private enum Naming {
+    case newFolder(in: String)
+    case rename(AssetNode)
+    /// Moves something into a new folder
+    case newFolderFor(AssetNode)
+  }
+
+  /// An asset or a folder that is dragged within the list
+  private struct DraggedAsset: Codable {
+    /// Identifies the list
+    let list: UUID
+    let path: String
+  }
+
+  #if os(iOS)
+  @Environment(\.horizontalSizeClass) private var sizeClass
+  #endif
+  @State private var listID = UUID()
+  @State private var selectedID: String? = nil
+  /// The folder over which something is dragged
+  @State private var targetID: String? = nil
+  @State private var importsFiles = false
+  @State private var importsReplacement = false
+  /// The asset whose content the user is replacing
+  @State private var replaced: String? = nil
+  @State private var exported: AssetExport? = nil
+  @State private var naming: Naming? = nil
+  @State private var name = ""
+  /// What the user wants to delete although it is used
+  @State private var deleted: (node: AssetNode, uses: [AssetUse])? = nil
+  /// Where the old name of a renamed asset is still mentioned
+  @State private var leftUses: [AssetUse] = []
+  @State private var error: String? = nil
+
+  var body: some View {
+    let assets = self.model.workbook.assets
+    let selected = self.selectedID.flatMap { assets.node($0) }
+    VStack(alignment: .leading, spacing: 8) {
+      #if os(iOS)
+      // On an iPhone, the assets cover the workbook and its toolbar
+      if self.sizeClass == .compact {
+        HStack {
+          Text("Assets")
+            .font(.headline)
+          Spacer()
+          Button("Done", action: self.close)
+        }
+      }
+      #endif
+      HStack {
+        Button("Add Files…") {
+          self.importsFiles = true
+        }
+        .fileImporter(isPresented: self.$importsFiles, allowedContentTypes: [.item, .folder],
+                      allowsMultipleSelection: true) { result in
+          let folder = self.targetFolder
+          self.perform {
+            let urls = try result.get()
+            self.add(try await Task.detached { try ImportedFile.read(urls) }.value, to: folder)
+          }
+        }
+        .disabled(!self.isEditable)
+        Spacer()
+        Menu("Add or Change", systemImage: "ellipsis.circle") {
+          Button("New Folder…", systemImage: "folder.badge.plus") {
+            self.startNaming(.newFolder(in: self.targetFolder), name: "")
+          }
+          .disabled(!self.isEditable)
+          if let selected {
+            Divider()
+            self.menu(for: selected)
+          }
+        }
+        .labelStyle(.iconOnly)
+        .fixedSize()
+        // Two importers on the same view would hide each other
+        .fileImporter(isPresented: self.$importsReplacement,
+                      allowedContentTypes: [.item]) { result in
+          self.replace(with: result)
+        }
+      }
+      self.list(assets)
+      if let selected {
+        Divider()
+        AssetDetails(model: self.model, node: selected, select: self.select)
+          .id(selected.id)
+      }
+    }
+    .padding()
+    .fileExporter(isPresented: Binding(get: { self.exported != nil },
+                                       set: { _ in self.exported = nil }),
+                  item: self.exported, contentTypes: [.data],
+                  defaultFilename: self.exported?.name) { result in
+      if case .failure(let error) = result {
+        self.error = error.localizedDescription
+      }
+    }
+    .alert(self.namingTitle, isPresented: Binding(get: { self.naming != nil },
+                                                  set: { _ in self.naming = nil })) {
+      TextField("Name", text: self.$name)
+      Button("Cancel", role: .cancel) {}
+      Button("OK") {
+        // The alert sets `naming` to nil
+        if let naming = self.naming {
+          self.finish(naming, self.name)
+        }
+      }
+      .disabled(self.name.allSatisfy(\.isWhitespace))
+    }
+    .alert("“\(self.deleted?.node.name ?? "")” is used.",
+           isPresented: Binding(get: { self.deleted != nil }, set: { _ in self.deleted = nil }),
+           presenting: self.deleted) { deleted in
+      Button("Cancel", role: .cancel) {}
+      Button("Delete", role: .destructive) {
+        self.perform {
+          try self.model.removeAsset(at: deleted.node.path)
+        }
+      }
+    } message: { deleted in
+      Text("These places will not work any more: \(self.summary(deleted.uses))")
+    }
+    .alert("Some code still contains the old name.",
+           isPresented: Binding(get: { !self.leftUses.isEmpty }, set: { _ in self.leftUses = [] }),
+           presenting: self.leftUses) { _ in
+      Button("OK") {}
+    } message: { uses in
+      Text("Check whether it has to be changed: \(self.summary(uses))")
+    }
+    .alert("The assets could not be changed.",
+           isPresented: Binding(get: { self.error != nil }, set: { _ in self.error = nil })) {
+      Button("OK") {}
+    } message: {
+      Text(self.error ?? "")
+    }
+  }
+
+  // MARK: - List
+
+  @ViewBuilder
+  private func list(_ assets: AssetCatalog) -> some View {
+    let nodes = assets.tree
+    Group {
+      if nodes.isEmpty {
+        ContentUnavailableView {
+          Label("No Assets", systemImage: "folder")
+        } description: {
+          Text("Assets are files that belong to the workbook. Drop files here to add them.")
+        }
+      } else {
+        List(nodes, children: \.children, selection: self.$selectedID) { node in
+          self.row(node)
+        }
+        #if os(iOS)
+        .listStyle(.plain)
+        #endif
+      }
+    }
+    .frame(maxWidth: .infinity, maxHeight: .infinity)
+    .contentShape(Rectangle())
+    .onDrop(of: self.dropTypes, isTargeted: nil) { providers in
+      self.drop(providers, into: "")
+    }
+  }
+
+  private func row(_ node: AssetNode) -> some View {
+    let folder = node.isFolder ? node.path : AssetCatalog.folder(of: node.path)
+    return HStack {
+      AssetIcon(node: node, size: 24, model: self.model)
+      Text(verbatim: node.name)
+        .lineLimit(1)
+        .truncationMode(.middle)
+      Spacer()
+      if let size = node.entry?.size {
+        Text(size, format: .byteCount(style: .file))
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .contentShape(Rectangle())
+    .background {
+      if node.isFolder && self.targetID == node.id {
+        RoundedRectangle(cornerRadius: 4)
+          .fill(.tint.opacity(0.3))
+      }
+    }
+    .accessibilityElement(children: .combine)
+    .onDrag {
+      self.itemProvider(for: node)
+    }
+    .onDrop(of: self.dropTypes, isTargeted: Binding {
+      self.targetID == node.id
+    } set: { isTargeted in
+      if isTargeted {
+        self.targetID = node.id
+      } else if self.targetID == node.id {
+        self.targetID = nil
+      }
+    }) { providers in
+      self.drop(providers, into: folder)
+    }
+    .contextMenu {
+      self.menu(for: node)
+    }
+  }
+
+  /// The folder that new files get into: the selected one, or the one with the selected file
+  private var targetFolder: String {
+    guard let node = self.selectedID.flatMap({ self.model.workbook.assets.node($0) }) else {
+      return ""
+    }
+    return node.isFolder ? node.path : AssetCatalog.folder(of: node.path)
+  }
+
+  // MARK: - Dragging
+
+  private var dropTypes: [UTType] {
+    return self.isEditable ? [.lispSheetsAsset, .fileURL, .data] : []
+  }
+
+  private func itemProvider(for node: AssetNode) -> NSItemProvider {
+    let provider = NSItemProvider()
+    let data = try? JSONEncoder().encode(DraggedAsset(list: self.listID, path: node.path))
+    provider.registerDataRepresentation(for: .lispSheetsAsset, visibility: .ownProcess) { load in
+      load(data, nil)
+      return nil
+    }
+    return provider
+  }
+
+  private func drop(_ providers: [NSItemProvider], into folder: String) -> Bool {
+    self.targetID = nil
+    let type = UTType.lispSheetsAsset
+    if let provider = providers.first(where: {
+      $0.hasItemConformingToTypeIdentifier(type.identifier)
+    }) {
+      self.perform {
+        guard let data = await DroppedItems.data(of: provider, type),
+              let dragged = try? JSONDecoder().decode(DraggedAsset.self, from: data),
+              // Another workbook has other assets
+              dragged.list == self.listID,
+              let node = self.model.workbook.assets.node(AssetCatalog.key(dragged.path)) else {
+          return
+        }
+        try self.move(node, to: folder)
+      }
+    } else {
+      self.perform {
+        self.add(try await DroppedItems.files(providers), to: folder)
+      }
+    }
+    return true
+  }
+
+  // MARK: - Commands
+
+  @ViewBuilder
+  private func menu(for node: AssetNode) -> some View {
+    Group {
+      Button("Rename…", systemImage: "pencil") {
+        self.startNaming(.rename(node), name: node.name)
+      }
+      Menu("Move to", systemImage: "folder") {
+        let folder = AssetCatalog.key(AssetCatalog.folder(of: node.path))
+        Button("Top Level") {
+          self.perform {
+            try self.move(node, to: "")
+          }
+        }
+        .disabled(folder.isEmpty)
+        ForEach(self.model.workbook.assets.folders, id: \.self) { path in
+          if !node.isFolder || !AssetCatalog.isPath(path, in: node.path) {
+            Button {
+              self.perform {
+                try self.move(node, to: path)
+              }
+            } label: {
+              Text(verbatim: path)
+            }
+            .disabled(AssetCatalog.key(path) == folder)
+          }
+        }
+        Divider()
+        Button("New Folder…") {
+          self.startNaming(.newFolderFor(node), name: "")
+        }
+      }
+      if !node.isFolder {
+        Button("Replace…", systemImage: "arrow.triangle.2.circlepath") {
+          self.replaced = node.path
+          self.importsReplacement = true
+        }
+      }
+    }
+    .disabled(!self.isEditable)
+    if !node.isFolder {
+      Button("Export…", systemImage: "square.and.arrow.up") {
+        self.perform {
+          self.exported = AssetExport(name: node.name,
+                                      data: try self.model.assets.data(ofAsset: node.path))
+        }
+      }
+    }
+    Divider()
+    Button("Delete", systemImage: "trash", role: .destructive) {
+      self.delete(node)
+    }
+    .disabled(!self.isEditable)
+  }
+
+  private func startNaming(_ naming: Naming, name: String) {
+    self.name = name
+    self.naming = naming
+  }
+
+  private var namingTitle: LocalizedStringKey {
+    if case .rename = self.naming {
+      return "Rename"
+    }
+    return "New Folder"
+  }
+
+  private func finish(_ naming: Naming, _ name: String) {
+    let name = name.trimmingCharacters(in: .whitespaces)
+    self.perform {
+      switch naming {
+        case .newFolder(let folder):
+          let path = AssetCatalog.path(name, in: folder)
+          try self.model.addAssetFolder(path)
+          self.selectedID = AssetCatalog.key(path)
+        case .rename(let node):
+          let folder = AssetCatalog.folder(of: node.path)
+          try self.move(node, toPath: AssetCatalog.path(name, in: folder))
+        case .newFolderFor(let node):
+          let folder = AssetCatalog.path(name, in: AssetCatalog.folder(of: node.path))
+          try self.move(node, to: folder)
+      }
+    }
+  }
+
+  private func move(_ node: AssetNode, to folder: String) throws {
+    try self.move(node, toPath: AssetCatalog.path(node.name, in: folder))
+  }
+
+  private func move(_ node: AssetNode, toPath path: String) throws {
+    self.leftUses = try self.model.moveAsset(at: node.path, to: path)
+    self.selectedID = AssetCatalog.key(path)
+  }
+
+  private func add(_ files: [ImportedFile], to folder: String) {
+    self.perform {
+      if let path = try self.model.addAssets(files, toFolder: folder).first {
+        self.selectedID = AssetCatalog.key(path)
+      }
+    }
+  }
+
+  private func replace(with result: Result<URL, Error>) {
+    guard let name = self.replaced else {
+      return
+    }
+    self.perform {
+      let url = try result.get()
+      let files = try await Task.detached { try ImportedFile.read([url]) }.value
+      if let data = files.first?.data {
+        try self.model.replaceAsset(name, with: data)
+      }
+    }
+  }
+
+  private func delete(_ node: AssetNode) {
+    let names = self.model.workbook.assets.entries(at: node.path).map(\.name)
+    let uses = self.model.uses(ofAssets: names)
+    if uses.isEmpty {
+      self.perform {
+        try self.model.removeAsset(at: node.path)
+      }
+    } else {
+      self.deleted = (node, uses)
+    }
+  }
+
+  private func summary(_ uses: [AssetUse]) -> String {
+    let workbook = self.model.workbook
+    let titles = uses.prefix(10).map { workbook.title(of: $0) }.joined(separator: ", ")
+    return titles + (uses.count > 10 ? ", …" : "")
+  }
+
+  private func perform(_ action: @escaping () async throws -> Void) {
+    Task {
+      do {
+        try await action()
+      } catch {
+        self.error = error.localizedDescription
+      }
+    }
+  }
+}
+
+///
+/// The selected asset: a picture if it is an image, and where the workbook uses it
+///
+private struct AssetDetails: View {
+  let model: WorkbookModel
+  let node: AssetNode
+  let select: (SheetID, CellPosition) -> Void
+
+  /// What the uses depend on
+  private struct Version: Hashable {
+    let node: AssetNode
+    let workbook: Int
+  }
+
+  /// More uses would make the panel slow
+  private static let maxCount = 200
+
+  /// Nil until they are known
+  @State private var uses: [AssetUse]? = nil
+
+  var body: some View {
+    let workbook = self.model.workbook
+    VStack(alignment: .leading, spacing: 6) {
+      if self.node.entry != nil && AssetIcon.isImage(self.node) {
+        AssetIcon(node: self.node, size: 120, model: self.model)
+          .frame(maxWidth: .infinity)
+      }
+      Text("Used in")
+        .font(.headline)
+      if let uses = self.uses {
+        if uses.isEmpty {
+          Text("No uses were found. Names that a formula or a program computes are not recognized.")
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        } else {
+          ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+              ForEach(uses.prefix(AssetDetails.maxCount), id: \.self) { use in
+                if case .cell(let sheet, let pos) = use {
+                  Button {
+                    self.select(sheet, pos)
+                  } label: {
+                    Text(verbatim: workbook.title(of: use))
+                  }
+                  .buttonStyle(.borderless)
+                } else {
+                  Text(verbatim: workbook.title(of: use))
+                }
+              }
+              if uses.count > AssetDetails.maxCount {
+                Text("and \(uses.count - AssetDetails.maxCount) more")
+                  .foregroundStyle(.secondary)
+              }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+          }
+          .frame(maxHeight: 140)
+          .fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    }
+    .task(id: Version(node: self.node, workbook: self.model.version)) {
+      let names = workbook.assets.entries(at: self.node.path).map(\.name)
+      let assets = self.model.assets
+      let uses = await Task.detached {
+        workbook.uses(ofAssets: names) { try? assets.data(ofAsset: $0) }
+      }.value
+      if !Task.isCancelled {
+        self.uses = uses
+      }
+    }
+  }
+}
+
+///
+/// A small picture of an image, or a symbol for the kind of a file
+///
+private struct AssetIcon: View {
+  let node: AssetNode
+  let size: CGFloat
+  let model: WorkbookModel
+
+  @State private var image: CGImage? = nil
+
+  var body: some View {
+    Group {
+      if let image = self.image {
+        Image(decorative: image, scale: 1)
+          .resizable()
+          .aspectRatio(contentMode: .fit)
+      } else {
+        Image(systemName: self.symbol)
+          .foregroundStyle(.secondary)
+      }
+    }
+    .frame(width: self.size, height: self.size)
+    .task(id: self.node.entry) {
+      guard let entry = self.node.entry, AssetIcon.isImage(self.node) else {
+        return
+      }
+      let assets = self.model.assets
+      // For screens with a high resolution
+      let pixels = Int(self.size) * 3
+      let image = await Task.detached {
+        (try? assets.data(ofAsset: entry.name)).flatMap { AssetIcon.thumbnail($0, pixels: pixels) }
+      }.value
+      if !Task.isCancelled {
+        self.image = image
+      }
+    }
+  }
+
+  static func isImage(_ node: AssetNode) -> Bool {
+    let type = UTType(filenameExtension: (node.name as NSString).pathExtension)
+    return node.entry != nil && (type?.conforms(to: .image) ?? false)
+  }
+
+  private var symbol: String {
+    if self.node.isFolder {
+      return "folder"
+    } else if AssetIcon.isImage(self.node) {
+      return "photo"
+    } else if EngineWorkbook.syntax(ofAsset: self.node.name) != nil {
+      return "curlybraces"
+    } else if TableReader.source(forAsset: self.node.name) != nil {
+      return "tablecells"
+    }
+    return "doc"
+  }
+
+  nonisolated private static func thumbnail(_ data: Data, pixels: Int) -> CGImage? {
+    return CGImageSourceCreateWithData(data as CFData, nil).flatMap { source in
+      CGImageSourceCreateThumbnailAtIndex(source, 0, [
+        kCGImageSourceCreateThumbnailFromImageAlways: true,
+        kCGImageSourceCreateThumbnailWithTransform: true,
+        kCGImageSourceThumbnailMaxPixelSize: pixels
+      ] as CFDictionary)
+    }
+  }
+}
+
+///
+/// An asset that the user saves as a file
+///
+private struct AssetExport: Transferable {
+  let name: String
+  let data: Data
+
+  static var transferRepresentation: some TransferRepresentation {
+    DataRepresentation(exportedContentType: .data) { $0.data }
+  }
+}
+
+extension Workbook {
+
+  /// Describes the place for the user.
+  func title(of use: AssetUse) -> String {
+    let table = { (sheet: SheetID, table: TableID) -> String in
+      let sheet = self[sheet: sheet]
+      let table = sheet?.tables.first { $0.id == table }
+      return "\(sheet?.name ?? "").\(table?.name ?? "")"
+    }
+    switch use {
+      case .cell(let sheet, let pos):
+        return "\(self[sheet: sheet]?.name ?? "").\(pos)"
+      case .table(let sheet, let id):
+        return String(localized: "Table \(table(sheet, id))")
+      case .tableCode(let sheet, let id):
+        return String(localized: "Code of the table \(table(sheet, id))")
+      case .code(let part):
+        return self.title(of: part)
+    }
+  }
+}

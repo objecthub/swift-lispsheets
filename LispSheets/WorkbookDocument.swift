@@ -11,6 +11,9 @@ import UniformTypeIdentifiers
 nonisolated extension UTType {
   /// A workbook document, a folder that is shown as a file (see `WorkbookBundle`)
   static let lispSheetsWorkbook = UTType(exportedAs: "net.objecthub.lispsheets.workbook")
+
+  /// An asset that is dragged within the list of the assets
+  static let lispSheetsAsset = UTType(exportedAs: "net.objecthub.lispsheets.asset")
 }
 
 ///

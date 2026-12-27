@@ -31,7 +31,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
-| Dropping images onto cells, and inserting them from files | Not implemented |
+| Dropping images onto cells, and inserting them from files | Implemented |
+| [Managing assets](#assets) with folders | Implemented |
 
 ### Decisions
 
@@ -353,6 +354,8 @@ formula bar and in other text fields, the commands apply to the text.
 - **Assets.** An asset that the workbook already has is not stored again. If another one has the
   same name, the new one gets a number, and the pasted formulas refer to it. Undo also removes
   the asset. Clearing the cell does not, since programs may use it.
+- **Image files** can also be dropped onto a cell, or chosen with Insert Image. Other files cannot be
+  dropped onto cells; they are imported as tables in the panel Tables.
 - **Sizes.** Columns and rows do not grow when an image is pasted. A double-click on the border
   between two names fits them to the image.
 - **Undo and change handlers.** Pasting is one undo step, and also moving cells. Change handlers
@@ -468,9 +471,30 @@ Assets are files that are stored in the workbook bundle, in its folder assets, w
 the user wants them. Copying or sending the workbook includes them. To save memory, the document
 model does not contain their data, only a catalog with the name, size and digest of each file. The
 contents are loaded from the bundle when a table or a program asks for them. Only new assets stay in
-memory, and removed ones, so that the user can undo this. The app adds an asset when the user
-imports a file as a table. Renaming an asset updates the tables that use it, but not the text of
-programs and formulas.
+memory, and removed ones, so that the user can undo this. The app also adds an asset when the user
+imports a file as a table, or pastes an image.
+
+**Managing assets in the app.** The panel Assets lists the files with their folders. Each change is
+one undo step.
+
+- **Folders.** The name of an asset is its path, such as `Images/Logo.png`. Folders can be empty,
+  and stay when their last file is moved or deleted. A folder and a file cannot have the same path.
+- **Adding.** Files and folders can be chosen or dropped onto a folder of the list. Hidden files are
+  left out. If another file has the same name, the new one gets a number.
+- **Renaming and moving.** The user can change the whole name, including the extension, and drag
+  files and folders to other folders. Formulas follow if the name is a literal argument of
+  `image-asset` or `read-asset`, and so do tables, which keep their file type. The text of programs
+  does not change, since the app cannot know what a name means there. It shows where the old name
+  still appears in quotes. Change handlers are not called.
+- **Replacing.** A file can get new content under its old name. What uses it is computed again.
+- **Deleting.** If the workbook uses the file, the app lists the places and asks first. The user can
+  still delete it; formulas and tables that use it then fail.
+- **Exporting** saves a copy outside of the workbook.
+- **Uses.** For the selected file, the panel shows the formulas, tables and programs that contain
+  its name in quotes. It cannot find names that code computes, as in `=image-asset(A1)`.
+
+If a program contains the name of a file that has changed, the app says that the programs have to
+run again.
 
 ## Programs and evaluation
 
@@ -710,7 +734,8 @@ same bytes.
 
 ```
 Sales.lispsheets/
-  workbook.pb                   format version, order of sheets, list of programs, settings
+  workbook.pb                   format version, order of sheets, list of programs, settings, and
+                                the folders of the assets that are empty
   programs/
     p-7f3a.lcs, p-c81d.scm      the initializer and the other programs (.lcs or .scm)
   libraries/
@@ -986,8 +1011,7 @@ The design works around these; small additions to LispKitCS would remove the wor
 ## Order of implementation
 
 All steps are done, except for editing the records of CSV and SQLite tables in the app, the working
-copy of the assets, buttons and a console for commands, and dropping images or inserting them from
-files.
+copy of the assets, and buttons and a console for commands.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.
