@@ -206,7 +206,8 @@ beginning of the value. Strings and what the user typed can have any length.
 **Images and drawings.** LispKit cannot serialize them, so a formula computes them. When the user
 pastes, drops or inserts an image, the app stores the file in the assets and enters a formula that
 loads it, such as `=image-asset("Logo.png")`. The file stays a normal image file, and several cells
-can use it. The procedure is not called `load-image`, since a program that imports `(lispkit draw)`
+can use it. If an asset is added, changed or removed, formulas that contain its name are computed
+again. The procedure is not called `load-image`, since a program that imports `(lispkit draw)`
 would replace it with LispKit's procedure of this name.
 
 A cell shows the image or drawing that its formula returns, whichever way the formula made it. The

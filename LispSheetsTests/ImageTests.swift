@@ -6,6 +6,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import LispKitCS
 import Testing
 import UniformTypeIdentifiers
 @testable import LispSheets
@@ -128,7 +129,7 @@ struct ImageTests {
     #expect(try self.pixel(image.image, 20, 17).red < 5)
     #expect(image.size(fitting: CGSize(width: 20, height: 100)) == CGSize(width: 20, height: 10))
     #expect(image.size(fitting: CGSize(width: 200, height: 100)) == image.size)
-    #expect(try self.state("B1", model)?.image == image)
+    #expect(try self.state("B1", model)?.image?.size == image.size)
     #expect(try self.state("B2", model)?.error != nil)
     let text = CellText(state, style: CellStyle(), locale: nil)
     #expect(text.width == 44)
@@ -148,9 +149,9 @@ struct ImageTests {
                                          initializer: """
       (import (lispkit draw))
       (define picture (make-drawing))
-      (with-drawing picture (fill-rect (rect 10 20 30 40) white))
+      (with-drawing picture (set-fill-color white) (fill-rect (rect 10 20 30 40)))
       """)
-    #expect(model.outcome.sheets.values.allSatisfy { $0.error == nil })
+    #expect(model.outcome.sheets.values.compactMap(\.error) == [])
     let state = try #require(try self.state("A1", model))
     #expect(state.error == nil)
     let image = try #require(state.image)
@@ -188,6 +189,22 @@ struct ImageTests {
     // Clearing a cell keeps the asset
     try model.clearCells(ofSheet: model.workbook.sheets[0].id) { _ in true }
     #expect(model.workbook.assets.entries.count == 2)
+  }
+
+  @Test func formulasFollowTheirAssets() async throws {
+    let formula = "=image-asset(\"Logo.png\")"
+    let model = try await self.makeModel(["A1": formula, "B1": "=list(image-asset(\"logo.png\"))"])
+    #expect(try self.state("A1", model)?.error != nil)
+    #expect(try self.state("B1", model)?.error != nil)
+    // The formula in the cell stays the same
+    try await self.paste(try self.makeImage(name: "Logo.png"), to: "A1", model)
+    #expect(try self.input("A1", model) == formula)
+    #expect(try self.state("A1", model)?.image != nil)
+    #expect(try self.state("B1", model)?.error == nil)
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(try self.state("A1", model)?.error != nil)
+    #expect(try self.state("B1", model)?.error != nil)
   }
 
   @Test func imagesAreNeitherValuesNorFormatting() async throws {

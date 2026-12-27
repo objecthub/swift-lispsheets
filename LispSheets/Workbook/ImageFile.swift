@@ -5,6 +5,7 @@
 
 import Foundation
 import ImageIO
+import LispKitCS
 import UniformTypeIdentifiers
 
 ///
@@ -80,7 +81,8 @@ nonisolated enum AssetReference {
 
   /// Returns the names of all assets to which the formula in a cell refers.
   static func names(in content: CellContent?) -> [String] {
-    guard case .formula(let source, _) = content else {
+    // The regular expression is slow for many formulas
+    guard case .formula(let source, _) = content, source.contains("-asset") else {
       return []
     }
     return source.matches(of: self.call).map { self.unescaped($0.output.1) }

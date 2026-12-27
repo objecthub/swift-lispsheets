@@ -7,6 +7,7 @@ import Foundation
 import LispKit
 import LispKitCS
 import Observation
+import UniformTypeIdentifiers
 
 ///
 /// The state of a workbook for the interface: the content of the document, and what its cells
@@ -516,8 +517,10 @@ final class WorkbookModel {
     }
     self.needsRun = self.needsRun || new.initializer != old.initializer ||
       new.programs != old.programs || new.libraries != old.libraries
+    var editedAssets: Set<String> = []
     if new.assets != old.assets {
-      self.editedAssets.formUnion(self.assets.update(from: old.assets, to: new.assets))
+      editedAssets = self.assets.update(from: old.assets, to: new.assets)
+      self.editedAssets.formUnion(editedAssets)
     }
     for sheet in new.sheets {
       let oldSheet = old[sheet: sheet.id]
@@ -531,10 +534,16 @@ final class WorkbookModel {
         self.hasNewSheets = true
         self.states[sheet.id] = [:]
       }
-      if sheet.cells != oldCells {
+      // Formulas that refer to a changed asset are computed again
+      let dependents = editedAssets.isEmpty ? [] : sheet.cells.filter { _, cell in
+        AssetReference.names(in: cell.content).contains {
+          editedAssets.contains(AssetCatalog.key($0))
+        }
+      }.map(\.key)
+      if sheet.cells != oldCells || !dependents.isEmpty {
         let edited = Set(sheet.cells.keys).union(oldCells.keys).filter {
           sheet.cells[$0] != oldCells[$0]
-        }
+        }.union(dependents)
         self.showEdited(edited, sheet: sheet) { revision.states[sheet.id]?[$0] }
       }
     }

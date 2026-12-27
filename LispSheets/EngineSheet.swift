@@ -130,7 +130,7 @@ nonisolated final class EngineSheet: CSSheet {
     self.workbook.writingRun?.endFormula(at: pos, of: self.id)
     if case .some(.formula(let formula, _)) = self.contents[pos] {
       self.contents[pos] = .formula(formula, result)
-      if case .object(let object) = result.value {
+      if case .object(let value) = result.value, let object = value as? NativeObject {
         // Code may have changed the object since its picture was made
         self.images.removeObject(forKey: object)
       }
@@ -421,7 +421,7 @@ nonisolated final class EngineSheet: CSSheet {
 
   /// Returns the picture of a result that is an image or a drawing. It is made only once.
   private func image(of result: Expr) -> CellImage? {
-    guard case .object(let object) = result else {
+    guard case .object(let value) = result, let object = value as? NativeObject else {
       return nil
     }
     if let image = self.images.object(forKey: object) {
