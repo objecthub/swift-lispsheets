@@ -159,7 +159,8 @@ always need `asset-path`:
   exist yet if there is no such asset, and can create it. When the program has succeeded, all changed
   and new files become assets. For SQLite databases, this includes all changes that are committed, even
   if the database is still open. If the program deletes a file, the asset stays. The files are
-  removed when the program has ended, so each run has to call `asset-path` again.
+  removed when the program has ended, so each run has to call `asset-path` again. A command that
+  uses a database opens it each time, and should close it at the end.
 - **All other code** gets a file that is only for reading. It is replaced when the asset changes.
 
 In the app, the user can lock an asset. Programs cannot change or delete it: `write-asset!` and

@@ -297,6 +297,9 @@ struct AssetTests {
     let model = try await self.makeModel(["A1": AssetTests.read],
                                          initializer: "(define (name) \"a.txt\")",
                                          files: [self.file("a.txt"), self.file("Folder/b.txt")])
+    // The files were added after the programs had been started
+    try await model.runPrograms()
+    await model.waitUntilIdle()
     try self.step {
       try model.setAsset("Folder/B.txt", isLocked: true)
     }
@@ -309,8 +312,10 @@ struct AssetTests {
     await self.undo(model)
     #expect(model.workbook.assets["a.txt"]?.isLocked == false)
     // Users can change locked assets, which stay locked
-    try model.replaceAsset("Folder/b.txt", with: Data("new".utf8))
-    try model.moveAsset(at: "Folder", to: "Other")
+    try self.step {
+      try model.replaceAsset("Folder/b.txt", with: Data("new".utf8))
+      try model.moveAsset(at: "Folder", to: "Other")
+    }
     #expect(model.workbook.assets["Other/b.txt"]?.isLocked == true)
     let snapshot = WorkbookSnapshot(workbook: model.workbook, newAssets: model.newAssets)
     let root = try WorkbookFiles().write(snapshot, previous: nil)
@@ -357,11 +362,18 @@ struct AssetTests {
   private func runCommand(_ model: WorkbookModel) async throws {
     #expect(model.outcome.sheets.values.compactMap(\.error) == [])
     let command = try #require(model.commands.first)
-    // Closes the group of the last change
-    try await Task.sleep(for: .milliseconds(20))
+    try await self.run(command, model)
+  }
+
+  /// See `step`: on macOS, the run loop does not separate the changes of a test.
+  private func run(_ command: WorkbookCommand, _ model: WorkbookModel) async throws {
+    self.undoManager.groupsByEvent = false
+    self.undoManager.beginUndoGrouping()
+    defer {
+      self.undoManager.endUndoGrouping()
+    }
     try await model.runCommand(command, sheet: model.workbook.sheets[0].id)
     await model.waitUntilIdle()
-    try await Task.sleep(for: .milliseconds(20))
   }
 
   private func string(_ asset: String, _ model: WorkbookModel) -> String? {
@@ -377,6 +389,9 @@ struct AssetTests {
       (cell-set! #f "B2" (asset-names))
       (cell-set! #f "B3" (asset-exists? "old/c.txt"))
       """), files: [self.file("a.txt"), self.file("Old/c.txt")])
+    // The files were added after the programs had been started
+    try await model.runPrograms()
+    await model.waitUntilIdle()
     let original = model.workbook
     try await self.runCommand(model)
     #expect(model.commandError == nil)
@@ -536,14 +551,14 @@ struct AssetTests {
     let data = try model.assets.data(ofAsset: "Shop.sqlite")
     #expect(try DatabaseReader(data).rows(ofTable: "items").rows.count == 2)
     #expect(model.workbook.assets.entries.map(\.name) == ["Shop.sqlite"])
-    try model.addTable(TableDefinition(name: "items", source: .sqliteTable(asset: "Shop.sqlite",
-                                                                          table: "items")),
-                       toSheet: sheet)
+    try self.step {
+      try model.addTable(TableDefinition(name: "items", source: .sqliteTable(asset: "Shop.sqlite",
+                                                                            table: "items")),
+                         toSheet: sheet)
+    }
     await model.waitUntilIdle()
     #expect(try self.text("A1", model) == "3")
-    try await Task.sleep(for: .milliseconds(20))
-    try await model.runCommand(try #require(model.commands.last), sheet: sheet)
-    await model.waitUntilIdle()
+    try await self.run(try #require(model.commands.last), model)
     #expect(model.commandError == nil)
     // The program can also read the table with its changes
     #expect(try self.input("B1", model) == "7")
