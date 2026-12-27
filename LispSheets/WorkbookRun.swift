@@ -46,6 +46,16 @@ nonisolated final class WorkbookRun {
   /// dependents takes time.
   private var written: [SheetID: Set<CellPosition>] = [:]
 
+  /// The assets that the program has changed, by their keys (see `AssetCatalog.key`). The data is
+  /// nil if the program has deleted the asset.
+  private(set) var changedAssets: [String: Data?] = [:]
+
+  /// The keys of changed assets whose dependents are not pending yet
+  private var writtenAssets: Set<String> = []
+
+  /// The files that the program has got for assets, by the keys of the assets
+  private var files: [String: AssetFiles.File] = [:]
+
   /// The cells whose formulas are being computed; each one is needed by the one before
   private var formulas: [(sheet: SheetID, position: CellPosition)] = []
 
@@ -78,8 +88,15 @@ nonisolated final class WorkbookRun {
     }
   }
 
-  /// Makes the formulas and tables pending that depend on changed cells.
+  /// Makes the formulas and tables pending that depend on changed cells and assets.
   func flush() {
+    // If this fails now, it is tried again when the program has ended
+    try? self.takeOverFiles()
+    if !self.writtenAssets.isEmpty {
+      let written = self.writtenAssets
+      self.writtenAssets = []
+      self.engine.assetsWritten(written)
+    }
     if !self.written.isEmpty {
       let written = self.written
       self.written = [:]
@@ -88,6 +105,11 @@ nonisolated final class WorkbookRun {
   }
 
   // MARK: - Writing
+
+  /// Is the running code the program itself, rather than a formula or another thread?
+  var canWrite: Bool {
+    return self.formulas.isEmpty && Thread.current === self.thread
+  }
 
   /// Throws if the code that is running must not write.
   func checkWriting() throws {
@@ -167,6 +189,120 @@ nonisolated final class WorkbookRun {
     let sources = self.engine.apply(change, toSheet: sheet.id)
     self.workbook.apply(change, toSheet: sheet.id, sources: sources)
     self.engine.setTables(self.workbook[sheet: sheet.id]?.tables ?? [], ofSheet: sheet.id)
+  }
+
+  // MARK: - Assets
+
+  /// Adds an asset or replaces its data.
+  func writeAsset(_ data: Data, name: String) throws {
+    try self.checkWriting()
+    try self.takeOverFiles()
+    let name = try self.checkedName(name)
+    try self.setAsset(name, data)
+    // The program may use the file again
+    try self.files[AssetCatalog.key(name)]?.write(data)
+  }
+
+  /// Deletes an asset. The folder that contains it stays.
+  func deleteAsset(_ name: String) throws {
+    try self.checkWriting()
+    try self.takeOverFiles()
+    guard self.workbook.assets[name] != nil else {
+      throw RuntimeError.custom("error", "there is no asset $0", [.makeString(name)])
+    }
+    let name = try self.checkedName(name)
+    try self.files[AssetCatalog.key(name)]?.write(nil)
+    self.changeAsset(name, nil) { $0.remove(name) }
+  }
+
+  /// Returns the file for an asset, which the program can change. The file does not exist if there
+  /// is no such asset. The program can create it then.
+  func file(ofAsset name: String) throws -> URL {
+    try self.checkWriting()
+    let name = try self.checkedName(name)
+    let key = AssetCatalog.key(name)
+    var file = try self.files[key] ?? self.engine.assetFiles.makeFile(forAsset: name)
+    if !file.exists && self.workbook.assets[name] != nil {
+      try file.write(try self.engine.data(ofAsset: name))
+    }
+    self.files[key] = file
+    return file.url
+  }
+
+  /// Files that the program has changed or created become assets.
+  func takeOverFiles() throws {
+    guard !self.files.isEmpty && self.canWrite else {
+      return
+    }
+    for (key, file) in self.files.sorted(by: { $0.key < $1.key }) {
+      var file = file
+      if let data = try file.changedData() {
+        try self.setAsset(try self.checkedName(file.name), data)
+        self.files[key] = file
+      }
+    }
+  }
+
+  /// Has to be called when the program has succeeded. Throws if a file cannot become an asset.
+  func finish() throws {
+    self.formulas = []
+    try self.takeOverFiles()
+  }
+
+  /// Has to be called when the program has ended.
+  func removeFiles() {
+    for file in self.files.values {
+      file.remove()
+    }
+    self.files = [:]
+  }
+
+  /// Returns the name of the asset if there is one, or else the name for a new one. Throws if the
+  /// asset cannot be changed.
+  private func checkedName(_ name: String) throws -> String {
+    let catalog = self.workbook.assets
+    if let entry = catalog[name] {
+      guard !entry.isLocked else {
+        throw RuntimeError.custom("error", "the asset $0 is locked", [.makeString(entry.name)])
+      }
+      return entry.name
+    }
+    guard AssetCatalog.isValid(name) else {
+      throw RuntimeError.custom("error", "$0 cannot be the name of an asset", [.makeString(name)])
+    }
+    guard !catalog.hasFolder(name) else {
+      throw RuntimeError.custom("error", "$0 is a folder of the assets", [.makeString(name)])
+    }
+    if let file = catalog.file(blocking: name) {
+      throw RuntimeError.custom("error", "the asset $0 is not a folder", [.makeString(file.name)])
+    }
+    return name.precomposedStringWithCanonicalMapping
+  }
+
+  private func setAsset(_ name: String, _ data: Data) throws {
+    let digest = WorkbookAssets.digest(of: data)
+    if let entry = self.workbook.assets[name] {
+      // Assets that were not read yet have no digest
+      let isSame = entry.digest.map { $0 == digest } ??
+        (try? self.engine.data(ofAsset: name) == data) ?? false
+      guard !isSame else {
+        return
+      }
+    }
+    self.changeAsset(name, data) {
+      $0.set(AssetCatalog.Entry(name: name, size: data.count, digest: digest))
+    }
+  }
+
+  private func changeAsset(_ name: String,
+                           _ data: Data?,
+                           _ change: (inout AssetCatalog) -> Void) {
+    let key = AssetCatalog.key(name)
+    self.hasChanges = true
+    self.changedAssets.updateValue(data, forKey: key)
+    self.writtenAssets.insert(key)
+    change(&self.workbook.assets)
+    self.engine.assetCatalog = self.workbook.assets
   }
 }
 

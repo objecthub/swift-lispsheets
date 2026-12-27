@@ -214,6 +214,9 @@ nonisolated struct WorkbookBundle {
           workbook.assets.file(blocking: folder) == nil {
       workbook.assets.addFolder(folder)
     }
+    for name in manifest.lockedAssets {
+      workbook.assets.setLocked(true, name)
+    }
     problems += assets.problems
     workbook.settings = manifest.settings
     workbook.unknown = manifest.unknown

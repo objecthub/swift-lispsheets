@@ -71,9 +71,14 @@ nonisolated final class EngineSheet: CSSheet {
   override func cell(column: Int, row: Int) throws -> CSCell {
     let pos = CellPosition(column: column, row: row)
     let run = self.workbook.writingRun
-    if let run, case .some(.formula(_, .some)) = self.contents[pos] {
-      // The result may be outdated
-      run.flush()
+    if let run, case .some(.formula(_, let result)) = self.contents[pos] {
+      if result == nil {
+        // The formula may read an asset
+        try? run.takeOverFiles()
+      } else {
+        // The result may be outdated
+        run.flush()
+      }
     }
     switch self.contents[pos] {
       case .none:
@@ -182,6 +187,24 @@ nonisolated final class EngineSheet: CSSheet {
     } catch {
       self.contents[pos] = .unavailable(.custom("error", error.localizedDescription, []))
     }
+  }
+
+  /// Makes the formulas pending that refer to an asset by name, and returns their positions. `keys`
+  /// are the keys of the names (see `AssetCatalog.key`).
+  func invalidateFormulas(usingAssets keys: Set<String>) -> Set<CellPosition> {
+    var positions: Set<CellPosition> = []
+    for pos in self.contents.keys {
+      let content = self.documentContent(at: pos)
+      if AssetReference.names(in: content).contains(where: {
+        keys.contains(AssetCatalog.key($0))
+      }) {
+        positions.insert(pos)
+      }
+    }
+    for pos in positions {
+      self.set(self.documentContent(at: pos), at: pos)
+    }
+    return positions
   }
 
   /// Returns the content that the cell has in the document. It is nil for empty cells and for

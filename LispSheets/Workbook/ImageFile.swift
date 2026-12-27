@@ -71,9 +71,10 @@ nonisolated struct ImageFile: Hashable, Sendable {
 ///
 nonisolated enum AssetReference {
 
-  /// Matches both syntaxes: `image-asset("Logo.png")` and `(image-asset "Logo.png")`
+  /// Matches both syntaxes: `image-asset("Logo.png")` and `(image-asset "Logo.png")`, and the same
+  /// for `read-asset` and `asset-path`
   private static var call: Regex<(Substring, Substring)> {
-    return #/(?:image|read)-asset[\s\(]*"((?:[^"\\]|\\.)*)"/#
+    return #/(?:(?:image|read)-asset|asset-path)[\s\(]*"((?:[^"\\]|\\.)*)"/#
   }
 
   private static var image: Regex<(Substring, Substring)> {
@@ -88,7 +89,7 @@ nonisolated enum AssetReference {
   /// Returns the names of all assets to which the formula in a cell refers.
   static func names(in content: CellContent?) -> [String] {
     // The regular expression is slow for many formulas
-    guard case .formula(let source, _) = content, source.contains("-asset") else {
+    guard case .formula(let source, _) = content, source.contains("asset") else {
       return []
     }
     return source.matches(of: self.call).map { self.unescaped($0.output.1) }
@@ -106,7 +107,7 @@ nonisolated enum AssetReference {
   /// `AssetCatalog.key`).
   static func renaming(_ names: [String: String], in content: CellContent) -> CellContent {
     guard case .formula(let source, let syntax) = content, !names.isEmpty,
-          source.contains("-asset") else {
+          source.contains("asset") else {
       return content
     }
     let new = source.replacing(self.call) { match -> String in

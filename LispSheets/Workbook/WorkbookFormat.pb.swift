@@ -116,6 +116,9 @@ nonisolated struct ProtoWorkbook: Sendable {
   /// The paths of the folders of the assets that contain nothing
   var emptyAssetFolders: [String] = []
 
+  /// The names of the assets that programs cannot change
+  var lockedAssets: [String] = []
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -1848,7 +1851,7 @@ nonisolated extension ProtoSyntax: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension ProtoWorkbook: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Workbook"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}minimum_reader\0\u{1}generator\0\u{1}initializer\0\u{1}programs\0\u{1}libraries\0\u{1}sheets\0\u{1}settings\0\u{3}empty_asset_folders\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}minimum_reader\0\u{1}generator\0\u{1}initializer\0\u{1}programs\0\u{1}libraries\0\u{1}sheets\0\u{1}settings\0\u{3}empty_asset_folders\0\u{3}locked_assets\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -1865,6 +1868,7 @@ nonisolated extension ProtoWorkbook: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 7: try { try decoder.decodeRepeatedStringField(value: &self.sheets) }()
       case 8: try { try decoder.decodeSingularMessageField(value: &self._settings) }()
       case 9: try { try decoder.decodeRepeatedStringField(value: &self.emptyAssetFolders) }()
+      case 10: try { try decoder.decodeRepeatedStringField(value: &self.lockedAssets) }()
       default: break
       }
     }
@@ -1902,6 +1906,9 @@ nonisolated extension ProtoWorkbook: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if !self.emptyAssetFolders.isEmpty {
       try visitor.visitRepeatedStringField(value: self.emptyAssetFolders, fieldNumber: 9)
     }
+    if !self.lockedAssets.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.lockedAssets, fieldNumber: 10)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -1915,6 +1922,7 @@ nonisolated extension ProtoWorkbook: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs.sheets != rhs.sheets {return false}
     if lhs._settings != rhs._settings {return false}
     if lhs.emptyAssetFolders != rhs.emptyAssetFolders {return false}
+    if lhs.lockedAssets != rhs.lockedAssets {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

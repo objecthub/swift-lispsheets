@@ -20,7 +20,7 @@
           ;; Tables
           table-names table-schema table-valid? table-invalid-rows table-refresh!
           ;; Assets
-          asset-names asset-exists? read-asset image-asset
+          asset-names asset-exists? read-asset image-asset asset-path write-asset! delete-asset!
           ;; Commands
           add-command! commands remove-command!
           ;; Change handlers

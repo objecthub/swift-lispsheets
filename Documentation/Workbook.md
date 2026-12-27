@@ -6,7 +6,7 @@ with `A1`, `cell-ref`, `range-values` or `Data.Sales`.
 
 ## When programs can write
 
-Only these programs can change cells and tables:
+Only these programs can change cells and assets:
 
 - the procedure `populate` of a sheet, which the initializer of the sheet can define. It is called
   once, with the sheet as its argument, to fill a new sheet. A sheet that already has contents is
@@ -131,10 +131,41 @@ region of a sheet without an invariant and without formulas that have to be comp
 | `(asset-exists? name)` | Is there an asset with this name? |
 | `(read-asset name)` | The data of an asset as a bytevector |
 | `(image-asset name)` | The image in an asset |
+| `(write-asset! name content)` | Adds an asset or replaces its data. _content_ is a bytevector, or a string, which is stored as UTF-8. Missing folders are created |
+| `(delete-asset! name)` | Deletes an asset. The folder that contains it stays |
+| `(asset-path name)` | The path of a private file with the data of an asset, for procedures that need a file |
 
 A cell shows the image that its formula returns, e.g. `=image-asset("Logo.png")`. The app enters
 such a formula when the user pastes an image. The procedures of `(lispkit draw)` can change images
 and make drawings, which cells show, too.
+
+`write-asset!` and `delete-asset!` need a program that can write. It sees its own changes at once, and
+tables and formulas that use a changed asset are computed again. Change handlers are not called.
+
+```scheme
+(write-asset! "Export/Sales.csv" (data-frame->csv (table-ref (current-sheet) "Sales")))
+```
+
+`asset-path` copies an asset into a private folder. LispKit does not look for files there, so programs
+always need `asset-path`:
+
+```scheme
+(load-csv-data-frame (asset-path "Products.csv"))
+(save-drawing (asset-path "Reports/Chart.pdf") chart (size 400 300))
+(define db (open-database (asset-path "Shop.sqlite")))
+```
+
+- **Programs that can write** can change the file. They also get the path of a file that does not
+  exist yet if there is no such asset, and can create it. When the program has succeeded, all changed
+  and new files become assets. For SQLite databases, this includes all changes that are committed, even
+  if the database is still open. If the program deletes a file, the asset stays. The files are
+  removed when the program has ended, so each run has to call `asset-path` again. A command that
+  uses a database opens it each time, and should close it at the end.
+- **All other code** gets a file that is only for reading. It is replaced when the asset changes.
+
+In the app, the user can lock an asset. Programs cannot change or delete it: `write-asset!` and
+`delete-asset!` fail, and `asset-path` returns a file that is only for reading, which never gets back
+into the assets.
 
 ## Commands
 

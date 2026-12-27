@@ -290,4 +290,280 @@ struct AssetTests {
     #expect(!isMentioned("(f \"a.png\" Images/a.png)"))
     #expect(!isMentioned(nil))
   }
+
+  // MARK: - Locking
+
+  @Test func locksAreSaved() async throws {
+    let model = try await self.makeModel(["A1": AssetTests.read],
+                                         initializer: "(define (name) \"a.txt\")",
+                                         files: [self.file("a.txt"), self.file("Folder/b.txt")])
+    // The files were added after the programs had been started
+    try await model.runPrograms()
+    await model.waitUntilIdle()
+    try self.step {
+      try model.setAsset("Folder/B.txt", isLocked: true)
+    }
+    try self.step {
+      try model.setAsset("a.txt", isLocked: true)
+    }
+    #expect(self.undoManager.undoActionName == "Lock File")
+    // The data is the same
+    #expect(!model.needsRun)
+    await self.undo(model)
+    #expect(model.workbook.assets["a.txt"]?.isLocked == false)
+    // Users can change locked assets, which stay locked
+    try self.step {
+      try model.replaceAsset("Folder/b.txt", with: Data("new".utf8))
+      try model.moveAsset(at: "Folder", to: "Other")
+    }
+    #expect(model.workbook.assets["Other/b.txt"]?.isLocked == true)
+    let snapshot = WorkbookSnapshot(workbook: model.workbook, newAssets: model.newAssets)
+    let root = try WorkbookFiles().write(snapshot, previous: nil)
+    let workbook = try WorkbookFiles().read(root).workbook
+    #expect(workbook == model.workbook.withoutDigests)
+    #expect(workbook.assets.entries.filter(\.isLocked).map(\.name) == ["Other/b.txt"])
+  }
+
+  @Test(arguments: ["(write-asset! \"a.txt\" \"x\")", "(delete-asset! \"A.txt\")",
+                    "(write (quote x) (open-output-file (asset-path \"a.txt\")))"])
+  func programsCannotChangeLockedAssets(_ body: String) async throws {
+    let model = try await self.makeModel(["A1": AssetTests.read], initializer: self.command(body),
+                                         files: [self.file("a.txt")])
+    try model.setAsset("a.txt", isLocked: true)
+    let original = model.workbook
+    try await self.runCommand(model)
+    #expect(model.commandError != nil)
+    #expect(model.workbook == original)
+    #expect(try self.text("A1", model) == "abc")
+  }
+
+  @Test func changedCopiesOfLockedAssetsAreIgnored() async throws {
+    // A program can replace the file, but this has no effect on the asset
+    let model = try await self.makeModel(initializer: self.command("""
+      (define path (asset-path "a.txt"))
+      (delete-file path)
+      (call-with-output-file path (lambda (port) (write-string "new" port)))
+      (cell-set! #f "A1" (utf8->string (read-asset "a.txt")))
+      """), files: [self.file("a.txt")])
+    try model.setAsset("a.txt", isLocked: true)
+    try await self.runCommand(model)
+    #expect(model.commandError == nil)
+    #expect(try self.input("A1", model) == "abc")
+    #expect(try model.assets.data(ofAsset: "a.txt") == Data("abc".utf8))
+  }
+
+  // MARK: - Writing
+
+  private func command(_ body: String) -> String {
+    return "(import (lispkit sqlite)) (add-command! \"Test\" (lambda () \(body)))"
+  }
+
+  /// Runs the first command as an undo step of its own.
+  private func runCommand(_ model: WorkbookModel) async throws {
+    #expect(model.outcome.sheets.values.compactMap(\.error) == [])
+    let command = try #require(model.commands.first)
+    try await self.run(command, model)
+  }
+
+  /// See `step`: on macOS, the run loop does not separate the changes of a test.
+  private func run(_ command: WorkbookCommand, _ model: WorkbookModel) async throws {
+    self.undoManager.groupsByEvent = false
+    self.undoManager.beginUndoGrouping()
+    defer {
+      self.undoManager.endUndoGrouping()
+    }
+    try await model.runCommand(command, sheet: model.workbook.sheets[0].id)
+    await model.waitUntilIdle()
+  }
+
+  private func string(_ asset: String, _ model: WorkbookModel) -> String? {
+    return (try? model.assets.data(ofAsset: asset)).map { String(decoding: $0, as: UTF8.self) }
+  }
+
+  @Test func programsWriteAssets() async throws {
+    let model = try await self.makeModel(["A1": AssetTests.read], initializer: self.command("""
+      (write-asset! "A.txt" "Zürich")
+      (write-asset! "Export/Data/b.bin" (bytevector 1 2 3))
+      (delete-asset! "Old/c.txt")
+      (cell-set! #f "B1" (cell-ref #f 0 0))
+      (cell-set! #f "B2" (asset-names))
+      (cell-set! #f "B3" (asset-exists? "old/c.txt"))
+      """), files: [self.file("a.txt"), self.file("Old/c.txt")])
+    // The files were added after the programs had been started
+    try await model.runPrograms()
+    await model.waitUntilIdle()
+    let original = model.workbook
+    try await self.runCommand(model)
+    #expect(model.commandError == nil)
+    // The program sees what it has written
+    #expect(try self.input("B1", model) == "Zürich")
+    #expect(try self.input("B2", model) == "@(\"a.txt\" \"Export/Data/b.bin\")")
+    #expect(try self.text("A1", model) == "Zürich")
+    #expect(model.workbook.assets.entries.map(\.name) == ["a.txt", "Export/Data/b.bin"])
+    #expect(model.workbook.assets.folders == ["Export", "Export/Data", "Old"])
+    #expect(try model.assets.data(ofAsset: "Export/Data/b.bin") == Data([1, 2, 3]))
+    // The program knows that it has changed the asset
+    #expect(!model.needsRun)
+    let written = model.workbook
+    await self.undo(model)
+    #expect(model.workbook == original)
+    #expect(try self.text("A1", model) == "abc")
+    #expect(self.string("Old/c.txt", model) == "abc")
+    self.undoManager.redo()
+    await model.waitUntilIdle()
+    #expect(model.workbook == written)
+    #expect(try self.text("A1", model) == "Zürich")
+  }
+
+  @Test func writtenAssetsAreSaved() async throws {
+    let model = try await self.makeModel(initializer: self.command("""
+      (write-asset! "Export/a.txt" "new")
+      """))
+    try await self.runCommand(model)
+    let snapshot = WorkbookSnapshot(workbook: model.workbook, newAssets: model.newAssets)
+    let files = WorkbookFiles()
+    _ = try files.read(try WorkbookFiles().write(snapshot, previous: nil))
+    #expect(try files.data(ofAsset: "Export/a.txt") == Data("new".utf8))
+  }
+
+  @Test func failedProgramsWriteNoAssets() async throws {
+    let model = try await self.makeModel(["A1": AssetTests.read], initializer: self.command("""
+      (write-asset! "a.txt" "new")
+      (write-asset! "b.txt" "new")
+      (cell-ref #f 0 0)
+      (call-with-output-file (asset-path "c.txt") (lambda (port) (write-string "new" port)))
+      (error "failed")
+      """), files: [self.file("a.txt")])
+    let original = model.workbook
+    try await self.runCommand(model)
+    #expect(model.commandError?.message.contains("failed") == true)
+    #expect(model.workbook == original)
+    #expect(try self.text("A1", model) == "abc")
+    #expect(self.string("a.txt", model) == "abc")
+  }
+
+  @Test(arguments: ["(write-asset! \"../a.txt\" \"x\")", "(write-asset! \"a.txt/b.txt\" \"x\")",
+                    "(write-asset! \"Folder\" \"x\")", "(write-asset! \"b.txt\" 1)",
+                    "(delete-asset! \"b.txt\")", "(delete-asset! \"Folder\")",
+                    "(asset-path \".hidden\")", "(asset-path \"Folder\")"])
+  func rejectsWrongAssets(_ body: String) async throws {
+    let model = try await self.makeModel(
+      initializer: self.command(body),
+      files: [self.file("a.txt"), ImportedFile(path: "Folder", data: nil)])
+    let original = model.workbook
+    try await self.runCommand(model)
+    #expect(model.commandError != nil)
+    #expect(model.workbook == original)
+  }
+
+  @Test func formulasAndInitializersCannotWriteAssets() async throws {
+    let model = try await self.makeModel(
+      ["A1": "@=(write-asset! \"a.txt\" \"x\")", "A2": "@=(delete-asset! \"a.txt\")",
+       "A3": "@=(asset-path \"b.txt\")",
+       "A4": "@=(call-with-output-file (asset-path \"a.txt\") (lambda (p) (write 1 p)))",
+       "A5": "@=(call-with-input-file (asset-path \"a.txt\") read-line)"],
+      initializer: "(write-asset! \"a.txt\" \"x\")", files: [self.file("a.txt")])
+    let sheet = model.workbook.sheets[0].id
+    #expect(model.outcome.sheets[sheet]?.error != nil)
+    for name in ["A1", "A2", "A3", "A4"] {
+      #expect(model.state(of: try self.position(name), sheet: sheet)?.error != nil)
+    }
+    #expect(try self.text("A5", model) == "abc")
+    #expect(self.string("a.txt", model) == "abc")
+    // Formulas get a new copy when the asset changes
+    try model.replaceAsset("a.txt", with: Data("def".utf8))
+    await model.waitUntilIdle()
+    #expect(try self.text("A5", model) == "def")
+    try model.moveAsset(at: "a.txt", to: "c.txt")
+    await model.waitUntilIdle()
+    #expect(try self.input("A5", model) ==
+              "@=(call-with-input-file (asset-path \"c.txt\") read-line)")
+    #expect(try self.text("A5", model) == "def")
+  }
+
+  @Test func programsWithCodeHaveToRunAgain() async throws {
+    let model = try await self.makeModel(initializer: self.command("""
+      (write-asset! "tools.scm" "(define x 1)")
+      """))
+    try await self.runCommand(model)
+    #expect(model.needsRun)
+  }
+
+  // MARK: - Files
+
+  @Test func changedFilesBecomeAssets() async throws {
+    let model = try await self.makeModel(["A1": AssetTests.read], initializer: self.command("""
+      (define (write-file name text)
+        (call-with-output-file (asset-path name) (lambda (port) (write-string text port))))
+      (write-file "a.txt" "first")
+      (cell-set! #f "B1" (cell-ref #f 0 0))
+      (cell-set! #f "B2" (equal? (asset-path "a.txt") (asset-path "A.TXT")))
+      (write-file "Export/b.txt" "new")
+      (cell-set! #f "B3" (utf8->string (read-asset "Export/b.txt")))
+      (asset-path "c.txt")
+      (asset-path "d.txt")
+      (write-file "e.txt" "file")
+      (write-asset! "e.txt" "asset")
+      (cell-set! #f "B4" (call-with-input-file (asset-path "e.txt") read-line))
+      (write-file "a.txt" "second")
+      """), files: [self.file("a.txt"), self.file("c.txt")])
+    let original = model.workbook
+    let entry = original.assets["c.txt"]
+    try await self.runCommand(model)
+    #expect(model.commandError == nil)
+    #expect(try self.input("B1", model) == "first")
+    #expect(try self.input("B2", model) == "true")
+    #expect(try self.input("B3", model) == "new")
+    #expect(try self.input("B4", model) == "asset")
+    #expect(self.string("a.txt", model) == "second")
+    #expect(try self.text("A1", model) == "second")
+    // Files that the program has not changed or created have no effect
+    #expect(model.workbook.assets.entries.map(\.name) ==
+              ["a.txt", "c.txt", "e.txt", "Export/b.txt"])
+    #expect(model.workbook.assets["c.txt"] == entry)
+    await self.undo(model)
+    #expect(model.workbook == original)
+    #expect(try self.text("A1", model) == "abc")
+  }
+
+  /// The program does not close the database, so with a write-ahead log, the changes are not in the
+  /// main file.
+  @Test(arguments: ["DELETE", "WAL"])
+  func changedDatabasesBecomeAssets(_ mode: String) async throws {
+    let model = try await self.makeModel(["A1": "=sum(self.items.n)"], initializer: """
+      (import (lispkit sqlite))
+      (define (run db sql)
+        (process-statement (prepare-statement db sql)))
+      (define db #f)
+      (add-command! "Create" (lambda ()
+        (set! db (open-database (asset-path "Shop.sqlite")))
+        (run db "PRAGMA journal_mode=\(mode)")
+        (run db "CREATE TABLE items (n INTEGER)")
+        (run db "INSERT INTO items VALUES (1), (2)")))
+      (add-command! "Insert" (lambda ()
+        (set! db (open-database (asset-path "Shop.sqlite")))
+        (run db "INSERT INTO items VALUES (4)")
+        (cell-set! #f "B1" (cell-ref #f 0 0))))
+      """)
+    let sheet = model.workbook.sheets[0].id
+    try await self.runCommand(model)
+    #expect(model.commandError == nil)
+    let data = try model.assets.data(ofAsset: "Shop.sqlite")
+    #expect(try DatabaseReader(data).rows(ofTable: "items").rows.count == 2)
+    #expect(model.workbook.assets.entries.map(\.name) == ["Shop.sqlite"])
+    try self.step {
+      try model.addTable(TableDefinition(name: "items", source: .sqliteTable(asset: "Shop.sqlite",
+                                                                            table: "items")),
+                         toSheet: sheet)
+    }
+    await model.waitUntilIdle()
+    #expect(try self.text("A1", model) == "3")
+    try await self.run(try #require(model.commands.last), model)
+    #expect(model.commandError == nil)
+    // The program can also read the table with its changes
+    #expect(try self.input("B1", model) == "7")
+    #expect(try self.text("A1", model) == "7")
+    await self.undo(model)
+    #expect(try self.text("A1", model) == "3")
+  }
 }

@@ -35,6 +35,8 @@ message Workbook {
   Settings settings = 8;
   // The paths of the folders of the assets that contain nothing
   repeated string empty_asset_folders = 9;
+  // The names of the assets that programs cannot change
+  repeated string locked_assets = 10;
 }
 
 enum Syntax {
