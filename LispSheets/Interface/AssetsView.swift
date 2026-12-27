@@ -278,6 +278,13 @@ struct AssetsView: View {
     .padding(.leading, CGFloat(depth) * 20)
     .background(.tint.opacity(self.highlight(of: node)))
     .contentShape(Rectangle())
+    // The space next to the label must not react like the empty space of the list
+    .onTapGesture {
+      self.select(node)
+    }
+    .contextMenu {
+      self.menu(for: node)
+    }
     // A file stands for the folder that contains it
     .onDrop(of: self.dropTypes, isTargeted: Binding {
       self.targetID == node.id
@@ -311,15 +318,19 @@ struct AssetsView: View {
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(self.selectedID == node.id ? [.isButton, .isSelected] : .isButton)
     .onTapGesture {
-      self.selectedID = node.id
-      #if os(macOS)
-      self.focus = .assets
-      #endif
+      self.select(node)
     }
     .draggable(DraggedAsset(workbook: self.model.id, path: node.path))
     .contextMenu {
       self.menu(for: node)
     }
+  }
+
+  private func select(_ node: AssetNode) {
+    self.selectedID = node.id
+    #if os(macOS)
+    self.focus = .assets
+    #endif
   }
 
   /// Opens and closes a folder. For a file, there is only space.
