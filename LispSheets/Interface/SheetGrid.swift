@@ -109,7 +109,8 @@ struct SheetGrid: View {
           let pos = CellPosition(column: column, row: row)
           self.header(CellPosition.columnName(column), selects: GridSelection(pos, .columns),
                       isSelected: self.selection.columns?.contains(column) ?? true,
-                      insert: ("Insert Column Before", .insertColumns(at: column, count: 1)),
+                      insert: [("Insert Column Before", .insertColumns(at: column, count: 1)),
+                               ("Insert Column After", .insertColumns(at: column + 1, count: 1))],
                       delete: ("Delete Column", .deleteColumns(at: column, count: 1)))
             .frame(width: geometry.columns.size(of: column), height: SheetGrid.headerHeight)
             .offset(x: geometry.columns.offset(of: column) - self.visible.minX)
@@ -136,7 +137,8 @@ struct SheetGrid: View {
           let pos = CellPosition(column: column, row: row)
           self.header("\(row + 1)", selects: GridSelection(pos, .rows),
                       isSelected: self.selection.rows?.contains(row) ?? true,
-                      insert: ("Insert Row Above", .insertRows(at: row, count: 1)),
+                      insert: [("Insert Row Above", .insertRows(at: row, count: 1)),
+                               ("Insert Row Below", .insertRows(at: row + 1, count: 1))],
                       delete: ("Delete Row", .deleteRows(at: row, count: 1)))
             .frame(width: self.rowHeaderWidth, height: geometry.rows.size(of: row))
             .offset(y: geometry.rows.offset(of: row) - self.visible.minY)
@@ -158,7 +160,7 @@ struct SheetGrid: View {
   private func header(_ name: String,
                       selects selection: GridSelection,
                       isSelected: Bool,
-                      insert: (title: LocalizedStringKey, change: CSSheetChange),
+                      insert: [(title: LocalizedStringKey, change: CSSheetChange)],
                       delete: (title: LocalizedStringKey, change: CSSheetChange)) -> some View {
     Text(name)
       .font(.caption)
@@ -175,8 +177,12 @@ struct SheetGrid: View {
         self.menu(for: self.isSelected(selection) ? self.selection : selection)
         if self.isEditable {
           Divider()
-          Button(insert.title) {
-            self.change(insert.change)
+          ForEach(insert, id: \.change) { insert in
+            Button(insert.title) {
+              self.change(insert.change)
+            }
+            // There is nothing after the last possible column
+            .disabled(!insert.change.isValid)
           }
           Button(delete.title, role: .destructive) {
             self.change(delete.change)
