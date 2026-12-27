@@ -480,6 +480,8 @@ one undo step.
 
 - **Folders.** The name of an asset is its path, such as `Images/Logo.png`. Folders can be empty,
   and stay when their last file is moved or deleted. A folder and a file cannot have the same path.
+  New folders and files get into the selected folder, or to the top level if nothing is selected. A
+  click next to the rows or the Escape key removes the selection.
 - **Adding.** Files and folders can be chosen or dropped onto a folder of the list. Hidden files are
   left out. If another file has the same name, the new one gets a number.
 - **Renaming and moving.** The user edits the name in the list, including the extension, and drags

@@ -160,6 +160,8 @@ struct AssetsView: View {
                 self.row(node, depth: depth)
               }
             }
+            // There is always some space for clicks and drops that mean the top level
+            .padding(.bottom, 32)
           }
           .onChange(of: self.selectedID) {
             if let id = self.selectedID {
@@ -188,6 +190,13 @@ struct AssetsView: View {
           }
           return .handled
         }
+        .onKeyPress(.escape) {
+          guard self.selectedID != nil && self.renamedID == nil else {
+            return .ignored
+          }
+          self.selectedID = nil
+          return .handled
+        }
         #endif
       }
     }
@@ -196,13 +205,20 @@ struct AssetsView: View {
     .background(.background)
     #endif
     .overlay {
-      if self.isTargeted {
+      if self.isTargeted || self.dropFolder?.isEmpty == true {
         Rectangle()
           .strokeBorder(.tint, lineWidth: 2)
           .allowsHitTesting(false)
       }
     }
     .contentShape(Rectangle())
+    // A click next to the rows selects nothing, so that new folders get to the top level
+    .onTapGesture {
+      self.selectedID = nil
+      #if os(macOS)
+      self.focus = .assets
+      #endif
+    }
     .onDrop(of: self.dropTypes, isTargeted: self.$isTargeted) { providers in
       self.drop(providers, into: "")
     }
@@ -247,8 +263,7 @@ struct AssetsView: View {
       #endif
     }
     .padding(.leading, CGFloat(depth) * 20)
-    .background(.tint.opacity(self.selectedID == node.id ? 0.2 : 0))
-    .background(.tint.opacity(self.isInTarget(node) ? 0.3 : 0))
+    .background(.tint.opacity(self.highlight(of: node)))
     .contentShape(Rectangle())
     // A file stands for the folder that contains it
     .onDrop(of: self.dropTypes, isTargeted: Binding {
@@ -337,14 +352,20 @@ struct AssetsView: View {
     return node.isFolder ? node.path : AssetCatalog.folder(of: node.path)
   }
 
-  /// Is the row part of the folder into which something would be dropped?
-  private func isInTarget(_ node: AssetNode) -> Bool {
-    guard let target = self.targetID.flatMap({ self.model.workbook.assets.node($0) }) else {
-      return false
+  /// The folder into which something would be dropped that is held over a row
+  private var dropFolder: String? {
+    return self.targetID.flatMap { self.model.workbook.assets.node($0) }
+      .map { self.folder(for: $0) }
+  }
+
+  /// At most one row is highlighted: the target of a drag, or else the selected one.
+  private func highlight(of node: AssetNode) -> Double {
+    if self.isTargeted {
+      return 0
+    } else if let folder = self.dropFolder {
+      return AssetCatalog.key(folder) == node.id ? 0.3 : 0
     }
-    let folder = self.folder(for: target)
-    // The top level contains everything
-    return folder.isEmpty || AssetCatalog.isPath(node.path, in: folder)
+    return self.selectedID == node.id ? 0.2 : 0
   }
 
   #if os(macOS)
