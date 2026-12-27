@@ -183,6 +183,23 @@ struct WorkbookModelTests {
               [try self.position("A2"): .value("64")])
   }
 
+  /// Changes that spread over many steps use an index of the formulas.
+  @Test func changesSpreadAlongChains() async throws {
+    var cells = [("A1", "1"), ("C1", "=sum(A40:A60)"), ("C2", "=sum(A1:A300)"),
+                 ("C3", "=sum(A*)"), ("C4", "=C3 + 1"), ("G1", "=A300")]
+    cells += (2...300).map { ("A\($0)", "=A\($0 - 1) + 1") }
+    cells += (2...20).map { ("G\($0)", "=sum(G\($0 - 1):H\($0 - 1))") }
+    let model = try await self.makeModel(cells)
+    for (first, last, sums) in [("1", "300", ["1050", "45150", "45150", "45151"]),
+                                ("2", "301", ["1071", "45450", "45450", "45451"])] {
+      try self.set("A1", first, model)
+      await model.waitUntilIdle()
+      #expect(try self.text("A300", model) == last)
+      #expect(try self.text("G20", model) == last)
+      #expect(try ["C1", "C2", "C3", "C4"].map { try self.text($0, model) } == sums)
+    }
+  }
+
   @Test func reportsErrors() async throws {
     let model = try await self.makeModel([("A1", "=1 / 0")])
     await model.waitUntilIdle()
