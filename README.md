@@ -46,7 +46,8 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   `EngineTable.swift` loads tables, and `WorkbookRun.swift` collects the changes of a program that
   writes. `WorkbookModel.swift` is what the interface uses.
   `WorkbookDocument.swift` and `WorkbookFiles.swift` connect it with the document system.
-- `LispSheets/Interface`: the views
+- `LispSheets/Interface`: the views. `DocumentView.swift` puts them together: on macOS a sidebar, a
+  main view and an inspector, on iOS and iPadOS a grid with panels.
 - `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
   (`WorkbookBundle`)
 - `Format/WorkbookFormat.proto`: the schema of the `.pb` files in workbook documents.

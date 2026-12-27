@@ -33,6 +33,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
 | [Managing assets](#assets) with folders | Implemented |
+| [Window on macOS](#window-on-macos): both sidebars, Back and Forward | Implemented |
+| Window on macOS: changing tables and assets in the inspector, code editor, text assets, console, reordering and renaming | Not implemented |
 
 ### Decisions
 
@@ -262,8 +264,10 @@ Users select a range and change its style in a panel. Programs can do the same w
 
 **Format panel**
 
-- **Where.** A third panel next to Tables and Programs, which the button Format shows. On the iPhone
-  it is a sheet, like the other two, but with half the height, so that the cells stay visible.
+- **Where.** On macOS, the inspector shows it for a sheet (see
+  [Window on macOS](#window-on-macos)). On iPhone and iPad, it is a panel next to Tables and
+  Programs, which the button Format shows. On the iPhone it is a sheet, like the other two, but with
+  half the height, so that the cells stay visible.
   ⌘B, ⌘I and ⌘U also work without the panel; they are in the menu Format.
 - **Text.** Font, size, bold, italic, underline, strikethrough, color.
 - **Cell.** Background, horizontal and vertical alignment, wrapping, borders (all, outside, inside,
@@ -355,8 +359,8 @@ formula bar and in other text fields, the commands apply to the text.
   same name, the new one gets a number, and the pasted formulas refer to it. Undo also removes
   the asset. Clearing the cell does not, since programs may use it.
 - **Image files** can also be dropped onto a cell, or chosen with Insert Image. An image can also be
-  dragged from the panel Assets; the cell then gets the formula that loads it. Other files cannot be
-  dropped onto cells; they are imported as tables in the panel Tables.
+  dragged from the list of the assets; the cell then gets the formula that loads it. Other files
+  cannot be dropped onto cells; they are imported as tables with New Table from File.
 - **Sizes.** Columns and rows do not grow when an image is pasted. A double-click on the border
   between two names fits them to the image.
 - **Undo and change handlers.** Pasting is one undo step, and also moving cells. Change handlers
@@ -475,8 +479,8 @@ contents are loaded from the bundle when a table or a program asks for them. Onl
 memory, and removed ones, so that the user can undo this. The app also adds an asset when the user
 imports a file as a table, or pastes an image.
 
-**Managing assets in the app.** The panel Assets lists the files with their folders. Each change is
-one undo step.
+**Managing assets in the app.** The sidebar on macOS, and the panel Assets on iPhone and iPad,
+list the files with their folders. Each change is one undo step.
 
 - **Folders.** The name of an asset is its path, such as `Images/Logo.png`. Folders can be empty,
   and stay when their last file is moved or deleted. A folder and a file cannot have the same path.
@@ -499,11 +503,34 @@ one undo step.
 - **Locking.** Programs cannot change or delete a locked asset. The user can still rename, move,
   replace and delete it. A lock symbol in the list marks it, and copies of it are locked, too.
 - **Exporting** saves a copy outside of the workbook.
-- **Uses.** For the selected file, the panel shows the formulas, tables and programs that contain
+- **Uses.** For the selected file, the app shows the formulas, tables and programs that contain
   its name in quotes. It cannot find names that code computes, as in `=image-asset(A1)`.
 
 If a program contains the name of a file that has changed, the app says that the programs have to
 run again.
+
+## Window on macOS
+
+The window has three parts. iPhone and iPad keep an interface with a grid and panels.
+
+- **Sidebar.** It lists the sheets with their initializers and tables, the programs and libraries,
+  and the assets. Each section has a menu for adding something. A symbol marks code whose last run
+  has failed, and tables with an error or with rows that are not valid. The arrow keys move through
+  all sections.
+- **Main view.** It shows one item: a sheet with the formula bar and the grid, all rows of a table,
+  or the source of a program. The tabs of the sheets are visible only below a sheet. Selecting an
+  asset does not change the main view.
+- **Inspector.** It belongs to what is selected: the format of the selected cells of a sheet, the
+  settings of a table or a program, or the picture and the uses of an asset. A click into the main
+  view brings its inspector back.
+- **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
+  If the visible item is deleted, the last sheet appears, and Undo brings the item back.
+- **Commands** run with the sheet that was visible last, also while a table or a program is visible.
+- **Menu bar.** The commands of the toolbar are in the menus Insert, View and Programs, too.
+
+SwiftUI's `inspector` is not used on macOS. Together with a `NavigationSplitView`, macOS 27 can
+[hide the sidebar or crash](https://developer.apple.com/forums/thread/836901) while parts of the
+window are resized. `InspectorSplitView` is a column of its own instead.
 
 ## Programs and evaluation
 
@@ -1073,8 +1100,8 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app, and
-buttons and a console for commands.
+All steps are done, except for editing the records of CSV and SQLite tables in the app, buttons and
+a console for commands, and the rest of the [window on macOS](#window-on-macos).
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.
