@@ -27,7 +27,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Buttons and a console for commands | Not implemented |
 | Change handlers, listing and removing commands | Implemented |
-| Working copy of the assets while code runs | Not implemented; code reads assets with `read-asset`, `image-asset` and `load`, and cannot write them |
+| [Reading, writing](#programs-and-asset-files) and locking assets | Implemented |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
@@ -324,7 +324,7 @@ formula bar and in other text fields, the commands apply to the text.
   is copied, they get the image: as PNG with at most 2048 pixels in each direction, and also the
   original file if the formula just loads it.
 - **Other workbooks** get everything, including the assets whose names are in the formulas as
-  arguments of `image-asset` or `read-asset`.
+  arguments of `image-asset`, `read-asset` or `asset-path`.
 
 **Cut**
 
@@ -485,16 +485,19 @@ one undo step.
 - **Adding.** Files and folders can be chosen or dropped onto a folder of the list. Hidden files are
   left out. If another file has the same name, the new one gets a number.
 - **Renaming and moving.** The user edits the name in the list, including the extension, and drags
-  files and folders to other folders. What is dropped onto a file gets into its folder. Formulas follow if the name is a literal argument of
-  `image-asset` or `read-asset`, and so do tables, which keep their file type. The text of programs
+  files and folders to other folders. What is dropped onto a file gets into its folder. Formulas
+  follow if the name is a literal argument of `image-asset`, `read-asset` or `asset-path`, and so do
+  tables, which keep their file type. The text of programs
   does not change, since the app cannot know what a name means there. It shows where the old name
   still appears in quotes. Change handlers are not called.
 - **Duplicating** copies a file, or a folder with everything in it, in the same folder. The copy gets
   a number.
-- **Copy File Path** copies the name with its folders, as `image-asset` and `read-asset` expect it.
+- **Copy File Path** copies the name with its folders, as the procedures for assets expect it.
 - **Replacing.** A file can get new content under its old name. What uses it is computed again.
 - **Deleting.** If the workbook uses the file, the app lists the places and asks first. The user can
   still delete it; formulas and tables that use it then fail.
+- **Locking.** Programs cannot change or delete a locked asset. The user can still rename, move,
+  replace and delete it. A lock symbol in the list marks it, and copies of it are locked, too.
 - **Exporting** saves a copy outside of the workbook.
 - **Uses.** For the selected file, the panel shows the formulas, tables and programs that contain
   its name in quotes. It cannot find names that code computes, as in `=image-asset(A1)`.
@@ -613,7 +616,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
-| Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`; not implemented yet: `asset-path`, `write-asset!`, `delete-asset!` |
+| Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `write-asset!`, `delete-asset!` |
 | Commands | `add-command!` (a name for the menu and a procedure without arguments); procedures for listing and removing commands, and for change handlers: see below |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
@@ -722,13 +725,35 @@ adding a command with a name that exists replaces it.
 
 ### Programs and asset files
 
-Programs work on a private copy of the assets, never on the files in the document. While code runs,
-the copy is LispKit's current directory, so `(load-csv-data-frame "Products.csv")` and
-`cs-load("Tools.lcs")` find assets by name. `open-database` does not use that directory and needs
-`(open-database (asset-path "Shop.sqlite"))`.
+Code works with the data of assets or with private copies, never with the files in the document.
+`read-asset` and `image-asset` return the data. `write-asset!` and `delete-asset!` change assets, and
+need a program that may write.
 
-When a run ends, the app compares the copy with the catalog and adds new and changed files to the
-document.
+**Files.** Many procedures of LispKit need a file. `(asset-path name)` copies an asset into a private
+folder and returns the path, as in `(open-database (asset-path "Shop.sqlite"))`. Only the assets that
+code asks for are copied, so a workbook with many assets does not start more slowly. The folder is
+not LispKit's current directory. Otherwise, `(load-csv-data-frame "Products.csv")` would only work if
+other code had called `asset-path` before.
+
+- **Programs that may write** get a file that they can change, or create if there is no such asset.
+  When the program ends successfully, changed and new files become assets. The app compares the size
+  and date of the files first, and reads only those that differ. Changes of a file also become
+  visible to `read-asset`, tables and formulas that the program reads before it ends. If the program
+  removes a file, the asset stays, since only `delete-asset!` deletes it.
+- **Formulas, initializers and all other code** get a copy that is only for reading. It is kept until
+  the asset changes, so it is copied only once.
+
+**One step.** The assets change together with the cells when the program succeeds, in one undo step.
+If it fails, nothing changes. What uses a changed asset is computed again. Change handlers are not
+called.
+
+**Locked assets.** `write-asset!` and `delete-asset!` fail if the user has locked the asset, and
+`asset-path` returns a copy that is only for reading, for programs that may write, too. This copy
+never gets back into the assets.
+
+**Running programs again.** If a program writes an asset with the extension `.scm` or `.lcs`, the app
+says that the programs have to run again, as after a change by the user. For other assets, it does
+not, since the program itself knows what it has changed.
 
 ## Bundle format
 
@@ -741,7 +766,8 @@ same bytes.
 ```
 Sales.lispsheets/
   workbook.pb                   format version, order of sheets, list of programs, settings, and
-                                the folders of the assets that are empty
+                                the folders of the assets that are empty, and the
+                                names of the locked assets
   programs/
     p-7f3a.lcs, p-c81d.scm      the initializer and the other programs (.lcs or .scm)
   libraries/
@@ -943,7 +969,7 @@ struct WorkbookBundle {
 | When | What is read |
 | --- | --- |
 | Opening | Manifest, programs, libraries, sheets, results, and the names of the assets |
-| Preparing to run code | All assets, copied to the private working folder |
+| Running code | The assets that the code asks for |
 | Showing a table from an asset in an untrusted workbook | That asset only; no code runs |
 | Quick Look or a list of workbooks | Manifest and one sheet, or its results |
 
@@ -962,8 +988,8 @@ Save As and duplicates get every part. Unchanged parts are not encoded again, th
 still copy their files.
 
 **Databases.** SQLite may keep recent changes in a second file, so copying only the main file can
-lose data. The app therefore writes a database asset with SQLite's backup function, and never stores
-`-wal`, `-shm` or `-journal` files.
+lose data. The app therefore copies a database that a program has changed with SQLite's backup
+function, and never stores `-wal`, `-shm` or `-journal` files.
 
 **Autosave during a program.** The snapshot comes from the model, not from the interpreter. It holds
 the state before the run, and never half of a program's writes.
@@ -1016,8 +1042,8 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app, the working
-copy of the assets, and buttons and a console for commands.
+All steps are done, except for editing the records of CSV and SQLite tables in the app, and
+buttons and a console for commands.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

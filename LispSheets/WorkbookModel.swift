@@ -552,9 +552,9 @@ final class WorkbookModel {
       editedAssets = self.assets.update(from: old.assets, to: new.assets)
       self.editedAssets.formUnion(editedAssets)
       // Programs may have read them
-      self.needsRun = self.needsRun ||
+      self.needsRun = self.needsRun || !editedAssets.isEmpty && (
         editedAssets.contains { EngineWorkbook.syntax(ofAsset: $0) != nil } ||
-        !new.programs(usingAssets: editedAssets) { try? self.assets.data(ofAsset: $0) }.isEmpty
+        !new.programs(usingAssets: editedAssets) { try? self.assets.data(ofAsset: $0) }.isEmpty)
     }
     for sheet in new.sheets {
       let oldSheet = old[sheet: sheet.id]
@@ -1644,7 +1644,7 @@ final class WorkbookModel {
       let data = try self.assets.data(ofAsset: entry.name)
       // Undo needs the data under the old name
       try self.assets.keep(entry.name)
-      workbook.assets.set(self.assets.add(data, name: name))
+      workbook.assets.set(self.assets.add(data, name: name, isLocked: entry.isLocked))
       names[AssetCatalog.key(entry.name)] = name
     }
     workbook.renameUses(ofAssets: names)
@@ -1671,7 +1671,8 @@ final class WorkbookModel {
     }
     for entry in catalog.entries(at: path) {
       let name = AssetCatalog.path(entry.name, movedFrom: path, to: newPath)
-      catalog.set(self.assets.add(try self.assets.data(ofAsset: entry.name), name: name))
+      catalog.set(self.assets.add(try self.assets.data(ofAsset: entry.name), name: name,
+                                  isLocked: entry.isLocked))
     }
     self.change(isFolder ? "Duplicate Folder" : "Duplicate File") { $0.assets = catalog }
     return newPath
@@ -1695,8 +1696,20 @@ final class WorkbookModel {
       return
     }
     try self.assets.keep(entry.name)
-    let new = self.assets.add(data, name: entry.name)
+    let new = self.assets.add(data, name: entry.name, isLocked: entry.isLocked)
     self.change("Replace File") { $0.assets.set(new) }
+  }
+
+  /// Locks or unlocks an asset. Programs cannot change or delete a locked asset.
+  func setAsset(_ name: String, isLocked: Bool) throws {
+    guard let entry = self.workbook.assets[name] else {
+      throw ModelError.unknownAsset(name)
+    }
+    if entry.isLocked != isLocked {
+      self.change(isLocked ? "Lock File" : "Unlock File") {
+        $0.assets.setLocked(isLocked, name)
+      }
+    }
   }
 
   /// Removes an asset, or a folder with everything in it. What uses the assets fails.
@@ -2055,6 +2068,9 @@ final class WorkbookModel {
       workbook.sheets[index].isPopulated = true
     }
     let old = self.workbook
+    if workbook.assets != old.assets {
+      self.takeOverAssets(of: run)
+    }
     self.workbook = workbook
     if !run.movedSheets.isEmpty {
       self.cut = nil
@@ -2071,6 +2087,22 @@ final class WorkbookModel {
         }
       }
     }
+  }
+
+  /// Keeps the data of the assets that a program has written, and for undo that of the previous
+  /// ones.
+  private func takeOverAssets(of run: WorkbookRun) {
+    for (key, data) in run.changedAssets {
+      if let entry = self.workbook.assets[key] {
+        try? self.assets.keep(entry.name)
+      }
+      if let data {
+        _ = self.assets.add(data, name: key)
+      }
+      // The program itself knows about other assets
+      self.needsRun = self.needsRun || EngineWorkbook.syntax(ofAsset: key) != nil
+    }
+    _ = self.assets.update(from: self.workbook.assets, to: run.workbook.assets)
   }
 
   /// Returns the cells of `old` that are different in `new`, or nil if there are other changes.

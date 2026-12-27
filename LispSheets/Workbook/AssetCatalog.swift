@@ -20,6 +20,13 @@ nonisolated struct AssetCatalog: Hashable, Sendable {
     var size: Int? = nil
     /// The SHA-256 digest of the data, once it has been read
     var digest: String? = nil
+    /// Programs cannot change or delete a locked asset, but the user can.
+    var isLocked = false
+
+    /// Are the name and the data the same, as far as this is known?
+    func hasSameData(as other: Entry) -> Bool {
+      return self.name == other.name && self.size == other.size && self.digest == other.digest
+    }
   }
 
   private var entriesByKey: [String: Entry] = [:]
@@ -46,6 +53,11 @@ nonisolated struct AssetCatalog: Hashable, Sendable {
   mutating func set(_ entry: Entry) {
     self.entriesByKey[AssetCatalog.key(entry.name)] = entry
     self.addFolder(AssetCatalog.folder(of: entry.name))
+  }
+
+  /// Locks or unlocks an asset if there is one with this name.
+  mutating func setLocked(_ isLocked: Bool, _ name: String) {
+    self.entriesByKey[AssetCatalog.key(name)]?.isLocked = isLocked
   }
 
   mutating func remove(_ name: String) {

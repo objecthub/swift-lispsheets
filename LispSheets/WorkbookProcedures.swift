@@ -80,6 +80,9 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("asset-exists?", self.assetExists))
     self.define(Procedure("read-asset", self.readAsset))
     self.define(Procedure("image-asset", self.imageAsset))
+    self.define(Procedure("asset-path", self.assetPath))
+    self.define(Procedure("write-asset!", self.writeAsset))
+    self.define(Procedure("delete-asset!", self.deleteAsset))
     self.define(Procedure("add-command!", self.addCommand))
     self.define(Procedure("commands", self.commands))
     self.define(Procedure("remove-command!", self.removeCommand))
@@ -575,12 +578,19 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
 
   // MARK: - Assets
 
+  /// Returns the catalog of the assets, including what the running program has changed.
+  private func assetCatalog() throws -> AssetCatalog {
+    let engine = try self.engine()
+    try engine.writingRun?.takeOverFiles()
+    return engine.assetCatalog
+  }
+
   private func assetNames() throws -> Expr {
-    return .makeList(Exprs(try self.engine().assetCatalog.entries.map { .makeString($0.name) }))
+    return .makeList(Exprs(try self.assetCatalog().entries.map { .makeString($0.name) }))
   }
 
   private func assetExists(_ name: Expr) throws -> Expr {
-    return .makeBoolean(try self.engine().assetCatalog[name.asString()] != nil)
+    return .makeBoolean(try self.assetCatalog()[name.asString()] != nil)
   }
 
   private func readAsset(_ name: Expr) throws -> Expr {
@@ -601,12 +611,38 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   }
 
   private func data(ofAsset name: Expr) throws -> Data {
-    let engine = try self.engine()
     let asset = try name.asString()
-    guard engine.assetCatalog[asset] != nil else {
+    guard try self.assetCatalog()[asset] != nil else {
       throw self.failure("there is no asset $0", name)
     }
-    return try engine.data(ofAsset: asset)
+    return try self.engine().data(ofAsset: asset)
+  }
+
+  /// `(asset-path name)` returns the path of a file with the data of an asset. If the running
+  /// program may write, what it changes in the file gets into the asset.
+  private func assetPath(_ name: Expr) throws -> Expr {
+    return .makeString(try self.engine().file(ofAsset: name.asString()).path(percentEncoded: false))
+  }
+
+  /// `(write-asset! name content)`, where the content is a bytevector or a string
+  private func writeAsset(_ name: Expr, _ content: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let data: Data
+    switch content {
+      case .bytes(let bytes):
+        data = Data(bytes.value)
+      case .string:
+        data = Data(try content.asString().utf8)
+      default:
+        throw RuntimeError.type(content, expected: [.byteVectorType, .strType])
+    }
+    try run.writeAsset(data, name: name.asString())
+    return .void
+  }
+
+  private func deleteAsset(_ name: Expr) throws -> Expr {
+    try self.writingRun().deleteAsset(name.asString())
+    return .void
   }
 
   // MARK: - Commands

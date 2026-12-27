@@ -43,7 +43,8 @@ nonisolated struct Workbook: Hashable, Sendable {
   var withoutDigests: Workbook {
     var workbook = self
     for entry in self.assets.entries {
-      workbook.assets.set(AssetCatalog.Entry(name: entry.name, size: entry.size))
+      workbook.assets.set(AssetCatalog.Entry(name: entry.name, size: entry.size,
+                                             isLocked: entry.isLocked))
     }
     return workbook
   }

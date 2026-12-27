@@ -336,6 +336,8 @@ nonisolated struct WorkbookManifest: Hashable, Sendable {
   var settings: WorkbookSettings
   /// The paths of the folders of the assets that contain nothing
   var emptyAssetFolders: [String]
+  /// The names of the assets that programs cannot change
+  var lockedAssets: [String]
   var unknown = UnknownFields()
 
   init(_ workbook: Workbook) {
@@ -345,6 +347,7 @@ nonisolated struct WorkbookManifest: Hashable, Sendable {
     self.sheets = workbook.sheets.map(\.id)
     self.settings = workbook.settings
     self.emptyAssetFolders = workbook.assets.emptyFolders
+    self.lockedAssets = workbook.assets.entries.filter(\.isLocked).map(\.name)
     self.unknown = workbook.unknown
   }
 
@@ -372,6 +375,7 @@ nonisolated struct WorkbookManifest: Hashable, Sendable {
     }
     self.settings = WorkbookSettings(message.settings)
     self.emptyAssetFolders = message.emptyAssetFolders
+    self.lockedAssets = message.lockedAssets
     self.unknown = UnknownFields(message.withUnknownFields)
   }
 
@@ -386,6 +390,7 @@ nonisolated struct WorkbookManifest: Hashable, Sendable {
     message.sheets = self.sheets.map(\.name)
     message.settings = self.settings.message
     message.emptyAssetFolders = self.emptyAssetFolders
+    message.lockedAssets = self.lockedAssets
     return message
   }
 }

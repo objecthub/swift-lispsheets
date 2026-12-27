@@ -58,6 +58,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The names of the assets
   var assetCatalog: AssetCatalog
 
+  /// The files for libraries that cannot read the data of assets
+  let assetFiles = AssetFiles()
+
   /// The commands and change handlers that programs have added
   let hooks = ProgramHooks()
 
@@ -107,10 +110,31 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   }
 
   func data(ofAsset name: String) throws -> Data {
+    if let changed = self.writingRun?.changedAssets[AssetCatalog.key(name)] {
+      guard let data = changed else {
+        throw RuntimeError.custom("error", "there is no asset $0", [.makeString(name)])
+      }
+      return data
+    }
     guard let assets = self.assets else {
       throw RuntimeError.custom("error", "there is no asset $0", [.makeString(name)])
     }
     return try assets.data(ofAsset: name)
+  }
+
+  /// Returns a file with the data of an asset. A program that may write can change the file, or
+  /// create it if there is no such asset. All other code gets a file that is only for reading, and
+  /// so do programs if the asset is locked.
+  func file(ofAsset name: String) throws -> URL {
+    if let run = self.writingRun, run.canWrite, !(self.assetCatalog[name]?.isLocked ?? false) {
+      return try run.file(ofAsset: name)
+    }
+    guard let entry = self.assetCatalog[name] else {
+      throw RuntimeError.custom("error", "there is no asset $0", [.makeString(name)])
+    }
+    return try self.assetFiles.copy(of: entry) {
+      try self.data(ofAsset: entry.name)
+    }
   }
 
   // MARK: - Environments
@@ -367,6 +391,16 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       }
       error = self.procedureCall.evaluate(call, sheet: sheet).error
     }
+    if error == nil && !job.isCancelled {
+      do {
+        try run.finish()
+      } catch let failure as RuntimeError {
+        error = failure
+      } catch let failure {
+        error = .custom("error", failure.localizedDescription, [])
+      }
+    }
+    run.removeFiles()
     run.flush()
     self.scope = nil
     self.writingRun = nil
@@ -391,6 +425,10 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// Takes back everything that the last run has changed.
   func discard(_ run: WorkbookRun) {
     self.hooks.restore()
+    if !run.changedAssets.isEmpty {
+      self.assetCatalog = run.original.assets
+      self.assetsWritten(Set(run.changedAssets.keys))
+    }
     self.reset(from: run.workbook, to: run.original)
   }
 
@@ -534,6 +572,15 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
         table.markOutdated()
       }
     }
+  }
+
+  /// Has to be called when a program has changed assets. This also makes the formulas pending that
+  /// refer to them.
+  func assetsWritten(_ names: Set<String>) {
+    self.assetsChanged(names)
+    self.invalidate(Dictionary(uniqueKeysWithValues: self.sheets.map {
+      ($0.id, $0.invalidateFormulas(usingAssets: names))
+    }))
   }
 
   // MARK: - Formulas

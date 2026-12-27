@@ -403,6 +403,12 @@ struct AssetsView: View {
         .lineLimit(1)
         .truncationMode(.middle)
       Spacer()
+      if node.entry?.isLocked ?? false {
+        Image(systemName: "lock.fill")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .accessibilityLabel("Locked")
+      }
       if let size = node.entry?.size {
         Text(Int64(size), format: .byteCount(style: .file))
           .font(.caption)
@@ -600,6 +606,14 @@ struct AssetsView: View {
         Button("Replace…", systemImage: "arrow.triangle.2.circlepath") {
           self.replaced = node.path
           self.importsReplacement = true
+        }
+      }
+      if let entry = node.entry {
+        Button(entry.isLocked ? "Unlock" : "Lock",
+               systemImage: entry.isLocked ? "lock.open" : "lock") {
+          self.attempt {
+            try self.model.setAsset(entry.name, isLocked: !entry.isLocked)
+          }
         }
       }
     }
