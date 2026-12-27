@@ -3,6 +3,7 @@
 //  LispSheetsTests
 //
 
+import LispKitCS
 import Testing
 @testable import LispSheets
 
