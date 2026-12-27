@@ -16,7 +16,7 @@ import AppKit
 ///
 struct SheetGrid: View {
   let model: WorkbookModel
-  let sheet: WorkbookSheet
+  let sheet: SheetSnapshot
   let selection: GridSelection
   let isEditable: Bool
 
@@ -51,7 +51,7 @@ struct SheetGrid: View {
 
   /// The sheet with the size that the user is changing
   private var resizedSheet: WorkbookSheet {
-    var sheet = self.sheet
+    var sheet = self.sheet.value
     if let resizing = self.resizing {
       if resizing.kind == .columns {
         sheet.layout.columnWidths[resizing.index] = resizing.size
@@ -310,7 +310,7 @@ struct SheetGrid: View {
         continue
       }
       let state = self.model.state(of: pos, sheet: self.sheet.id)
-      let style = self.sheet.effectiveStyle(at: pos, workbookStyle: settings.style)
+      let style = self.sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style)
       let text = CellText(state, style: style, locale: settings.locale)
       let old = sizes[index].flatMap { $0 } ?? 0
       if kind == .rows {
@@ -542,7 +542,7 @@ struct SheetGrid: View {
           CellView(position: pos,
                    state: self.model.state(of: pos, sheet: self.sheet.id),
                    status: self.model.status(of: pos, sheet: self.sheet.id),
-                   style: self.sheet.effectiveStyle(at: pos, workbookStyle: settings.style),
+                   style: self.sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style),
                    locale: settings.locale,
                    isSelected: self.selection.contains(pos))
             .frame(width: frame.width, height: frame.height)
@@ -809,7 +809,7 @@ private struct CellView: View {
 /// share an edge, so its line is drawn once, half of it in each cell.
 ///
 private struct BorderLayer: View {
-  let sheet: WorkbookSheet
+  let sheet: SheetSnapshot
   let workbookStyle: CellStyle
   let geometry: GridGeometry
   let columns: ClosedRange<Int>
@@ -837,7 +837,8 @@ private struct BorderLayer: View {
             // The other sides belong to the cells before
             if side == .bottom || side == .right || side == .top && row == self.rows.lowerBound ||
                 side == .left && column == self.columns.lowerBound {
-              if let edge = self.sheet.border(side, at: pos, workbookStyle: self.workbookStyle) {
+              if let edge = self.sheet.value.border(side, at: pos,
+                                                    workbookStyle: self.workbookStyle) {
                 lines[edge, default: Path()].addRect(self.line(side, of: frame, width: edge.width))
               } else {
                 grid.addRect(self.gridLine(side, of: frame))

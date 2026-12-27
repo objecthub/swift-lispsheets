@@ -412,16 +412,16 @@ struct WorkbookView: View {
 
   // MARK: - Editing
 
-  private var sheet: WorkbookSheet? {
-    return self.sheetID.flatMap { self.model.workbook[sheet: $0] } ??
-      self.model.workbook.sheets.first
+  private var sheet: SheetSnapshot? {
+    return self.sheetID.flatMap { self.model.snapshot(ofSheet: $0) } ??
+      self.model.workbook.sheets.first.flatMap { self.model.snapshot(ofSheet: $0.id) }
   }
 
-  private func selection(_ sheet: WorkbookSheet) -> GridSelection {
+  private func selection(_ sheet: SheetSnapshot) -> GridSelection {
     return self.cellInput.selections[sheet.id] ?? GridSelection(CellPosition(column: 0, row: 0))
   }
 
-  private func formulaBar(_ sheet: WorkbookSheet) -> some View {
+  private func formulaBar(_ sheet: SheetSnapshot) -> some View {
     let selection = self.selection(sheet)
     let pos = selection.active
     let content = sheet.cells[pos]?.content
@@ -482,7 +482,7 @@ struct WorkbookView: View {
   /// The error of the selected cell, or of what is typed into it. It is below the grid, so that
   /// the cells do not move when it appears.
   @ViewBuilder
-  private func message(_ sheet: WorkbookSheet) -> some View {
+  private func message(_ sheet: SheetSnapshot) -> some View {
     let state = self.model.state(of: self.selection(sheet).active, sheet: sheet.id)
     if let error = self.cellInput.error ?? state?.error {
       Divider()
@@ -703,7 +703,7 @@ struct WorkbookView: View {
       extends ? selection.extended(columns, rows) : selection.moved(columns, rows)
   }
 
-  private func clear(_ sheet: WorkbookSheet) {
+  private func clear(_ sheet: SheetSnapshot) {
     let selection = self.selection(sheet)
     self.perform {
       try self.model.clearCells(ofSheet: sheet.id, where: selection.contains)
@@ -791,7 +791,7 @@ struct WorkbookView: View {
   }
 
   /// Returns what other apps get when cells are copied: the text that the cells show.
-  private func text(of clip: CellClip, _ sheet: WorkbookSheet) -> String {
+  private func text(of clip: CellClip, _ sheet: SheetSnapshot) -> String {
     let settings = self.model.workbook.settings
     return clip.text { pos in
       let state = self.model.state(of: pos, sheet: sheet.id)
@@ -803,7 +803,7 @@ struct WorkbookView: View {
           return result.string ?? state?.text ?? ""
         }
       }
-      let style = sheet.effectiveStyle(at: pos, workbookStyle: settings.style)
+      let style = sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style)
       return state?.error != nil ? CellText.error :
         CellText(state, style: style, locale: settings.locale).text
     }
@@ -829,7 +829,7 @@ struct WorkbookView: View {
 
   // MARK: - Grid
 
-  private func grid(_ sheet: WorkbookSheet) -> some View {
+  private func grid(_ sheet: SheetSnapshot) -> some View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
               isEditable: self.isEditable, select: { selection, edits in
       guard self.commit() else {
@@ -949,10 +949,11 @@ struct WorkbookView: View {
   // MARK: - Tabs
 
   private var tabs: some View {
-    HStack(spacing: 0) {
+    let tabs = self.model.workbook.sheets.map { SheetTab(id: $0.id, name: $0.name) }
+    return HStack(spacing: 0) {
       ScrollView(.horizontal, showsIndicators: false) {
         HStack(spacing: 4) {
-          ForEach(self.model.workbook.sheets) { sheet in
+          ForEach(tabs) { sheet in
             let isSelected = sheet.id == self.sheet?.id
             Button {
               if self.commit() {

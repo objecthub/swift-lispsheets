@@ -83,6 +83,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **Cut, copy and paste.** `CellClip` holds copied cells independently of the workbook, and
   `CellClipboard` exchanges it with the clipboard of the system. After a cut, `CellMove` changes the
   references to the moved cells.
+- **Large sheets.** SwiftUI compares the values that views contain with the previous ones after each
+  change. So views get a `SheetSnapshot`, which is compared by the version of the workbook, and
+  never a `WorkbookSheet` or `Workbook` with all of its cells.
 - **Assets.** `AssetCatalog` contains the names of the assets and the folders. The names of empty
   folders are saved in `workbook.pb`, since many tools drop empty folders. `Workbook.uses` finds
   where assets are used, and `Workbook.renameUses` changes their names in formulas and tables.

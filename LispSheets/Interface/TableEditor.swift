@@ -26,7 +26,7 @@ struct TableEditor: View {
   }
 
   let model: WorkbookModel
-  let sheet: WorkbookSheet
+  let sheet: SheetSnapshot
   /// Called when the document has the definition
   let completion: (TableDefinition) -> Void
 
@@ -39,7 +39,7 @@ struct TableEditor: View {
   @State private var error: String? = nil
 
   init(model: WorkbookModel,
-       sheet: WorkbookSheet,
+       sheet: SheetSnapshot,
        table: TableDefinition,
        completion: @escaping (TableDefinition) -> Void) {
     self.model = model

@@ -471,6 +471,13 @@ final class WorkbookModel {
     }
   }
 
+  /// Returns a sheet for views.
+  func snapshot(ofSheet id: SheetID) -> SheetSnapshot? {
+    return self.workbook[sheet: id].map {
+      SheetSnapshot(value: $0, model: self.id, version: self.version)
+    }
+  }
+
   // MARK: - Undo
 
   /// The document before or after a change of more than some cells. The states show the last
@@ -586,26 +593,32 @@ final class WorkbookModel {
     self.runWaitingActions()
   }
 
+  /// Changes the states of cells in place, since a copy of all states takes long for a large sheet.
+  /// The views are only notified once. `update` must not use `self.states`.
+  private func updateStates(ofSheet id: SheetID,
+                            _ update: (inout [CellPosition: CellState]) -> Void) {
+    update(&self.states[id, default: [:]])
+  }
+
   /// Shows the changed contents of cells, and marks them for the engine. A formula shows the
-  /// result that `previous` returns until it is computed. The states change at once, since each
-  /// change notifies the views, which takes long for many cells.
+  /// result that `previous` returns until it is computed. It must not use `self.states`.
   private func showEdited<Positions: Sequence<CellPosition>>(
     _ positions: Positions,
     sheet: WorkbookSheet,
     previous: (CellPosition) -> CellState?
   ) {
-    var states = self.states[sheet.id] ?? [:]
-    for pos in positions {
-      var state = sheet.cells[pos]?.content.map { WorkbookModel.preliminaryState(of: $0) }
-      if state?.isPending ?? false, let previous = previous(pos) {
-        state?.text = previous.text
-        state?.value = previous.value
-        state?.image = previous.image
-        state?.error = previous.error
+    self.updateStates(ofSheet: sheet.id) { states in
+      for pos in positions {
+        var state = sheet.cells[pos]?.content.map { WorkbookModel.preliminaryState(of: $0) }
+        if state?.isPending ?? false, let previous = previous(pos) {
+          state?.text = previous.text
+          state?.value = previous.value
+          state?.image = previous.image
+          state?.error = previous.error
+        }
+        states[pos] = state
       }
-      states[pos] = state
     }
-    self.states[sheet.id] = states
     self.stopped[sheet.id]?.subtract(positions)
     self.edited[sheet.id, default: []].formUnion(positions)
   }
@@ -747,7 +760,11 @@ final class WorkbookModel {
         sheet.cells[pos] = cell.isEmpty ? nil : cell
       }
       self.workbook.sheets[index] = sheet
-      let states = self.states[id] ?? [:]
+      // Only of these cells; a copy of all states would prevent changing them in place
+      var states: [CellPosition: CellState] = [:]
+      for pos in cells.keys {
+        states[pos] = self.states[id]?[pos]
+      }
       self.showEdited(cells.keys, sheet: sheet) {
         CellState(text: states[$0]?.text ?? "", value: states[$0]?.value, image: states[$0]?.image)
       }
@@ -1102,13 +1119,19 @@ final class WorkbookModel {
     let old = self.workbook.sheets[index]
     var new = old
     change(&new, self.workbook.settings.style)
-    guard new != old else {
-      return
-    }
     var previous = Format(sheet: sheet, cells: [:], styles: old.styles, layout: old.layout)
-    for pos in Set(new.cells.keys).union(old.cells.keys)
-        where new.cells[pos]?.style != old.cells[pos]?.style {
-      previous.cells.updateValue(old.cells[pos]?.style, forKey: pos)
+    // The contents are the same, and comparing them would take long
+    for (pos, cell) in new.cells {
+      let style = old.cells[pos]?.style
+      if cell.style != style {
+        previous.cells.updateValue(style, forKey: pos)
+      }
+    }
+    for (pos, cell) in old.cells where new.cells[pos] == nil {
+      previous.cells.updateValue(cell.style, forKey: pos)
+    }
+    guard !previous.cells.isEmpty || new.styles != old.styles || new.layout != old.layout else {
+      return
     }
     if let id, let step = self.formatStep, step.id == id, step.version == self.version,
        step.previous.sheet == sheet {
@@ -1837,11 +1860,14 @@ final class WorkbookModel {
       self.handlerAreas = hooks.handlers.map(\.area)
     }
     for sheet in self.engine?.sheets ?? [] where self.workbook[sheet: sheet.id] != nil {
-      var states = self.states[sheet.id] ?? [:]
-      for pos in sheet.takeChanges() {
-        states[pos] = sheet.state(at: pos, previous: states[pos])
+      let changes = sheet.takeChanges()
+      if !changes.isEmpty {
+        self.updateStates(ofSheet: sheet.id) { states in
+          for pos in changes {
+            states[pos] = sheet.state(at: pos, previous: states[pos])
+          }
+        }
       }
-      self.states[sheet.id] = states
     }
   }
 
@@ -2087,10 +2113,14 @@ final class WorkbookModel {
     let recalculation = Recalculation(targets: targets, tables: tables, loader: engine.loader,
                                       runsCode: runsCode)
     self.start(.calculating, work: { recalculation.run($0) }, update: { model in
-      for (target, state) in recalculation.takeResults() {
-        // The cell may have been edited meanwhile
-        if !(model.edited[target.sheet.id]?.contains(target.position) ?? false) {
-          model.states[target.sheet.id]?[target.position] = state
+      let results = Dictionary(grouping: recalculation.takeResults()) { $0.0.sheet.id }
+      for (id, results) in results where model.states[id] != nil {
+        let edited = model.edited[id] ?? []
+        model.updateStates(ofSheet: id) { states in
+          // The cell may have been edited meanwhile
+          for (target, state) in results where !edited.contains(target.position) {
+            states[target.position] = state
+          }
         }
       }
       for (table, state) in recalculation.takeTables()
