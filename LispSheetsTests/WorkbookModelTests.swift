@@ -186,7 +186,7 @@ struct WorkbookModelTests {
   /// Changes that spread over many steps use an index of the formulas.
   @Test func changesSpreadAlongChains() async throws {
     var cells = [("A1", "1"), ("C1", "=sum(A40:A60)"), ("C2", "=sum(A1:A300)"),
-                 ("C3", "=sum(A:A)"), ("C4", "=C3 + 1"), ("G1", "=A300")]
+                 ("C3", "=sum(A*)"), ("C4", "=C3 + 1"), ("G1", "=A300")]
     cells += (2...300).map { ("A\($0)", "=A\($0 - 1) + 1") }
     cells += (2...20).map { ("G\($0)", "=sum(G\($0 - 1):H\($0 - 1))") }
     let model = try await self.makeModel(cells)
