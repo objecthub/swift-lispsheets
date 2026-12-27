@@ -338,6 +338,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
 
   /// Calls procedures one after the other, which may change `workbook`, the current content of the
   /// document. `sheet` is the current sheet, and `scope` tells to what the procedures belong.
+  /// Change handlers run with their own sheet instead.
   /// Returns the run, or throws if a procedure has failed. Then, all changes are taken back.
   func perform(_ calls: [ProcedureCall.Call],
                scope: ProgramScope,
@@ -353,11 +354,17 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       throw CancellationError()
     }
     let run = WorkbookRun(workbook, engine: self)
+    var sheet = sheet
     self.hooks.save()
     self.writingRun = run
     self.scope = scope
     var error: RuntimeError? = nil
     for call in calls where error == nil && !job.isCancelled {
+      if case .handler(_, let own, _) = call {
+        // An edit can change cells of two sheets
+        sheet = own
+        self.scope = .sheet(own.id)
+      }
       error = self.procedureCall.evaluate(call, sheet: sheet).error
     }
     run.flush()
@@ -543,5 +550,16 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     self.invalidateFormulas()
     self.invalidateTables { $0.dependsOnWorkbook }
     return sources
+  }
+
+  /// Returns the new sources of the formulas that change when the user moves cells. Unlike `apply`,
+  /// this changes nothing.
+  func sources(after move: CellMove) -> [SheetID: [CellPosition: String]] {
+    guard let source = self.sheet(move.source), let target = self.sheet(move.target) else {
+      return [:]
+    }
+    return Dictionary(uniqueKeysWithValues: self.sheets.map {
+      ($0.id, $0.sources(after: move, from: source.name, to: target.name))
+    })
   }
 }

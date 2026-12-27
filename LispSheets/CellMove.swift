@@ -1,0 +1,143 @@
+//
+//  CellMove.swift
+//  LispSheets
+//
+
+import LispKitCS
+
+///
+/// Cells that the user has cut and pasted elsewhere. References to them follow.
+///
+nonisolated struct CellMove: Hashable, Sendable {
+  let source: SheetID
+  let area: StyleArea
+  let target: SheetID
+  let columns: Int
+  let rows: Int
+
+  /// Were all cells moved to which `reference` refers? Otherwise, it stays as it is.
+  func contains(_ reference: CSReference) -> Bool {
+    func contains(_ indices: ClosedRange<Int>?, _ first: Int?, _ last: Int?) -> Bool {
+      guard let indices else {
+        return true
+      }
+      guard let first, let last else {
+        return false
+      }
+      return indices.contains(first) && indices.contains(last)
+    }
+    let (from, to) = (reference.from, reference.to ?? reference.from)
+    return !reference.isInvalid && contains(self.area.columns, from.column, to.column) &&
+      contains(self.area.rows, from.row, to.row)
+  }
+
+  /// Returns a reference to the cells at their new position. `$` makes no difference.
+  func moved(_ reference: CSReference) -> CSReference {
+    func moved(_ coordinate: CSReference.Coordinate) -> CSReference.Coordinate {
+      var coordinate = coordinate
+      coordinate.column = coordinate.column.map { $0 + self.columns }
+      coordinate.row = coordinate.row.map { $0 + self.rows }
+      return coordinate
+    }
+    var reference = reference
+    reference.from = moved(reference.from)
+    reference.to = reference.to.map(moved)
+    reference.text = CSReferenceName.text(of: reference)
+    return reference
+  }
+}
+
+nonisolated extension CSFormula {
+
+  /// Returns the source of the formula after cells were moved from the sheet called `source` to the
+  /// one called `target`, or nil if it stays the same. `sheet` is the name of the sheet to which
+  /// the formula belongs, and `newSheet` differs from it if the formula itself was moved to another
+  /// sheet. Then, its other references need the name of the old sheet.
+  func source(after move: CellMove,
+              from source: String,
+              to target: String,
+              sheet: String,
+              newSheet: String) -> String? {
+    guard self.relocatable else {
+      return nil
+    }
+    let scalars = Array(self.source.unicodeScalars)
+    var result = String.UnicodeScalarView()
+    var offset = 0
+    for ref in self.references {
+      // A reference such as `f().A1` has no name
+      guard !ref.reference.isInvalid, let name = ref.inCurrentSheet ? sheet : ref.sheetName else {
+        continue
+      }
+      let isMoved = name == source && move.contains(ref.reference)
+      let newName = isMoved ? target : name
+      let reference = isMoved ? move.moved(ref.reference) : ref.reference
+      var start = ref.offset
+      var text = reference.text
+      if newName != (ref.inCurrentSheet ? newSheet : name) {
+        if start > 0 && scalars[start - 1] == "." {
+          let old = Array(((ref.sheet ?? "self") + ".").unicodeScalars)
+          guard start >= old.count, Array(scalars[(start - old.count)..<start]) == old else {
+            continue
+          }
+          start -= old.count
+        }
+        let isBarred = start > 0 && scalars[start - 1] == "|"
+        text = CSFormula.qualified(text, newName, self.syntax, isBarred: isBarred)
+      } else if !isMoved {
+        continue
+      }
+      result.append(contentsOf: scalars[offset..<start])
+      result.append(contentsOf: text.unicodeScalars)
+      offset = ref.offset + ref.length
+    }
+    result.append(contentsOf: scalars[offset...])
+    let new = String(result)
+    return new == self.source ? nil : new
+  }
+
+  /// Returns a reference to a sheet, e.g. `Data.A1`. Other names than identifiers need quotes. In
+  /// LispKit syntax, they surround the whole reference; `isBarred` tells that they are there.
+  private static func qualified(_ reference: String,
+                                _ sheet: String,
+                                _ syntax: CSSyntax,
+                                isBarred: Bool) -> String {
+    let isIdentifier = (sheet.utf8.first.map { !(UInt8(ascii: "0")...UInt8(ascii: "9") ~= $0) } ??
+      false) && sheet.unicodeScalars.allSatisfy {
+      $0.isASCII && $0.properties.isAlphabetic || "0"..."9" ~= $0 || $0 == "_"
+    }
+    switch syntax {
+      case .cs:
+        if isIdentifier && !CSScanner.keywords.contains(sheet) &&
+            CSReferenceName.parse(sheet) == nil {
+          return sheet + "." + reference
+        }
+        let name = sheet.replacing("\\", with: "\\\\").replacing("`", with: "\\`")
+        return "`" + name + "`." + reference
+      case .lispkit:
+        let name = sheet.replacing("\\", with: "\\\\").replacing("|", with: "\\|")
+        let symbol = name + "." + reference
+        return isBarred || isIdentifier ? symbol : "|" + symbol + "|"
+    }
+  }
+}
+
+nonisolated extension WorkbookSheet {
+
+  /// Moves the tables whose region was moved within this sheet.
+  mutating func moveTables(_ move: CellMove) {
+    for (index, table) in self.tables.enumerated() {
+      guard case .region(let area) = table.source,
+            move.area.contains(CellPosition(column: area.columns.lowerBound,
+                                            row: area.rows.lowerBound)),
+            move.area.contains(CellPosition(column: area.columns.upperBound,
+                                            row: area.rows.upperBound)) else {
+        continue
+      }
+      self.tables[index].source = .region(CellArea(
+        columns: (area.columns.lowerBound + move.columns)...(
+          area.columns.upperBound + move.columns),
+        rows: (area.rows.lowerBound + move.rows)...(area.rows.upperBound + move.rows)))
+    }
+  }
+}

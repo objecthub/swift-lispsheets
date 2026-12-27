@@ -122,8 +122,12 @@ nonisolated struct GridGeometry: Hashable, Sendable {
 
   /// Returns the frame of a selection. Whole columns and rows end where the grid ends.
   func frame(of selection: GridSelection) -> CGRect {
-    let columns = selection.columns ?? 0...(self.columns.count - 1)
-    let rows = selection.rows ?? 0...(self.rows.count - 1)
+    return self.frame(of: selection.styleArea)
+  }
+
+  func frame(of area: StyleArea) -> CGRect {
+    let columns = area.columns ?? 0...(self.columns.count - 1)
+    let rows = area.rows ?? 0...(self.rows.count - 1)
     return self.frame(of: CellPosition(column: columns.lowerBound, row: rows.lowerBound))
       .union(self.frame(of: CellPosition(column: columns.upperBound, row: rows.upperBound)))
   }

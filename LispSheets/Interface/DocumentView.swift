@@ -674,6 +674,86 @@ struct WorkbookView: View {
     }
   }
 
+  /// Performs an action with the selected cells, or with those in `selection`, which the user then
+  /// has selected.
+  private func perform(_ action: CellAction, _ selection: GridSelection? = nil) {
+    guard self.commit(), let sheet = self.sheet else {
+      return
+    }
+    if let selection {
+      self.cellInput.selections[sheet.id] = selection
+    }
+    let area = self.selection(sheet).styleArea
+    switch action {
+      case .cut, .copy:
+        // Not in a task, since the next key can already be the one for pasting
+        do {
+          let clip: CellClip
+          if case .cut = action, self.isEditable {
+            clip = try self.model.cutCells(in: area, ofSheet: sheet.id)
+          } else {
+            clip = try self.model.copyCells(in: area, ofSheet: sheet.id)
+          }
+          try CellClipboard.write(clip, text: self.text(of: clip, sheet))
+        } catch {
+          self.error = error.localizedDescription
+        }
+      case .paste(let part):
+        guard self.isEditable, let content = CellClipboard.read() else {
+          return
+        }
+        self.perform {
+          let pasted: StyleArea
+          switch content {
+            case .cells(let clip):
+              pasted = try await self.model.paste(clip, part, into: area, ofSheet: sheet.id)
+            case .text(let text):
+              pasted = try await self.model.paste(text: text, part, into: area, ofSheet: sheet.id)
+          }
+          // Unless the user has selected something else while a program was running
+          if self.selection(sheet).styleArea == area {
+            self.cellInput.selections[sheet.id] = GridSelection(pasted)
+          }
+        }
+      case .clear:
+        if self.isEditable {
+          self.clear(sheet)
+        }
+      case .selectAll:
+        self.cellInput.selections[sheet.id] = GridSelection(self.selection(sheet).active, .sheet)
+      case .cancelCut:
+        self.model.cancelCut()
+    }
+  }
+
+  /// Returns what other apps get when cells are copied: the text that the cells show.
+  private func text(of clip: CellClip, _ sheet: WorkbookSheet) -> String {
+    let settings = self.model.workbook.settings
+    return clip.text { pos in
+      let state = self.model.state(of: pos, sheet: sheet.id)
+      if state?.value == nil {
+        // The state has only the beginning of a long text
+        if case .value(let value, _) = clip.sheet.cells[pos]?.content {
+          return value.text
+        } else if let result = clip.results[pos] {
+          return result.string ?? state?.text ?? ""
+        }
+      }
+      let style = sheet.effectiveStyle(at: pos, workbookStyle: settings.style)
+      return state?.error != nil ? CellText.error :
+        CellText(state, style: style, locale: settings.locale).text
+    }
+  }
+
+  /// Does the menu Edit apply to the cells? It is nil if it applies to the formula bar, which on
+  /// iOS can be active without the grid losing the focus.
+  private var cellAction: ((CellAction) -> Void)? {
+    if self.cellInput.isFormulaActive && !self.cellInput.isBrowsing {
+      return nil
+    }
+    return { self.perform($0) }
+  }
+
   private func edit(_ draft: String? = nil) {
     if self.isEditable {
       self.cellInput.draft = draft
@@ -715,11 +795,14 @@ struct WorkbookView: View {
       } catch {
         self.error = error.localizedDescription
       }
+    }, perform: { action, selection in
+      self.perform(action, selection)
     })
     .id(sheet.id)
     .focusable()
     .focusEffectDisabled()
     .focused(self.$focus, equals: .grid)
+    .focusedValue(\.cellAction, self.cellAction)
     .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .tab, .return],
                 phases: [.down, .repeat]) { press in
       guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else {
@@ -769,10 +852,13 @@ struct WorkbookView: View {
       return .handled
     }
     .onKeyPress(.escape) {
-      guard self.cellInput.draft != nil else {
+      if self.cellInput.draft != nil {
+        self.cancel()
+      } else if self.model.cut != nil {
+        self.model.cancelCut()
+      } else {
         return .ignored
       }
-      self.cancel()
       return .handled
     }
     .onAppear {

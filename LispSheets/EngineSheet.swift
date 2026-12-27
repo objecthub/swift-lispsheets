@@ -345,6 +345,34 @@ nonisolated final class EngineSheet: CSSheet {
     return sources
   }
 
+  // MARK: - Copying and moving cells
+
+  /// Returns the content of a cell that is copied by a number of columns and rows: the relative
+  /// references of a formula move with it. A formula that cannot be read stays as it is.
+  func relocated(_ content: CellContent, columns: Int, rows: Int) -> CellContent {
+    guard case .formula(let source, let syntax) = content, columns != 0 || rows != 0,
+          let formula = try? self.makeFormula(source, syntax),
+          let relocated = try? formula.relocated(columns: columns, rows: rows) else {
+      return content
+    }
+    return .formula(relocated, syntax: syntax)
+  }
+
+  /// Returns the new sources of the formulas that change when cells are moved, for their old
+  /// positions. The sheet itself does not change.
+  func sources(after move: CellMove, from source: String, to target: String)
+      -> [CellPosition: String] {
+    var sources: [CellPosition: String] = [:]
+    for (pos, content) in self.contents {
+      if case .formula(let formula, _) = content {
+        let isMoved = move.source == self.id && move.area.contains(pos)
+        sources[pos] = formula.source(after: move, from: source, to: target, sheet: self.name,
+                                      newSheet: isMoved ? target : self.name)
+      }
+    }
+    return sources
+  }
+
   // MARK: - State for the interface
 
   /// Returns the cells whose state may have changed since the last call.
@@ -373,9 +401,19 @@ nonisolated final class EngineSheet: CSSheet {
       case .formula(let formula, .some(let result)):
         return CellState(text: result.value.map { self.display($0, formula.syntax) } ?? "",
                          value: result.value.flatMap { PlainValue($0) },
+                         result: result.value.flatMap { EngineSheet.copy(of: $0) },
                          error: result.error?.message,
                          dependencies: result.dependencies.map(\.description))
     }
+  }
+
+  /// Returns the result of a formula as a value that a cell can contain; nil for an empty cell and
+  /// for objects that cannot be stored.
+  private static func copy(of result: Expr) -> CellValue? {
+    if case .void = result {
+      return nil
+    }
+    return try? CellValue(copying: result)
   }
 
   private func display(_ value: Expr, _ syntax: CSSyntax) -> String {
@@ -401,6 +439,10 @@ nonisolated struct CellState: Hashable, Sendable {
 
   /// The value if a format can apply to it
   var value: PlainValue? = nil
+
+  /// The result of a formula if a cell can contain it as a value, for pasting only values. It is
+  /// not known while `isPending` is true.
+  var result: CellValue? = nil
 
   /// The message of the error of a failed formula
   var error: String? = nil

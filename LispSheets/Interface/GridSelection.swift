@@ -31,6 +31,16 @@ nonisolated struct GridSelection: Hashable, Sendable {
     self.end = active
   }
 
+  /// Selects all cells in `area`.
+  init(_ area: StyleArea) {
+    let first = CellPosition(column: area.columns?.lowerBound ?? 0, row: area.rows?.lowerBound ?? 0)
+    let kind: Kind = area.rows == nil ? area.columns == nil ? .sheet : .columns :
+      area.columns == nil ? .rows : .cells
+    self.init(first, kind)
+    self.end.column = area.columns?.upperBound ?? first.column
+    self.end.row = area.rows?.upperBound ?? first.row
+  }
+
   /// The selected columns; nil if all are selected
   var columns: ClosedRange<Int>? {
     switch self.kind {

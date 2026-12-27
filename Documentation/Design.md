@@ -29,6 +29,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Change handlers, listing and removing commands | Implemented |
 | Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
+| [Cut, copy and paste](#cut-copy-and-paste) | Implemented, except for images |
 
 ### Decisions
 
@@ -285,8 +286,58 @@ Users select a range and change its style in a panel. Programs can do the same w
 - **Fitting.** A double click, or a double tap on the handle, fits the size to the content. Empty
   columns and rows get the default size.
 
-Not part of this step: conditional formats, named styles, copying a format, and editing the default
-style of the workbook.
+Not part of this step: conditional formats, named styles, and editing the default style of the
+workbook.
+
+### Cut, copy and paste
+
+*This section is implemented.*
+
+The commands are in the menu Edit with the usual shortcuts, and in the context menu of the cells and
+of the names of columns and rows. On iPhone and iPad, a long press on the selection opens it. In the
+formula bar and in other text fields, the commands apply to the text.
+
+**Copy**
+
+- **Formulas.** Relative references move with the cell, and `$` keeps a column or row fixed. If
+  `=A1+$B$1` is copied one row down, it becomes `=A2+$B$1`. A reference that would leave the sheet
+  becomes `#REF`.
+- **Styles.** The pasted cells look like the copied ones, even if the style came from the default of
+  a column or row. A font, color, alignment or number format that the target gets from a default
+  stays if the copied cell has none.
+- **Whole columns and rows** keep their default style and their width or height. They can only be
+  pasted into whole columns or rows, or at a cell in the first row or column. The same applies to a
+  whole sheet.
+- **Other apps** get the text that the cells show, separated by tabs. Other workbooks get
+  everything.
+
+**Cut**
+
+- **When.** The cells stay where they are, with a dashed outline, until they are pasted. Escape
+  cancels, and so does copying something else or moving the cells by inserting rows or columns.
+- **References.** Formulas that refer to moved cells follow them, also to another sheet, and with
+  `$`, too. For a range, this requires that all of its cells are moved. Moved formulas still refer to
+  the same cells as before; on another sheet, they get the name of the old one: `=A1` becomes
+  `=Data.A1`. References in programs do not change.
+- **Tables.** If the whole region of a table is moved within its sheet, the table follows.
+- **Another workbook.** There, the cells are pasted as a copy, and they are not removed here.
+
+**Paste**
+
+- **Where.** The cells go to the first cell of the selection. If the selection is a multiple of
+  the copied range, they are repeated, so one cell can fill all selected ones. Cut cells are pasted
+  only once. Empty cells of the range make the cells empty into which they are pasted.
+- **Paste special.** "Values only" pastes the results of formulas, "Formula only" values and
+  formulas, both without styles, and "Formatting only" just the styles. This is not possible for cut
+  cells. If a formula has failed or was not computed yet, "Values only" pastes nothing and says so.
+- **Text from other apps.** Tabs and line breaks separate the cells, and each is read as if the user
+  had typed it. A formula with a syntax error becomes text.
+- **Undo and change handlers.** Pasting is one undo step, and also moving cells. Change handlers
+  are called once, with all cells of their range that have changed, including those that are empty
+  now. Formulas that only follow moved cells are not among them.
+- **While a program runs.** The cells are pasted when the program has ended.
+
+Pasting images is not implemented yet; see "Images and drawings" above.
 
 ### Tables
 
@@ -571,8 +622,8 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 
 Rules:
 
-- **What triggers it.** Only direct edits: the user types into cells of the range, clears them or,
-  once the app has it, pastes into them. Changes by a program are not direct edits, even if the user
+- **What triggers it.** Only direct edits: the user types into cells of the range, clears
+  them, pastes into them, or moves cells out of it or into it. Changes by a program are not direct edits, even if the user
   has started it, such as a command. New results of formulas, changed styles, inserted or deleted
   rows and columns, undo and redo do not trigger it.
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
@@ -914,7 +965,7 @@ The design works around these; small additions to LispKitCS would remove the wor
 ## Order of implementation
 
 All steps are done, except for editing the records of CSV and SQLite tables in the app, the working
-copy of the assets, buttons and a console for commands, and editing styles in the app.
+copy of the assets, buttons and a console for commands, and pasting images.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

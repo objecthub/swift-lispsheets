@@ -208,7 +208,7 @@ nonisolated extension WorkbookSheet {
     }
   }
 
-  private mutating func setStyle(_ style: CellStyle, at pos: CellPosition) {
+  mutating func setStyle(_ style: CellStyle, at pos: CellPosition) {
     var cell = self.cells[pos] ?? Cell()
     cell.style = style.isEmpty ? nil : style
     self.cells[pos] = cell.isEmpty ? nil : cell
@@ -467,11 +467,44 @@ nonisolated extension WorkbookSheet {
     }
   }
 
+  /// Replaces the default styles of all columns, of which only those in `columns` change (nil means
+  /// all). The columns next to them get changed borders.
+  mutating func setColumnStyles(_ styles: [Int: CellStyle], in columns: ClosedRange<Int>?) {
+    let old = self.styles.columns
+    self.styles.columns = styles
+    if let columns {
+      let left = styles[columns.lowerBound]?.borders?.left
+      if left != old[columns.lowerBound]?.borders?.left {
+        self.setColumnBorder(left, .right, of: columns.lowerBound - 1)
+      }
+      let right = styles[columns.upperBound]?.borders?.right
+      if right != old[columns.upperBound]?.borders?.right {
+        self.setColumnBorder(right, .left, of: columns.upperBound + 1)
+      }
+    }
+  }
+
+  /// Replaces the default styles of all rows, like `setColumnStyles`.
+  mutating func setRowStyles(_ styles: [Int: CellStyle], in rows: ClosedRange<Int>?) {
+    let old = self.styles.rows
+    self.styles.rows = styles
+    if let rows {
+      let top = styles[rows.lowerBound]?.borders?.top
+      if top != old[rows.lowerBound]?.borders?.top {
+        self.setRowBorder(top, .bottom, of: rows.lowerBound - 1)
+      }
+      let bottom = styles[rows.upperBound]?.borders?.bottom
+      if bottom != old[rows.upperBound]?.borders?.bottom {
+        self.setRowBorder(bottom, .top, of: rows.upperBound + 1)
+      }
+    }
+  }
+
   /// Sets the border between a cell and its neighbor, or removes it if `edge` is nil.
-  private mutating func setBorder(_ edge: CellBorders.Edge?,
-                                  _ side: CellBorders.Side,
-                                  at pos: CellPosition,
-                                  _ workbookStyle: CellStyle) {
+  mutating func setBorder(_ edge: CellBorders.Edge?,
+                          _ side: CellBorders.Side,
+                          at pos: CellPosition,
+                          _ workbookStyle: CellStyle) {
     let cells = [(pos, side)] + (pos.neighbor(at: side).map { [($0, side.opposite)] } ?? [])
     let isDefault = cells.contains { pos, side in
       (self.defaultBorder(side, at: pos, workbookStyle)?.width ?? 0) > 0

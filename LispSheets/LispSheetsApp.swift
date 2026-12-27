@@ -28,6 +28,7 @@ struct LispSheetsApp: App {
     .defaultSize(width: 1100, height: 700)
     #endif
     .commands {
+      ClipboardCommands()
       FormatCommands()
     }
   }
