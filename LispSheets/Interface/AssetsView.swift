@@ -219,6 +219,19 @@ struct AssetsView: View {
       self.focus = .assets
       #endif
     }
+    .contextMenu {
+      Group {
+        Button("New Folder", systemImage: "folder.badge.plus") {
+          self.selectedID = nil
+          self.addFolder()
+        }
+        Button("Add Files…", systemImage: "doc.badge.plus") {
+          self.selectedID = nil
+          self.importsFiles = true
+        }
+      }
+      .disabled(!self.isEditable)
+    }
     .onDrop(of: self.dropTypes, isTargeted: self.$isTargeted) { providers in
       self.drop(providers, into: "")
     }
