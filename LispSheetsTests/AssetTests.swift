@@ -67,6 +67,16 @@ struct AssetTests {
     try change()
   }
 
+  /// Does the same for changes that programs make later. `change` has to wait for them.
+  private func asyncStep<Result>(_ change: () async throws -> Result) async rethrows -> Result {
+    self.undoManager.groupsByEvent = false
+    self.undoManager.beginUndoGrouping()
+    defer {
+      self.undoManager.endUndoGrouping()
+    }
+    return try await change()
+  }
+
   private static let read = "=utf8->string(read-asset(\"a.txt\"))"
 
   // MARK: - Folders
@@ -367,13 +377,10 @@ struct AssetTests {
 
   /// See `step`: on macOS, the run loop does not separate the changes of a test.
   private func run(_ command: WorkbookCommand, _ model: WorkbookModel) async throws {
-    self.undoManager.groupsByEvent = false
-    self.undoManager.beginUndoGrouping()
-    defer {
-      self.undoManager.endUndoGrouping()
+    try await self.asyncStep {
+      try await model.runCommand(command, sheet: model.workbook.sheets[0].id)
+      await model.waitUntilIdle()
     }
-    try await model.runCommand(command, sheet: model.workbook.sheets[0].id)
-    await model.waitUntilIdle()
   }
 
   private func string(_ asset: String, _ model: WorkbookModel) -> String? {
@@ -587,6 +594,10 @@ struct AssetTests {
     (add-command! "Read" (lambda ()
       (insert 100)
       (cell-set! #f "B2" (cell-ref #f 0 0))))
+    (add-command! "Begin" (lambda ()
+      (run "BEGIN EXCLUSIVE")
+      (insert 1000)))
+    (add-command! "Commit" (lambda () (run "COMMIT")))
     """
 
   private func total(_ data: Data) throws -> Int {
@@ -599,8 +610,11 @@ struct AssetTests {
   }
 
   private func makeLiveModel() async throws -> WorkbookModel {
-    let model = try await self.makeModel(["A1": "=sum(self.items.n)"],
-                                         initializer: AssetTests.liveInitializer)
+    // The initializer changes a live file, which is an undo step
+    let model = try await self.asyncStep {
+      try await self.makeModel(["A1": "=sum(self.items.n)"],
+                               initializer: AssetTests.liveInitializer)
+    }
     #expect(model.outcome.sheets.values.compactMap(\.error) == [])
     #expect(model.workbook.assets.entries.map(\.name) == ["Shop.sqlite"])
     try self.step {
@@ -653,10 +667,10 @@ struct AssetTests {
     var sheet = WorkbookSheet(name: "Data")
     sheet.initializer.syntax = .lispkit
     sheet.initializer.source = AssetTests.liveInitializer
-    try self.step {
+    try await self.asyncStep {
       try model.addSheet(sheet)
+      await model.waitUntilIdle()
     }
-    await model.waitUntilIdle()
     #expect(model.outcome.sheets[sheet.id]?.error == nil)
     let files = WorkbookFiles()
     var root: FileWrapper? = nil
@@ -675,6 +689,32 @@ struct AssetTests {
     }
     root = try files.write(try document.makeSnapshot(), previous: root)
     #expect(try self.total(files.data(ofAsset: "Shop.sqlite")) == 3)
+  }
+
+  @Test func openTransactionsAreReported() async throws {
+    let model = try await self.makeLiveModel()
+    model.saveLiveAssets()
+    let saved = model.workbook.assets
+    try await self.run(model.commands[0], model)
+    // Now the database is locked, so even the first change cannot be read
+    try await self.run(model.commands[3], model)
+    #expect(model.commandError == nil)
+    model.saveLiveAssets()
+    #expect(model.commandError?.asset == "Shop.sqlite")
+    #expect(model.workbook.assets == saved)
+    #expect(throws: WorkbookModel.ModelError.self) {
+      try model.setAsset("Shop.sqlite", isLocked: true)
+    }
+    #expect(!model.needsRun)
+    // The next command is an undo step, so the system saves the document again
+    try await self.run(model.commands[4], model)
+    #expect(model.commandError == nil)
+    #expect(self.undoManager.undoActionName == "Commit")
+    model.saveLiveAssets()
+    #expect(model.commandError == nil)
+    #expect(model.workbook.assets != saved)
+    #expect(try self.total(model.assets.data(ofAsset: "Shop.sqlite")) == 1001)
+    #expect(try self.text("A1", model) == "1001")
   }
 
   @Test func lockingEndsLiveFiles() async throws {

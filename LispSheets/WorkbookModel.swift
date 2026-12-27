@@ -80,6 +80,7 @@ final class WorkbookModel {
     case folderInItself
     case assetOfOtherWorkbook
     case cutNeedsPaste
+    case assetInUse(String, String)
 
     var errorDescription: String? {
       switch self {
@@ -137,15 +138,21 @@ final class WorkbookModel {
             "file here."
         case .cutNeedsPaste:
           return "Cells that were cut can only be moved with Paste. Copy them to use Paste Special."
+        case .assetInUse(let name, let reason):
+          return "A program is still using “\(name)”, so its latest changes cannot be read. " +
+            "Run the command that ends its transaction, or run the programs again. (\(reason))"
       }
     }
   }
 
-  /// The failure of a command or a change handler, to be shown to the user
+  /// The failure of a command or a change handler, or of saving what they have changed, to be shown
+  /// to the user
   nonisolated struct CommandError: Hashable {
     /// The name of the command; nil for a change handler
     let command: String?
     let message: String
+    /// The name of the asset if the changes of its live file could not be saved
+    var asset: String? = nil
   }
 
   /// An edit of cells by the user that can call change handlers. If they write, the edit and what
@@ -241,8 +248,8 @@ final class WorkbookModel {
   /// The commands that programs have added
   private(set) var commands: [WorkbookCommand] = []
 
-  /// Why the last command or change handler has failed; the interface sets it to nil when the user
-  /// has seen it
+  /// Why the last command or change handler has failed, or saving its changes of a live file; the
+  /// interface sets it to nil when the user has seen it
   var commandError: CommandError? = nil
 
   /// Is a program running that can change the document when it ends?
@@ -1322,7 +1329,7 @@ final class WorkbookModel {
     }
     let asset = includingAsset ? table.source.asset : nil
     if let asset {
-      self.keepLiveAssets()
+      try self.keepLiveAssets(at: asset)
       self.endLiveAssets([asset])
       // Undo needs its data after the file was removed
       try self.assets.keep(asset)
@@ -1631,7 +1638,7 @@ final class WorkbookModel {
   @discardableResult
   func moveAsset(at path: String, to newPath: String) throws -> [AssetUse] {
     let newPath = newPath.precomposedStringWithCanonicalMapping
-    self.keepLiveAssets()
+    try self.keepLiveAssets(at: path)
     var workbook = self.workbook
     guard workbook.assets.contains(path) else {
       throw ModelError.unknownAsset(path)
@@ -1678,7 +1685,7 @@ final class WorkbookModel {
   /// number. Returns its path.
   @discardableResult
   func duplicateAsset(at path: String) throws -> String {
-    self.keepLiveAssets()
+    try self.keepLiveAssets(at: path)
     var catalog = self.workbook.assets
     guard catalog.contains(path) else {
       throw ModelError.unknownAsset(path)
@@ -1708,7 +1715,7 @@ final class WorkbookModel {
 
   /// Replaces the data of an asset. What uses the asset is computed again.
   func replaceAsset(_ name: String, with data: Data) throws {
-    self.keepLiveAssets()
+    try self.keepLiveAssets(at: name)
     guard let entry = self.workbook.assets[name] else {
       throw ModelError.unknownAsset(name)
     }
@@ -1723,7 +1730,7 @@ final class WorkbookModel {
 
   /// Locks or unlocks an asset. Programs cannot change or delete a locked asset.
   func setAsset(_ name: String, isLocked: Bool) throws {
-    self.keepLiveAssets()
+    try self.keepLiveAssets(at: name)
     guard let entry = self.workbook.assets[name] else {
       throw ModelError.unknownAsset(name)
     }
@@ -1740,7 +1747,7 @@ final class WorkbookModel {
     guard self.workbook.assets.contains(path) else {
       throw ModelError.unknownAsset(path)
     }
-    self.keepLiveAssets()
+    try self.keepLiveAssets(at: path)
     self.endLiveAssets(self.workbook.assets.entries(at: path).map(\.name))
     for entry in self.workbook.assets.entries(at: path) {
       try self.assets.keep(entry.name)
@@ -1759,9 +1766,12 @@ final class WorkbookModel {
 
   /// Puts the data of live files that have changed into the document (see `LiveAssets`). This is
   /// not a change that can be undone, and a program that is running does not have to know about it.
-  func takeOverLiveAssets() {
+  /// Returns the live files that could not be read. The document keeps their earlier data.
+  @discardableResult
+  func takeOverLiveAssets() -> [LiveAssets.Failure] {
     var catalog = self.workbook.assets
-    for content in self.assets.live.collect() {
+    let (contents, failures) = self.assets.live.collect()
+    for content in contents {
       guard catalog[content.name] != nil ||
               !catalog.hasFolder(content.name) && catalog.file(blocking: content.name) == nil else {
         // Meanwhile, the user has used the name for something else
@@ -1777,6 +1787,27 @@ final class WorkbookModel {
       let version = self.version
       self.workbook.assets = catalog
       self.version = version
+    }
+    return failures
+  }
+
+  /// Does the same before the document is saved. The user gets to know if changes are missing in
+  /// the document. While a program is running, this is normal, and it is saved again afterwards.
+  func saveLiveAssets() {
+    let failures = self.takeOverLiveAssets()
+    if !self.isWriting && self.activity != .runningPrograms {
+      self.show(failures) {
+        "The workbook was saved with an earlier version of this file, since a program is still " +
+          "using it. Run the command that ends its transaction, and save again before you close " +
+          "the workbook. (\($0))"
+      }
+    }
+  }
+
+  private func show(_ failures: [LiveAssets.Failure], message: (String) -> String) {
+    if let failure = failures.first {
+      self.commandError = CommandError(command: nil, message: message(failure.message),
+                                       asset: failure.name)
     }
   }
 
@@ -1799,10 +1830,14 @@ final class WorkbookModel {
     }
   }
 
-  /// Has to be called before the user changes assets, so that undo restores the current data.
-  private func keepLiveAssets() {
-    self.takeOverLiveAssets()
+  /// Has to be called before the user changes the assets at `path`, so that undo restores the
+  /// current data. Throws if this data cannot be read, since it would be lost.
+  private func keepLiveAssets(at path: String) throws {
+    let failures = self.takeOverLiveAssets()
     self.assets.keepTakenOver()
+    if let failure = failures.first(where: { AssetCatalog.isPath($0.name, in: path) }) {
+      throw ModelError.assetInUse(failure.name, failure.message)
+    }
   }
 
   /// If the user changes an asset, programs that still use its live file change nothing any more.
@@ -2004,7 +2039,12 @@ final class WorkbookModel {
   /// Creates the engine and, if the workbook is trusted, runs the initializers.
   private func load() {
     let console = Console()
-    self.keepLiveAssets()
+    // The interpreter ends, and with it a transaction that is still open
+    self.show(self.takeOverLiveAssets()) {
+      "The programs were run again while one of them was still using this file, so its latest " +
+        "changes are lost. (\($0))"
+    }
+    self.assets.keepTakenOver()
     let load = Load(self.workbook, assets: self.assets, console: console, runs: self.isTrusted)
     // The new engine gets the current content of the document
     self.forgetEdits()

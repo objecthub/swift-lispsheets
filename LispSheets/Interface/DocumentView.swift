@@ -264,6 +264,9 @@ struct WorkbookView: View {
     if let command = self.model.commandError?.command {
       return String(localized: "The command “\(command)” has failed.")
     }
+    if let asset = self.model.commandError?.asset {
+      return String(localized: "The latest changes of “\(asset)” are missing.")
+    }
     return String(localized: "A change handler has failed.")
   }
 

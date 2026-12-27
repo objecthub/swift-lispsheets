@@ -188,6 +188,9 @@ use:
 - The workbook gets the changes when it is saved. A command that only changes a live file is still an
   undo step, since the system would otherwise not save the workbook. Undoing it has no effect on the
   file.
+- Commands should end their transactions. While one is open that locks the whole database, as with
+  `BEGIN EXCLUSIVE`, the app cannot read the file. If the workbook is saved then, it gets an earlier
+  version of the database, and the app shows a message. The next save after the `COMMIT` is complete.
 - While an asset has a live file, `write-asset!` and `delete-asset!` fail for it, and `asset-path`
   returns the live file to programs that can write. A program that has already changed an asset, or
   has called `asset-path` for it, cannot get a live file for it.

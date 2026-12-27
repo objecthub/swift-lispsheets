@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import LispKit
 
 ///
 /// The files that programs get from `live-asset-path`. There is one for each asset. In contrast to
@@ -19,6 +20,12 @@ nonisolated final class LiveAssets: @unchecked Sendable {
     let name: String
     let data: Data
     let digest: String
+  }
+
+  /// Tells why the content of a live file could not be read
+  nonisolated struct Failure: Sendable {
+    let name: String
+    let message: String
   }
 
   private nonisolated struct LiveFile {
@@ -40,6 +47,10 @@ nonisolated final class LiveAssets: @unchecked Sendable {
 
   /// What was read, but not collected yet
   private var contents: [String: Content] = [:]
+
+  /// The files that could not be read the last time, for example since a program has locked a
+  /// database
+  private var failures: [String: Failure] = [:]
 
   /// Did a file change since the last call of `takeChange`?
   private var hasChanged = false
@@ -123,12 +134,30 @@ nonisolated final class LiveAssets: @unchecked Sendable {
   }
 
   /// Reads the files that have changed since they were collected. This can be done in the
-  /// background, so that `collect` is fast. A database that is locked is read the next time.
+  /// background, so that `collect` is fast. If a database is locked, `failures` contains it, and it
+  /// is read the next time.
   func prepare() {
     self.readingLock.withLock {
       for (key, live) in self.lock.withLock({ self.files }) {
         var file = live.file
-        guard let data = try? file.changedData() else {
+        let data: Data?
+        do {
+          data = try file.changedData()
+        } catch let error {
+          let failure = Failure(name: file.name, message: LiveAssets.message(of: error))
+          self.lock.withLock {
+            if self.files[key]?.file.url == file.url {
+              self.failures[key] = failure
+              // The document has to be saved again after the next program
+              self.hasChanged = true
+            }
+          }
+          continue
+        }
+        self.lock.withLock {
+          self.failures[key] = nil
+        }
+        guard let data else {
           continue
         }
         let content = Content(name: file.name, data: data,
@@ -144,14 +173,20 @@ nonisolated final class LiveAssets: @unchecked Sendable {
     }
   }
 
-  /// Returns the contents of the files that have changed since the last call.
-  func collect() -> [Content] {
+  private static func message(of error: Error) -> String {
+    return (error as? RuntimeError)?.message ?? error.localizedDescription
+  }
+
+  /// Returns the contents of the files that have changed since the last call, and those files that
+  /// could not be read.
+  func collect() -> (contents: [Content], failures: [Failure]) {
     self.prepare()
     return self.lock.withLock {
       defer {
         self.contents = [:]
       }
-      return self.contents.sorted { $0.key < $1.key }.map(\.value)
+      return (self.contents.sorted { $0.key < $1.key }.map(\.value),
+              self.failures.sorted { $0.key < $1.key }.map(\.value))
     }
   }
 
@@ -166,6 +201,7 @@ nonisolated final class LiveAssets: @unchecked Sendable {
         let key = AssetCatalog.key(name)
         hasEnded = self.files.removeValue(forKey: key) != nil || hasEnded
         self.contents[key] = nil
+        self.failures[key] = nil
       }
       return hasEnded
     }
@@ -176,6 +212,7 @@ nonisolated final class LiveAssets: @unchecked Sendable {
     self.lock.withLock {
       self.files = [:]
       self.contents = [:]
+      self.failures = [:]
       self.hasChanged = false
       // This removes the old folder
       self.folder = AssetFiles()

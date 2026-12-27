@@ -455,13 +455,13 @@ behind `(lispkit yaml)`, and builds the data frame from the result. Reading a fi
 need the interpreter.
 
 **SQLite.** To load a table, the app opens the database in memory, or its [live
-file](#programs-and-asset-files) if there is one, for reading only. A query is a single `SELECT` statement. Programs can read and write every database asset. The
-difference between the two SQLite sources only concerns editing in the app, which is not implemented
-yet. For a database table, the app can know which record each row comes from (by its `rowid` or
-primary key), so it can change, add and delete records. If the database rejects a change, for
-example because of a constraint, the row keeps its old values and the app shows the error. The rows
-of a query can come from several tables or be computed, so there is not always a record to change.
-Views are treated like queries.
+file](#programs-and-asset-files) if there is one, for reading only. A query is a single `SELECT`
+statement. Programs can read and write every database asset. The difference between the two SQLite
+sources only concerns editing in the app, which is not implemented yet. For a database table, the
+app can know which record each row comes from (by its `rowid` or primary key), so it can change, add
+and delete records. If the database rejects a change, for example because of a constraint, the row
+keeps its old values and the app shows the error. The rows of a query can come from several tables
+or be computed, so there is not always a record to change. Views are treated like queries.
 
 Further sources, such as a web address, can be added to `TableSource` later. An older app keeps a
 source it does not know, and shows the table as unavailable.
@@ -766,6 +766,10 @@ use. Formulas cannot.
 - **Saving.** The system only saves a workbook if there is something to undo. So a program that only
   changes a live file adds an undo step, which has no effect on the file. Undoing other steps keeps
   the current data of such assets, too.
+- **Locked databases.** If a program leaves a transaction open that locks the whole database, the app
+  cannot read it. The workbook is still saved, with an earlier version of this asset, and the app
+  shows a message. The next program that ends adds an undo step, so that the system saves again. The
+  user cannot lock, move or delete the asset until the transaction has ended.
 - **Changes by the user.** If the user locks, renames, moves, replaces or deletes the asset, the
   workbook keeps the changes made so far, and ignores later ones. The app says that the programs have
   to run again.

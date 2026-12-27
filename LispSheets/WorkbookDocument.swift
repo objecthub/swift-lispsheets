@@ -121,7 +121,7 @@ final class WorkbookDocument: Document {
     guard let model = self.model else {
       return WorkbookSnapshot(workbook: self.newWorkbook)
     }
-    model.takeOverLiveAssets()
+    model.saveLiveAssets()
     model.rememberTrust()
     var snapshot = WorkbookSnapshot(workbook: model.workbook, newAssets: model.newAssets)
     for sheet in model.workbook.sheets {
