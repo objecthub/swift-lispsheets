@@ -156,7 +156,7 @@ struct AssetsView: View {
         ScrollViewReader { proxy in
           ScrollView {
             LazyVStack(spacing: 0) {
-              ForEach(rows, id: \.node.id) { node, depth in
+              AssetTree(nodes: nodes, depth: 0, expandedIDs: self.expandedIDs) { node, depth in
                 self.row(node, depth: depth)
               }
             }
@@ -165,7 +165,7 @@ struct AssetsView: View {
           }
           .onChange(of: self.selectedID) {
             if let id = self.selectedID {
-              proxy.scrollTo(id)
+              proxy.scrollTo(AssetRowID(node: id))
             }
           }
         }
@@ -175,12 +175,12 @@ struct AssetsView: View {
         .focused(self.$focus, equals: .assets)
         .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
                     phases: [.down, .repeat]) { press in
-          self.moveSelection(with: press.key, in: rows.map(\.node))
+          self.moveSelection(with: press.key, in: rows)
           return .handled
         }
         .onKeyPress(keys: [.return, .delete, .deleteForward, "\u{7F}"]) { press in
           guard self.isEditable, self.renamedID == nil,
-                let node = rows.first(where: { $0.node.id == self.selectedID })?.node else {
+                let node = rows.first(where: { $0.id == self.selectedID }) else {
             return .ignored
           }
           if press.key == .return {
@@ -240,17 +240,18 @@ struct AssetsView: View {
       if let id = self.targetID, assets.hasFolder(id) {
         try? await Task.sleep(for: .seconds(1))
         if !Task.isCancelled {
-          self.expandedIDs.insert(id)
+          withAnimation {
+            _ = self.expandedIDs.insert(id)
+          }
         }
       }
     }
   }
 
-  /// The assets and folders that are visible, with the number of folders around them
-  private func rows(for nodes: [AssetNode], depth: Int = 0) -> [(node: AssetNode, depth: Int)] {
+  /// The assets and folders that are visible, from top to bottom
+  private func rows(for nodes: [AssetNode]) -> [AssetNode] {
     return nodes.flatMap { node in
-      let children = self.expandedIDs.contains(node.id) ? node.children ?? [] : []
-      return [(node, depth)] + self.rows(for: children, depth: depth + 1)
+      [node] + self.rows(for: self.expandedIDs.contains(node.id) ? node.children ?? [] : [])
     }
   }
 
@@ -647,6 +648,44 @@ struct AssetsView: View {
         try await action()
       } catch {
         self.error = error.localizedDescription
+      }
+    }
+  }
+}
+
+///
+/// Identifies the row of a file or folder, without the content of the folder
+///
+private struct AssetRowID: Hashable {
+  let node: String
+}
+
+///
+/// The rows of files and folders. The content of a folder is a view of its own, so that it slides
+/// below the row of the folder when it closes.
+///
+private struct AssetTree<Row: View>: View {
+  let nodes: [AssetNode]
+  /// The number of folders around the nodes
+  let depth: Int
+  let expandedIDs: Set<String>
+  let row: (AssetNode, Int) -> Row
+
+  var body: some View {
+    ForEach(self.nodes) { node in
+      self.row(node, self.depth)
+        .id(AssetRowID(node: node.id))
+      if let children = node.children {
+        VStack(spacing: 0) {
+          if self.expandedIDs.contains(node.id) {
+            VStack(spacing: 0) {
+              AssetTree(nodes: children, depth: self.depth + 1, expandedIDs: self.expandedIDs,
+                        row: self.row)
+            }
+            .transition(.move(edge: .top))
+          }
+        }
+        .clipped()
       }
     }
   }
