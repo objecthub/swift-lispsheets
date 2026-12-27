@@ -283,20 +283,6 @@ struct WorkbookView: View {
         self.banners
         self.mainView
       }
-      .inspector(isPresented: self.$showsInspector) {
-        self.inspector
-          .inspectorColumnWidth(min: 260, ideal: 300, max: 600)
-          .toolbar {
-            // Above the inspector, there is only its button
-            ToolbarSpacer(.flexible)
-            ToolbarItem {
-              Button("Inspector", systemImage: "sidebar.trailing") {
-                self.toggleInspector()
-              }
-              .help("Show or hide the inspector")
-            }
-          }
-      }
       // Two importers on the same view would hide each other
       .fileImporter(isPresented: self.$importsTable, allowedContentTypes: [.data]) { result in
         if let sheet = self.targetID {
@@ -306,6 +292,21 @@ struct WorkbookView: View {
           }
         }
       }
+    }
+    // Inside of the split view, the buttons of the main view would be above the inspector
+    .inspector(isPresented: self.$showsInspector) {
+      self.inspector
+        .inspectorColumnWidth(min: 260, ideal: 300, max: 600)
+        .toolbar {
+          // Above the inspector, there is only its button
+          ToolbarSpacer(.flexible)
+          ToolbarItem {
+            Button("Inspector", systemImage: "sidebar.trailing") {
+              self.toggleInspector()
+            }
+            .help("Show or hide the inspector")
+          }
+        }
     }
     .focusedSceneValue(\.workbookMenu, self.menu)
     .sheet(item: self.$editedTable) { edited in

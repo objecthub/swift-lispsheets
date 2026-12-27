@@ -528,9 +528,10 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
 - **Commands** run with the sheet that was visible last, also while a table or a program is visible.
 - **Menu bar.** The commands of the toolbar are in the menus Insert, View and Programs, too.
 
-SwiftUI's `inspector` is not used on macOS. Together with a `NavigationSplitView`, macOS 27 can
-[hide the sidebar or crash](https://developer.apple.com/forums/thread/836901) while parts of the
-window are resized. `InspectorSplitView` is a column of its own instead.
+The inspector is the one of SwiftUI, outside of the `NavigationSplitView`, so that it has the full
+height of the window. On macOS 27.0, this combination is
+[reported to crash](https://developer.apple.com/forums/thread/836901) while the sidebar is resized.
+On macOS 27.2.1, tests with simulated drags did not show this.
 
 ## Programs and evaluation
 
