@@ -7,6 +7,7 @@ import LispKitCS
 import SwiftUI
 import UniformTypeIdentifiers
 
+#if os(iOS)
 ///
 /// Shows the tables of a sheet and lets the user import, define and delete them
 ///
@@ -17,9 +18,7 @@ struct TablesView: View {
   let isEditable: Bool
   let close: () -> Void
 
-  #if os(iOS)
   @Environment(\.horizontalSizeClass) private var sizeClass
-  #endif
   @State private var tableID: TableID? = nil
   @State private var importsFile = false
   /// The definition that the user is editing, which may be new
@@ -28,7 +27,6 @@ struct TablesView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      #if os(iOS)
       // On an iPhone, the tables cover the workbook and its toolbar
       if self.sizeClass == .compact {
         HStack {
@@ -38,7 +36,6 @@ struct TablesView: View {
           Button("Done", action: self.close)
         }
       }
-      #endif
       HStack {
         if let table = self.table {
           Picker("Table", selection: Binding { table.id } set: { self.tableID = $0 }) {
@@ -105,14 +102,10 @@ struct TablesView: View {
           self.importsFile = true
         }
         Button("New Table from Cells…") {
-          let pos = self.selection.active
-          let selected = self.selection.isSingleCell ? nil : self.selection.area
-          let region = selected ?? self.sheet.value.region(around: pos) ??
-            CellArea(columns: pos.column...pos.column, rows: pos.row...pos.row)
-          self.edited = TableDefinition(name: self.newName, source: .region(region))
+          self.edited = self.model.newTable(from: self.selection, of: self.sheet)
         }
         Button("New Table from Program…") {
-          self.edited = TableDefinition(name: self.newName, source: .program("", syntax: .cs))
+          self.edited = self.model.newProgramTable(inSheet: self.sheet.id)
         }
       }
       .disabled(!self.isEditable)
@@ -147,10 +140,6 @@ struct TablesView: View {
     .fixedSize()
   }
 
-  private var newName: String {
-    return self.model.newTableName("Table", sheet: self.sheet.id)
-  }
-
   private func delete(_ table: TableDefinition, includingAsset: Bool = false) {
     self.perform {
       try self.model.removeTable(table.id, ofSheet: self.sheet.id, includingAsset: includingAsset)
@@ -159,18 +148,8 @@ struct TablesView: View {
 
   private func importFile(_ result: Result<URL, Error>) {
     self.perform {
-      let url = try result.get()
-      let data = try await Task.detached {
-        let isAccessing = url.startAccessingSecurityScopedResource()
-        defer {
-          if isAccessing {
-            url.stopAccessingSecurityScopedResource()
-          }
-        }
-        return try Data(contentsOf: url)
-      }.value
-      self.tableID = try self.model.importTable(from: data, fileName: url.lastPathComponent,
-                                                toSheet: self.sheet.id)
+      self.tableID = try await self.model.importTable(from: try result.get(),
+                                                      toSheet: self.sheet.id)
     }
   }
 
@@ -184,11 +163,46 @@ struct TablesView: View {
     }
   }
 }
+#endif
+
+extension WorkbookModel {
+
+  /// Returns the definition of a new table with the selected cells. If only one is selected, it is
+  /// the region around it.
+  func newTable(from selection: GridSelection, of sheet: SheetSnapshot) -> TableDefinition {
+    let pos = selection.active
+    let selected = selection.isSingleCell ? nil : selection.area
+    let region = selected ?? sheet.value.region(around: pos) ??
+      CellArea(columns: pos.column...pos.column, rows: pos.row...pos.row)
+    return TableDefinition(name: self.newTableName("Table", sheet: sheet.id),
+                           source: .region(region))
+  }
+
+  /// Returns the definition of a new table that a program computes.
+  func newProgramTable(inSheet id: SheetID) -> TableDefinition {
+    return TableDefinition(name: self.newTableName("Table", sheet: id),
+                           source: .program("", syntax: .cs))
+  }
+
+  /// Adds the file at `url` to the assets, and a table that is read from it.
+  func importTable(from url: URL, toSheet id: SheetID) async throws -> TableID {
+    let data = try await Task.detached {
+      let isAccessing = url.startAccessingSecurityScopedResource()
+      defer {
+        if isAccessing {
+          url.stopAccessingSecurityScopedResource()
+        }
+      }
+      return try Data(contentsOf: url)
+    }.value
+    return try self.importTable(from: data, fileName: url.lastPathComponent, toSheet: id)
+  }
+}
 
 ///
 /// The rows of a table. Rows that are not valid are marked.
 ///
-private struct TableContentView: View {
+struct TableContentView: View {
   let model: WorkbookModel
   let table: TableDefinition
   let sheetName: String

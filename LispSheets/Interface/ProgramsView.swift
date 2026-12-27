@@ -32,6 +32,7 @@ final class ProgramDraft {
   }
 }
 
+#if os(iOS)
 ///
 /// Edits the programs and libraries of a workbook and shows the outcome of the last run
 ///
@@ -42,16 +43,13 @@ struct ProgramsView: View {
   let isEditable: Bool
   let close: () -> Void
 
-  #if os(iOS)
   @Environment(\.horizontalSizeClass) private var sizeClass
-  #endif
   @State private var part: WorkbookBundle.Part? = nil
   @State private var namesProgram = false
   @State private var programName = ""
 
   var body: some View {
     VStack(alignment: .leading, spacing: 8) {
-      #if os(iOS)
       // On an iPhone, the programs cover the workbook and its toolbar
       if self.sizeClass == .compact {
         HStack {
@@ -61,14 +59,13 @@ struct ProgramsView: View {
           Button("Done", action: self.close)
         }
       }
-      #endif
       HStack {
         Picker("Program", selection: Binding { self.selected } set: { part in
           // The draft can only be left in a damaged program, which cannot be changed
           try? self.draft.commit(to: self.model)
           self.part = part
         }) {
-          ForEach(self.parts, id: \.self) { part in
+          ForEach(self.model.workbook.programParts, id: \.self) { part in
             Text(verbatim: self.model.workbook.title(of: part)).tag(part)
           }
         }
@@ -81,9 +78,7 @@ struct ProgramsView: View {
             self.namesProgram = true
           }
           Button("New Library") {
-            let library = WorkbookLibrary(source: ProgramsView.newLibrary)
-            self.model.addLibrary(library)
-            self.part = .library(library.id)
+            self.part = self.model.addNewLibrary()
           }
           switch self.selected {
             case .program(let id) where id != self.model.workbook.initializer.id:
@@ -105,12 +100,7 @@ struct ProgramsView: View {
       ProgramEditor(model: self.model, draft: self.draft, part: self.selected,
                     focus: self.$focus, isEditable: self.isEditable)
         .id(self.selected)
-      if self.model.needsRun {
-        Label("Changes take effect when the programs run again.", systemImage: "info.circle")
-          .font(.caption)
-          .foregroundStyle(.secondary)
-      }
-      self.outcome
+      ProgramOutcome(model: self.model)
     }
     .padding()
     .alert("New Program", isPresented: self.$namesProgram) {
@@ -128,6 +118,59 @@ struct ProgramsView: View {
     }
   }
 
+  /// The selected program may have been deleted
+  private var selected: WorkbookBundle.Part {
+    if let part = self.part, self.model.workbook.programParts.contains(part) {
+      return part
+    }
+    return .program(self.model.workbook.initializer.id)
+  }
+}
+#endif
+
+///
+/// The errors, the output and the result of the last run of the programs
+///
+struct ProgramOutcome: View {
+  let model: WorkbookModel
+
+  var body: some View {
+    let errors = self.model.programErrors
+    let value = self.model.evaluation?.value
+    VStack(alignment: .leading, spacing: 8) {
+      if self.model.needsRun {
+        Label("Changes take effect when the programs run again.", systemImage: "info.circle")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+      }
+      if !errors.isEmpty || !self.model.output.isEmpty || value != nil {
+        Divider()
+        ScrollView {
+          VStack(alignment: .leading, spacing: 6) {
+            ForEach(errors, id: \.self) { error in
+              Text(verbatim: error)
+                .foregroundStyle(.red)
+            }
+            if !self.model.output.isEmpty {
+              Text(verbatim: self.model.output)
+            }
+            if let value {
+              Text(verbatim: "⇒ " + value)
+                .foregroundStyle(.secondary)
+            }
+          }
+          .font(.callout.monospaced())
+          .textSelection(.enabled)
+          .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: 180)
+        .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+  }
+}
+
+extension WorkbookModel {
   private static let newLibrary = """
     (define-library (my library)
       (export hello)
@@ -136,72 +179,34 @@ struct ProgramsView: View {
         (define (hello) "Hello!")))
     """
 
-  private var parts: [WorkbookBundle.Part] {
-    let workbook = self.model.workbook
-    return [.program(workbook.initializer.id)] + workbook.sheets.map { .sheetInitializer($0.id) } +
-      workbook.programs.map { .program($0.id) } + workbook.libraries.map { .library($0.id) }
+  /// Adds a library that the user can change.
+  func addNewLibrary() -> WorkbookBundle.Part {
+    let library = WorkbookLibrary(source: WorkbookModel.newLibrary)
+    self.addLibrary(library)
+    return .library(library.id)
   }
 
-  /// The selected program may have been deleted
-  private var selected: WorkbookBundle.Part {
-    if let part = self.part, self.parts.contains(part) {
-      return part
+  /// The error of the last run of an initializer, or the one of a library
+  func error(of part: WorkbookBundle.Part) -> String? {
+    switch part {
+      case .program(self.workbook.initializer.id):
+        return self.outcome.initializer?.error
+      case .sheetInitializer(let id):
+        return self.outcome.sheets[id]?.error
+      case .library(let id):
+        return self.outcome.libraries[id]
+      default:
+        return nil
     }
-    return .program(self.model.workbook.initializer.id)
   }
 
-  // MARK: - Outcome
-
-  /// Errors with the name of the program
-  private var errors: [String] {
-    let outcome = self.model.outcome
-    var errors: [String] = []
-    if let error = outcome.initializer?.error {
-      errors.append(error)
-    }
-    for part in self.parts {
-      switch part {
-        case .sheetInitializer(let id):
-          if let error = outcome.sheets[id]?.error {
-            errors.append(self.model.workbook.title(of: part) + ": " + error)
-          }
-        case .library(let id):
-          if let error = outcome.libraries[id] {
-            errors.append(self.model.workbook.title(of: part) + ": " + error)
-          }
-        default:
-          break
+  /// All of these errors, with the names of the programs
+  var programErrors: [String] {
+    return self.workbook.programParts.compactMap { part in
+      self.error(of: part).map { error in
+        part == .program(self.workbook.initializer.id) ? error :
+          self.workbook.title(of: part) + ": " + error
       }
-    }
-    return errors
-  }
-
-  @ViewBuilder
-  private var outcome: some View {
-    let errors = self.errors
-    let value = self.model.evaluation?.value
-    if !errors.isEmpty || !self.model.output.isEmpty || value != nil {
-      Divider()
-      ScrollView {
-        VStack(alignment: .leading, spacing: 6) {
-          ForEach(errors, id: \.self) { error in
-            Text(verbatim: error)
-              .foregroundStyle(.red)
-          }
-          if !self.model.output.isEmpty {
-            Text(verbatim: self.model.output)
-          }
-          if let value {
-            Text(verbatim: "⇒ " + value)
-              .foregroundStyle(.secondary)
-          }
-        }
-        .font(.callout.monospaced())
-        .textSelection(.enabled)
-        .frame(maxWidth: .infinity, alignment: .leading)
-      }
-      .frame(maxHeight: 180)
-      .fixedSize(horizontal: false, vertical: true)
     }
   }
 }
@@ -209,19 +214,21 @@ struct ProgramsView: View {
 ///
 /// Edits the source of a program. The document gets the changes when the user pauses typing.
 ///
-private struct ProgramEditor: View {
+struct ProgramEditor: View {
   let model: WorkbookModel
   let draft: ProgramDraft
   let part: WorkbookBundle.Part
   @FocusState.Binding var focus: WorkbookView.Field?
   let isEditable: Bool
+  /// On macOS, the syntax is in the inspector
+  var showsSyntax = true
 
   @State private var error: String? = nil
 
   var body: some View {
-    let program = self.program
+    let program = self.model.workbook.code(of: self.part)
     VStack(alignment: .leading, spacing: 8) {
-      if let syntax = program.syntax {
+      if self.showsSyntax, let syntax = program.syntax {
         Picker("Syntax", selection: Binding { syntax } set: { self.commit(syntax: $0) }) {
           Text(verbatim: "CS").tag(CSSyntax.cs)
           Text(verbatim: "LispKit").tag(CSSyntax.lispkit)
@@ -263,29 +270,12 @@ private struct ProgramEditor: View {
     }
   }
 
-  /// The source, and the syntax if it can be chosen
-  private var program: (source: String, syntax: CSSyntax?) {
-    let workbook = self.model.workbook
-    switch self.part {
-      case .program(let id):
-        let program = ([workbook.initializer] + workbook.programs).first { $0.id == id }
-        return (program?.source ?? "", program?.syntax ?? .cs)
-      case .sheetInitializer(let id):
-        let program = workbook[sheet: id]?.initializer
-        return (program?.source ?? "", program?.syntax ?? .cs)
-      case .library(let id):
-        // Libraries are always in the syntax of LispKit
-        return (workbook.libraries.first { $0.id == id }?.source ?? "", nil)
-      default:
-        return ("", nil)
-    }
-  }
-
   private func commit(syntax: CSSyntax? = nil) {
     do {
       try self.draft.commit(to: self.model)
       if let syntax {
-        try self.model.setSource(self.program.source, syntax: syntax, of: self.part)
+        try self.model.setSource(self.model.workbook.code(of: self.part).source, syntax: syntax,
+                                 of: self.part)
       }
       self.error = nil
     } catch {
@@ -295,6 +285,29 @@ private struct ProgramEditor: View {
 }
 
 extension Workbook {
+
+  /// The programs and libraries, starting with the initializers
+  var programParts: [WorkbookBundle.Part] {
+    return [.program(self.initializer.id)] + self.sheets.map { .sheetInitializer($0.id) } +
+      self.programs.map { .program($0.id) } + self.libraries.map { .library($0.id) }
+  }
+
+  /// The source, and the syntax if it can be chosen
+  func code(of part: WorkbookBundle.Part) -> (source: String, syntax: CSSyntax?) {
+    switch part {
+      case .program(let id):
+        let program = ([self.initializer] + self.programs).first { $0.id == id }
+        return (program?.source ?? "", program?.syntax ?? .cs)
+      case .sheetInitializer(let id):
+        let program = self[sheet: id]?.initializer
+        return (program?.source ?? "", program?.syntax ?? .cs)
+      case .library(let id):
+        // Libraries are always in the syntax of LispKit
+        return (self.libraries.first { $0.id == id }?.source ?? "", nil)
+      default:
+        return ("", nil)
+    }
+  }
 
   /// The name of a program for the user
   func title(of part: WorkbookBundle.Part) -> String {

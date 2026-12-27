@@ -11,6 +11,13 @@ import AppKit
 #endif
 
 ///
+/// Where the user has left the sheets, so that they look the same when they are shown again
+///
+final class ScrollOrigins {
+  var points: [SheetID: CGPoint] = [:]
+}
+
+///
 /// The cells of a sheet with the names of the columns and rows. Only the visible cells have
 /// views.
 ///
@@ -18,6 +25,7 @@ struct SheetGrid: View {
   let model: WorkbookModel
   let sheet: SheetSnapshot
   let selection: GridSelection
+  let origins: ScrollOrigins
   let isEditable: Bool
 
   /// Called when the user selects cells, and with true if the user wants to edit the active one
@@ -101,6 +109,14 @@ struct SheetGrid: View {
       if let point = geometry.scrollPoint(from: old, to: new, in: self.visible) {
         self.scrollPosition.scrollTo(point: point)
       }
+    }
+    .onAppear {
+      if let point = self.origins.points[self.sheet.id] {
+        self.scrollPosition.scrollTo(point: point)
+      }
+    }
+    .onDisappear {
+      self.origins.points[self.sheet.id] = self.visible.origin
     }
   }
 

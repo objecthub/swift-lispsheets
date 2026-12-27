@@ -25,12 +25,15 @@ struct LispSheetsApp: App {
       WorkbookDocument()
     }
     #if os(macOS)
-    .defaultSize(width: 1100, height: 700)
+    .defaultSize(width: 1280, height: 760)
     #endif
     .commands {
       ClipboardCommands()
       InsertCommands()
       FormatCommands()
+      #if os(macOS)
+      WorkbookCommands()
+      #endif
     }
   }
 }
