@@ -58,6 +58,10 @@ struct AssetsView: View {
   #endif
   @State private var listID = UUID()
   @State private var selectedID: String? = nil
+  #if os(iOS)
+  /// The folders whose content is visible
+  @State private var expandedIDs: Set<String> = []
+  #endif
   /// The folder over which something is dragged
   @State private var targetID: String? = nil
   @State private var importsFiles = false
@@ -184,6 +188,16 @@ struct AssetsView: View {
           Text("Assets are files that belong to the workbook. Drop files here to add them.")
         }
       } else {
+        #if os(iOS)
+        // The rows of a `List` do not get what is dropped onto them
+        ScrollView {
+          LazyVStack(spacing: 0) {
+            ForEach(self.rows(for: nodes), id: \.node.id) { node, depth in
+              self.row(node, depth: depth)
+            }
+          }
+        }
+        #else
         List(selection: self.$selectedID) {
           ForEach(nodes) { node in
             OutlineGroup(node, children: \.children) { node in
@@ -195,8 +209,6 @@ struct AssetsView: View {
             _ = self.drop(providers, into: "")
           }
         }
-        #if os(iOS)
-        .listStyle(.plain)
         #endif
       }
     }
@@ -207,9 +219,56 @@ struct AssetsView: View {
     }
   }
 
-  private func row(_ node: AssetNode) -> some View {
+  #if os(iOS)
+  /// The assets and folders that are visible, with the number of folders around them
+  private func rows(for nodes: [AssetNode], depth: Int = 0) -> [(node: AssetNode, depth: Int)] {
+    return nodes.flatMap { node in
+      let children = self.expandedIDs.contains(node.id) ? node.children ?? [] : []
+      return [(node, depth)] + self.rows(for: children, depth: depth + 1)
+    }
+  }
+
+  private func row(_ node: AssetNode, depth: Int) -> some View {
+    let isExpanded = self.expandedIDs.contains(node.id)
+    return HStack(spacing: 0) {
+      self.row(node)
+      if node.isFolder {
+        self.acceptDrops(for: node, on: Button {
+          withAnimation {
+            self.expandedIDs.formSymmetricDifference([node.id])
+          }
+        } label: {
+          Image(systemName: "chevron.right")
+            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel(isExpanded ? "Collapse" : "Expand"))
+      }
+    }
+    .padding(.leading, CGFloat(depth) * 20)
+    .background(.tint.opacity(self.selectedID == node.id ? 0.15 : 0))
+  }
+  #endif
+
+  /// Lets `view` accept what is dropped onto a folder, or onto a file and thus into its folder
+  private func acceptDrops(for node: AssetNode, on view: some View) -> some View {
     let folder = node.isFolder ? node.path : AssetCatalog.folder(of: node.path)
-    return HStack {
+    return view.onDrop(of: self.dropTypes, isTargeted: Binding {
+      self.targetID == node.id
+    } set: { isTargeted in
+      if isTargeted {
+        self.targetID = node.id
+      } else if self.targetID == node.id {
+        self.targetID = nil
+      }
+    }) { providers in
+      self.drop(providers, into: folder)
+    }
+  }
+
+  private func row(_ node: AssetNode) -> some View {
+    self.acceptDrops(for: node, on: HStack {
       AssetIcon(node: node, size: 24, model: self.model)
       Text(verbatim: node.name)
         .lineLimit(1)
@@ -221,6 +280,9 @@ struct AssetsView: View {
           .foregroundStyle(.secondary)
       }
     }
+    #if os(iOS)
+    .padding(.vertical, 10)
+    #endif
     .contentShape(Rectangle())
     .background {
       if node.isFolder && self.targetID == node.id {
@@ -229,18 +291,13 @@ struct AssetsView: View {
       }
     }
     .accessibilityElement(children: .combine)
-    .draggable(DraggedAsset(list: self.listID, path: node.path))
-    .onDrop(of: self.dropTypes, isTargeted: Binding {
-      self.targetID == node.id
-    } set: { isTargeted in
-      if isTargeted {
-        self.targetID = node.id
-      } else if self.targetID == node.id {
-        self.targetID = nil
-      }
-    }) { providers in
-      self.drop(providers, into: folder)
+    #if os(iOS)
+    .onTapGesture {
+      self.selectedID = node.id
     }
+    .accessibilityAddTraits(self.selectedID == node.id ? [.isButton, .isSelected] : .isButton)
+    #endif
+    .draggable(DraggedAsset(list: self.listID, path: node.path)))
     .contextMenu {
       self.menu(for: node)
     }
