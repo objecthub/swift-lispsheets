@@ -45,7 +45,9 @@
 			<key>UTTypeDescription</key>
 			<string>LispSheets Asset</string>
 			<key>UTTypeConformsTo</key>
-			<array/>
+			<array>
+				<string>public.item</string>
+			</array>
 		</dict>
 	</array>
 </dict>

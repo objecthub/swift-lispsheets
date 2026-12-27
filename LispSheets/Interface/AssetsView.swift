@@ -233,7 +233,8 @@ struct AssetsView: View {
       if self.renamedID == node.id {
         HStack {
           AssetIcon(node: node, size: 24, model: self.model)
-          AssetNameField(name: node.name, isFolder: node.isFolder, focus: self.$focus) { name in
+          AssetNameField(name: node.name, isFolder: node.isFolder,
+                         isSelected: self.selectedID == node.id, focus: self.$focus) { name in
             self.finishRenaming(node, name)
           }
         }
@@ -305,7 +306,7 @@ struct AssetsView: View {
     if node.isFolder {
       Button {
         withAnimation {
-          _ = self.expandedIDs.formSymmetricDifference([node.id])
+          self.expandedIDs.formSymmetricDifference([node.id])
         }
       } label: {
         Image(systemName: "chevron.right")
@@ -613,9 +614,12 @@ struct AssetsView: View {
 private struct AssetNameField: View {
   @State var name: String
   let isFolder: Bool
+  let isSelected: Bool
   @FocusState.Binding var focus: WorkbookView.Field?
   let finish: (String?) -> Void
 
+  /// On an iPhone, the assets are in a sheet, in which setting `focus` has no effect
+  @FocusState private var isFocused: Bool
   @State private var selection: TextSelection? = nil
   @State private var hadFocus = false
   @State private var isFinished = false
@@ -628,6 +632,7 @@ private struct AssetNameField: View {
       #if os(iOS)
       .textInputAutocapitalization(.never)
       #endif
+      .focused(self.$isFocused)
       .focused(self.$focus, equals: .assetName)
       .onSubmit {
         self.end(self.name)
@@ -636,8 +641,8 @@ private struct AssetNameField: View {
         self.end(nil)
         return .handled
       }
-      .onChange(of: self.focus) {
-        if self.focus == .assetName {
+      .onChange(of: self.isFocused) {
+        if self.isFocused {
           self.hadFocus = true
           self.selectName()
         } else if self.hadFocus && !self.isFinished {
@@ -645,10 +650,16 @@ private struct AssetNameField: View {
           self.finish(self.name)
         }
       }
+      .onChange(of: self.isSelected) {
+        // On iOS, a tap on something else does not take the focus away
+        if !self.isSelected {
+          self.isFocused = false
+        }
+      }
       .task {
         // The menu that has started this gives the focus back when it closes
         while !self.hadFocus && !Task.isCancelled {
-          self.focus = .assetName
+          self.isFocused = true
           try? await Task.sleep(for: .milliseconds(100))
         }
       }
@@ -662,7 +673,7 @@ private struct AssetNameField: View {
     #if os(macOS)
     self.focus = .assets
     #else
-    self.focus = nil
+    self.isFocused = false
     #endif
     self.finish(name)
   }
