@@ -345,8 +345,8 @@ formula bar and in other text fields, the commands apply to the text.
   cells. If a formula has failed or was not computed yet, "Values only" pastes nothing and says so.
 - **Text from other apps.** Tabs and line breaks separate the cells, and each is read as if the user
   had typed it. A formula with a syntax error becomes text.
-- **Images from other apps.** The assets get the image, and the cell a formula with `image-asset`. An
-  image without a name becomes `Image.png`. Copied files keep their name and format, and several
+- **Images from other apps.** The assets get the image, and the cell a formula with `image-asset`.
+  An image without a name becomes `Image.png`. Copied files keep their name and format, and several
   files go into cells below each other. "Values only" and "Formatting only" are not possible. If
   the clipboard also contains text, as after copying cells in Excel, the text is pasted.
 - **Assets.** An asset that the workbook already has is not stored again. If another one has the
