@@ -6,6 +6,11 @@
 import Foundation
 import LispKit
 import LispKitCS
+#if os(macOS)
+import AppKit
+#else
+import UIKit
+#endif
 
 ///
 /// The native part of the library `(lispsheets workbook)`, which gives code access to its
@@ -73,7 +78,8 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("table-refresh!", self.tableRefresh))
     self.define(Procedure("asset-names", self.assetNames))
     self.define(Procedure("asset-exists?", self.assetExists))
-    self.define(Procedure("asset-read", self.assetRead))
+    self.define(Procedure("read-asset", self.readAsset))
+    self.define(Procedure("image-asset", self.imageAsset))
     self.define(Procedure("add-command!", self.addCommand))
     self.define(Procedure("commands", self.commands))
     self.define(Procedure("remove-command!", self.removeCommand))
@@ -577,13 +583,30 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     return .makeBoolean(try self.engine().assetCatalog[name.asString()] != nil)
   }
 
-  private func assetRead(_ name: Expr) throws -> Expr {
+  private func readAsset(_ name: Expr) throws -> Expr {
+    return .bytes(MutableBox([UInt8](try self.data(ofAsset: name))))
+  }
+
+  private func imageAsset(_ name: Expr) throws -> Expr {
+    let data = try self.data(ofAsset: name)
+    #if os(macOS)
+    let image = NSImage(data: data)
+    #else
+    let image = UIImage(data: data)
+    #endif
+    guard let image else {
+      throw self.failure("the asset $0 is not an image", name)
+    }
+    return .object(NativeImage(image))
+  }
+
+  private func data(ofAsset name: Expr) throws -> Data {
     let engine = try self.engine()
     let asset = try name.asString()
     guard engine.assetCatalog[asset] != nil else {
       throw self.failure("there is no asset $0", name)
     }
-    return .bytes(MutableBox([UInt8](try engine.data(ofAsset: asset))))
+    return try engine.data(ofAsset: asset)
   }
 
   // MARK: - Commands

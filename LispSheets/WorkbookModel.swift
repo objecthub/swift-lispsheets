@@ -71,6 +71,7 @@ final class WorkbookModel {
     case tooManyCells
     case noResult(CellPosition)
     case noFormatting
+    case imageIsNoValue
     case cutNeedsPaste
 
     var errorDescription: String? {
@@ -110,7 +111,10 @@ final class WorkbookModel {
           return "The formula that was copied from \(pos) has no result that a cell can contain, " +
             "or it was not computed yet."
         case .noFormatting:
-          return "Text from another app has no formatting that could be pasted."
+          return "What you copied in another app has no formatting that could be pasted."
+        case .imageIsNoValue:
+          return "An image is not a value that a cell can contain. Use Paste, which enters " +
+            "a formula."
         case .cutNeedsPaste:
           return "Cells that were cut can only be moved with Paste. Copy them to use Paste Special."
       }
@@ -560,6 +564,7 @@ final class WorkbookModel {
       if state?.isPending ?? false, let previous = previous(pos) {
         state?.text = previous.text
         state?.value = previous.value
+        state?.image = previous.image
         state?.error = previous.error
       }
       states[pos] = state
@@ -708,7 +713,7 @@ final class WorkbookModel {
       self.workbook.sheets[index] = sheet
       let states = self.states[id] ?? [:]
       self.showEdited(cells.keys, sheet: sheet) {
-        CellState(text: states[$0]?.text ?? "", value: states[$0]?.value)
+        CellState(text: states[$0]?.text ?? "", value: states[$0]?.value, image: states[$0]?.image)
       }
     }
     guard !old.isEmpty else {
@@ -741,13 +746,19 @@ final class WorkbookModel {
       }
     }
     self.cut = nil
-    return self.clip(of: sheet, area)
+    var clip = self.clip(of: sheet, area)
+    for name in Set(clip.sheet.cells.values.flatMap { AssetReference.names(in: $0.content) }) {
+      if self.workbook.assets[name] != nil {
+        clip.assets[name] = try? self.assets.data(ofAsset: name)
+      }
+    }
+    return clip
   }
 
   private func clip(of sheet: WorkbookSheet, _ area: StyleArea) -> CellClip {
     return CellClip(sheet, area: area, workbookStyle: self.workbook.settings.style) { pos in
       guard let state = self.state(of: pos, sheet: sheet.id), !state.isPending,
-            state.error == nil else {
+            state.error == nil, state.image == nil else {
         return .none
       }
       return state.result.map { .value($0) } ?? (state.text.isEmpty ? .blank : .none)
@@ -819,6 +830,30 @@ final class WorkbookModel {
     return target.area
   }
 
+  /// Pastes images from another app into cells below each other. The assets get the images, and the
+  /// cells formulas that load them. The styles of the cells stay.
+  @discardableResult
+  func paste(images: [ImageFile],
+             _ part: CellClip.Part = .all,
+             into selection: StyleArea,
+             ofSheet id: SheetID) async throws -> StyleArea {
+    guard part != .formatting else {
+      throw ModelError.noFormatting
+    }
+    guard part != .values else {
+      throw ModelError.imageIsNoValue
+    }
+    self.cut = nil
+    guard let clip = CellClip(images: images) else {
+      return selection
+    }
+    let target = try clip.target(in: selection)
+    try await self.whenFree {
+      try self.paste(clip, .formulas, to: target, ofSheet: id, relocates: false)
+    }
+    return target.area
+  }
+
   private func paste(_ clip: CellClip,
                      _ part: CellClip.Part,
                      to target: CellClip.Target,
@@ -829,12 +864,62 @@ final class WorkbookModel {
     try self.checkSize(of: target.area)
     let engine = self.engine?.sheet(id)
     var workbook = self.workbook
+    let names = part == .all || part == .formulas ? self.add(clip.assets, to: &workbook) : [:]
     workbook.sheets[index].paste(clip, part, to: target,
                                  workbookStyle: workbook.settings.style) { content, columns, rows in
-      relocates ? engine?.relocated(content, columns: columns, rows: rows) ?? content : content
+      let content = AssetReference.renaming(names, in: content)
+      return relocates ? engine?.relocated(content, columns: columns, rows: rows) ?? content :
+        content
     }
     self.commitPaste(workbook, part == .formatting ? "Paste Formatting" : "Paste",
                      edited: [(id, target.area)])
+  }
+
+  /// Adds the assets of a clip to `workbook`, except for those that it already has. Returns the new
+  /// names of assets, by the keys of the old ones, where they are different.
+  private func add(_ assets: [String: Data], to workbook: inout Workbook) -> [String: String] {
+    var names: [String: String] = [:]
+    for (name, data) in assets.sorted(by: { $0.key < $1.key }) where AssetCatalog.isValid(name) {
+      let digest = WorkbookAssets.digest(of: data)
+      let isSame = { (other: AssetCatalog.Entry) -> Bool in
+        if let otherDigest = other.digest {
+          return otherDigest == digest
+        }
+        return (other.size ?? data.count) == data.count &&
+          (try? self.assets.data(ofAsset: other.name)) == data
+      }
+      let catalog = workbook.assets
+      let newName: String
+      if let entry = catalog[name], isSame(entry) {
+        continue
+      } else if let entry = catalog.entries.first(where: isSame) {
+        newName = entry.name
+      } else {
+        newName = name.unusedName { catalog[$0] != nil }
+        workbook.assets.set(self.assets.add(data, name: newName))
+      }
+      if newName != name {
+        names[AssetCatalog.key(name)] = newName
+      }
+    }
+    return names
+  }
+
+  /// Returns the image that a cell shows, in the formats for other apps. If the formula just loads
+  /// an asset, its original data is among them.
+  func imageFiles(at pos: CellPosition, sheet id: SheetID) -> [ImageFile] {
+    guard let state = self.state(of: pos, sheet: id), !state.isPending,
+          let image = state.image else {
+      return []
+    }
+    let content = self.workbook[sheet: id]?.cells[pos]?.content
+    let original = AssetReference.image(of: content).flatMap { name in
+      (try? self.assets.data(ofAsset: name)).flatMap { ImageFile($0, name: name) }
+    }
+    if let original, original.type == .png {
+      return [original]
+    }
+    return [image.png.flatMap { ImageFile($0) }, original].compactMap { $0 }
   }
 
   /// Moves the cells that were cut. Formulas and tables of the sheet that refer to them follow.
@@ -1185,7 +1270,7 @@ final class WorkbookModel {
   /// the file. Of a database, this is the first table. Returns the identifier of the table.
   @discardableResult
   func importTable(from data: Data, fileName: String, toSheet id: SheetID) throws -> TableID {
-    let asset = self.unusedName(fileName) { self.workbook.assets[$0] != nil }
+    let asset = fileName.unusedName { self.workbook.assets[$0] != nil }
     guard AssetCatalog.isValid(asset) else {
       throw WorkbookBundle.BundleError.invalidAssetName(asset)
     }
@@ -1213,21 +1298,9 @@ final class WorkbookModel {
       words = "Table" + words
     }
     let tables = self.workbook[sheet: id]?.tables ?? []
-    return self.unusedName(words) { name in
+    return words.unusedName { name in
       tables.contains { $0.name == name }
     }
-  }
-
-  /// Appends a number to `name`, before its extension, if the name is used.
-  private func unusedName(_ name: String, isUsed: (String) -> Bool) -> String {
-    let fileExtension = (name as NSString).pathExtension
-    let base = (name as NSString).deletingPathExtension
-    var (result, number) = (name, 2)
-    while isUsed(result) {
-      result = "\(base)\(number)" + (fileExtension.isEmpty ? "" : "." + fileExtension)
-      number += 1
-    }
-    return result
   }
 
   /// The names of the tables of a database, for choosing one

@@ -27,9 +27,11 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Buttons and a console for commands | Not implemented |
 | Change handlers, listing and removing commands | Implemented |
-| Working copy of the assets while code runs | Not implemented; code reads assets with `asset-read` and `load`, and cannot write them |
+| Working copy of the assets while code runs | Not implemented; code reads assets with `read-asset`, `image-asset` and `load`, and cannot write them |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
-| [Cut, copy and paste](#cut-copy-and-paste) | Implemented, except for images |
+| [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
+| Images and drawings in cells, copying and pasting images | Implemented |
+| Dropping images onto cells, and inserting them from files | Not implemented |
 
 ### Decisions
 
@@ -203,8 +205,16 @@ beginning of the value. Strings and what the user typed can have any length.
 
 **Images and drawings.** LispKit cannot serialize them, so a formula computes them. When the user
 pastes, drops or inserts an image, the app stores the file in the assets and enters a formula that
-loads it, such as `=load-image("Logo.png")`. The file stays a normal image file, and several cells
-can use it.
+loads it, such as `=image-asset("Logo.png")`. The file stays a normal image file, and several cells
+can use it. The procedure is not called `load-image`, since a program that imports `(lispkit draw)`
+would replace it with LispKit's procedure of this name.
+
+A cell shows the image or drawing that its formula returns, whichever way the formula made it. The
+picture is scaled down to fit into the cell and is never enlarged. It is in the center unless the
+cell has an alignment. A drawing has no size: its picture starts at the origin of the drawing and
+ends with the last point that was drawn, at most 1024 points to the right and below. `make-bitmap`
+turns it into an image of a certain size. Pictures are not part of the document. A workbook without
+the user's trust does not show them, since its formulas do not run.
 
 Numbers keep their type, so `3` and `3.0`, fractions and large integers survive saving. A value that
 LispKit cannot serialize, such as an open database, is rejected when a program tries to store it. A
@@ -308,8 +318,11 @@ formula bar and in other text fields, the commands apply to the text.
 - **Whole columns and rows** keep their default style and their width or height. They can only be
   pasted into whole columns or rows, or at a cell in the first row or column. The same applies to a
   whole sheet.
-- **Other apps** get the text that the cells show, separated by tabs. Other workbooks get
-  everything.
+- **Other apps** get the text that the cells show, separated by tabs. If a single cell with an image
+  is copied, they get the image: as PNG with at most 2048 pixels in each direction, and also the
+  original file if the formula just loads it.
+- **Other workbooks** get everything, including the assets whose names are in the formulas as
+  arguments of `image-asset` or `read-asset`.
 
 **Cut**
 
@@ -332,12 +345,19 @@ formula bar and in other text fields, the commands apply to the text.
   cells. If a formula has failed or was not computed yet, "Values only" pastes nothing and says so.
 - **Text from other apps.** Tabs and line breaks separate the cells, and each is read as if the user
   had typed it. A formula with a syntax error becomes text.
+- **Images from other apps.** The assets get the image, and the cell a formula with `image-asset`. An
+  image without a name becomes `Image.png`. Copied files keep their name and format, and several
+  files go into cells below each other. "Values only" and "Formatting only" are not possible. If
+  the clipboard also contains text, as after copying cells in Excel, the text is pasted.
+- **Assets.** An asset that the workbook already has is not stored again. If another one has the
+  same name, the new one gets a number, and the pasted formulas refer to it. Undo also removes
+  the asset. Clearing the cell does not, since programs may use it.
+- **Sizes.** Columns and rows do not grow when an image is pasted. A double-click on the border
+  between two names fits them to the image.
 - **Undo and change handlers.** Pasting is one undo step, and also moving cells. Change handlers
   are called once, with all cells of their range that have changed, including those that are empty
   now. Formulas that only follow moved cells are not among them.
 - **While a program runs.** The cells are pasted when the program has ended.
-
-Pasting images is not implemented yet; see "Images and drawings" above.
 
 ### Tables
 
@@ -562,7 +582,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
-| Assets | `asset-names`, `asset-exists?`, `asset-read`; not implemented yet: `asset-path`, `asset-write!`, `asset-delete!` |
+| Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`; not implemented yet: `asset-path`, `write-asset!`, `delete-asset!` |
 | Commands | `add-command!` (a name for the menu and a procedure without arguments); procedures for listing and removing commands, and for change handlers: see below |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
@@ -965,7 +985,8 @@ The design works around these; small additions to LispKitCS would remove the wor
 ## Order of implementation
 
 All steps are done, except for editing the records of CSV and SQLite tables in the app, the working
-copy of the assets, buttons and a console for commands, and pasting images.
+copy of the assets, buttons and a console for commands, and dropping images or inserting them from
+files.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #else
@@ -11,31 +12,44 @@ import UIKit
 #endif
 
 ///
-/// Copied cells on the clipboard of the system. Other apps get text; this app also finds the
-/// formulas and styles, also in another workbook.
+/// Copied cells on the clipboard of the system. Other apps get text or an image; this app also
+/// finds the formulas and styles, also in another workbook.
 ///
 enum CellClipboard {
 
   enum Content {
     case cells(CellClip)
+    case images([ImageFile])
     case text(String)
   }
 
   private static let type = "net.objecthub.lispsheets.cells"
 
-  static func write(_ clip: CellClip, text: String) throws {
-    let data = try clip.encoded()
+  /// The formats of images, the preferred ones first
+  private static let imageTypes: [UTType] = [.png, .jpeg, .heic, .gif, .webP, .tiff]
+
+  /// If a single cell with an image was copied, `images` are its formats. Other apps then get no
+  /// text.
+  static func write(_ clip: CellClip, text: String, images: [ImageFile]) throws {
+    var contents = [self.type: try clip.encoded()]
+    for image in images {
+      contents[image.type.identifier] = image.data
+    }
+    if images.isEmpty {
+      contents[UTType.utf8PlainText.identifier] = Data(text.utf8)
+    }
     #if os(macOS)
     let pasteboard = NSPasteboard.general
     pasteboard.clearContents()
-    pasteboard.setData(data, forType: NSPasteboard.PasteboardType(self.type))
-    pasteboard.setString(text, forType: .string)
+    for (type, data) in contents {
+      pasteboard.setData(data, forType: NSPasteboard.PasteboardType(type))
+    }
     #else
-    UIPasteboard.general.setItems([[self.type: data, "public.utf8-plain-text": text]])
+    UIPasteboard.general.setItems([contents])
     #endif
   }
 
-  /// Returns nil if there are neither cells nor text.
+  /// Returns nil if there is nothing that cells can contain.
   static func read() -> Content? {
     #if os(macOS)
     let pasteboard = NSPasteboard.general
@@ -49,10 +63,68 @@ enum CellClipboard {
       return .cells(clip)
     }
     #if os(macOS)
-    return pasteboard.string(forType: .string).map { .text($0) }
+    let files = self.imageFiles(on: pasteboard)
+    if !files.isEmpty {
+      return .images(files)
+    }
+    let text = pasteboard.string(forType: .string)
+    let url = pasteboard.string(forType: .URL)
     #else
-    return pasteboard.string.map { .text($0) }
+    let text = pasteboard.string
+    let url = pasteboard.url?.absoluteString
     #endif
+    // Spreadsheet apps also provide a picture of the cells, and browsers the address of an image
+    if text?.isEmpty ?? true || text == url {
+      let images = self.images(on: pasteboard)
+      if !images.isEmpty {
+        return .images(images)
+      }
+    }
+    return text.map { .text($0) }
+  }
+
+  #if os(macOS)
+  /// Returns the images among the files that were copied in the Finder.
+  private static func imageFiles(on pasteboard: NSPasteboard) -> [ImageFile] {
+    let urls = pasteboard.readObjects(forClasses: [NSURL.self],
+                                      options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+    return urls.compactMap { url in
+      guard let type = try? url.resourceValues(forKeys: [.contentTypeKey]).contentType,
+            type.conforms(to: .image), let data = try? Data(contentsOf: url) else {
+        return nil
+      }
+      return ImageFile(data, name: url.lastPathComponent)
+    }
+  }
+
+  private static func images(on pasteboard: NSPasteboard) -> [ImageFile] {
+    for type in self.imageTypes {
+      if let data = pasteboard.data(forType: NSPasteboard.PasteboardType(type.identifier)),
+         let image = ImageFile(data) {
+        return [self.compressed(image)]
+      }
+    }
+    return []
+  }
+  #else
+  /// Copied files are items of the clipboard that have a name.
+  private static func images(on pasteboard: UIPasteboard) -> [ImageFile] {
+    return (0..<pasteboard.numberOfItems).compactMap { index in
+      let items = IndexSet(integer: index)
+      for type in self.imageTypes {
+        if let data = pasteboard.data(forPasteboardType: type.identifier, inItemSet: items)?.first {
+          let name = pasteboard.itemProviders[index].suggestedName
+          return ImageFile(data, name: name).map { name == nil ? self.compressed($0) : $0 }
+        }
+      }
+      return nil
+    }
+  }
+  #endif
+
+  /// Apps use the format TIFF for images without a file, and such images can be very large.
+  private static func compressed(_ image: ImageFile) -> ImageFile {
+    return image.type == .tiff ? image.png ?? image : image
   }
 }
 

@@ -129,7 +129,12 @@ region of a sheet without an invariant and without formulas that have to be comp
 | --- | --- |
 | `(asset-names)` | The names of all assets |
 | `(asset-exists? name)` | Is there an asset with this name? |
-| `(asset-read name)` | The data of an asset as a bytevector |
+| `(read-asset name)` | The data of an asset as a bytevector |
+| `(image-asset name)` | The image in an asset |
+
+A cell shows the image that its formula returns, e.g. `=image-asset("Logo.png")`. The app enters
+such a formula when the user pastes an image. The procedures of `(lispkit draw)` can change images
+and make drawings, which cells show, too.
 
 ## Commands
 

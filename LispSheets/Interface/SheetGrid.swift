@@ -657,9 +657,9 @@ private struct CellView: View {
   let isSelected: Bool
 
   var body: some View {
-    let text = CellText(self.state, style: self.style, locale: self.locale).text
-    let alignment = self.alignment(text)
-    self.text(text)
+    let text = CellText(self.state, style: self.style, locale: self.locale)
+    let alignment = self.alignment(text.text)
+    self.content(text, alignment)
       .font(self.font)
       .bold(self.style.bold ?? false)
       .italic(self.style.italic ?? false)
@@ -670,14 +670,30 @@ private struct CellView: View {
       // The frame aligns the text as a whole, and this its lines
       .multilineTextAlignment(alignment.horizontal == .center ? .center :
                                 alignment.horizontal == .trailing ? .trailing : .leading)
-      .padding(.horizontal, CellText.padding)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
       .background(self.style.background.map { Color($0) } ?? .clear)
       .clipped()
       .accessibilityElement()
       .accessibilityLabel(self.position.description)
-      .accessibilityValue(self.state?.error ?? text)
+      .accessibilityValue(self.state?.error ?? (text.image != nil ? "Image" : text.text))
       .accessibilityAddTraits(self.isSelected ? [.isButton, .isSelected] : .isButton)
+  }
+
+  @ViewBuilder
+  private func content(_ text: CellText, _ alignment: Alignment) -> some View {
+    if let image = text.image {
+      Image(decorative: image.image, scale: 1)
+        .resizable()
+        .interpolation(.high)
+        .aspectRatio(image.size, contentMode: .fit)
+        // It is not enlarged
+        .frame(maxWidth: image.size.width, maxHeight: image.size.height, alignment: alignment)
+        .opacity(self.status == .current ? 1 : 0.5)
+        .padding(CellText.imagePadding)
+    } else {
+      self.text(text.text)
+        .padding(.horizontal, CellText.padding)
+    }
   }
 
   private func text(_ text: String) -> Text {
@@ -706,7 +722,9 @@ private struct CellView: View {
 
   private func alignment(_ text: String) -> Alignment {
     let horizontal: HorizontalAlignment
-    let isPlaceholder = self.state?.error != nil || text.isEmpty
+    // Images are in the center, too, but they can be aligned
+    let isImage = self.state?.image != nil
+    let isPlaceholder = !isImage && (self.state?.error != nil || text.isEmpty)
     switch isPlaceholder ? .center : self.style.align {
       case .left:
         horizontal = .leading
@@ -715,7 +733,7 @@ private struct CellView: View {
       case .right:
         horizontal = .trailing
       case nil:
-        horizontal = self.isNumber ? .trailing : .leading
+        horizontal = isImage ? .center : self.isNumber ? .trailing : .leading
     }
     switch self.style.valign {
       case .top:

@@ -60,6 +60,10 @@ nonisolated struct CellClip: Hashable, Sendable {
   /// The formulas without a result that can be pasted
   private(set) var withoutResult: Set<CellPosition> = []
 
+  /// The data of the assets to which the formulas refer (see `AssetReference`), by their names.
+  /// Another workbook may not have them.
+  var assets: [String: Data] = [:]
+
   /// Copies the cells in `area`. `result` returns the result of the formula in a cell.
   init(_ sheet: WorkbookSheet,
        area: StyleArea,
@@ -403,7 +407,7 @@ nonisolated extension CellClip {
   }
 }
 
-// MARK: - Text
+// MARK: - Text and images
 
 nonisolated extension CellClip {
 
@@ -424,6 +428,24 @@ nonisolated extension CellClip {
         self.sheet.cells[CellPosition(column: column, row: row)] =
           Cell(content ?? .value(CellValue(field)))
       }
+    }
+  }
+
+  /// Makes cells below each other that show images from another app. Nil if there are none.
+  init?(images: [ImageFile]) {
+    guard !images.isEmpty else {
+      return nil
+    }
+    self.id = UUID()
+    self.area = StyleArea(columns: 0...0, rows: 0...(images.count - 1))
+    self.sheet = WorkbookSheet(name: "Images")
+    for (row, image) in images.enumerated() {
+      let name = image.name.unusedName { name in
+        self.assets.contains { AssetCatalog.key($0.key) == AssetCatalog.key(name) }
+      }
+      self.assets[name] = image.data
+      self.sheet.cells[CellPosition(column: 0, row: row)] =
+        Cell(AssetReference.formula(forImage: name))
     }
   }
 
@@ -523,6 +545,8 @@ nonisolated extension CellClip {
     /// A sheet that consists of the results
     let results: Data
     let withoutResult: [String]
+    /// Older versions of the app do not know the assets
+    let assets: [String: Data]?
   }
 
   func encoded() throws -> Data {
@@ -539,7 +563,8 @@ nonisolated extension CellClip {
       sheet: self.sheet.message.serializedData(),
       looks: looks.message.serializedData(),
       results: results.message.serializedData(),
-      withoutResult: self.withoutResult.map(\.description)))
+      withoutResult: self.withoutResult.map(\.description),
+      assets: self.assets))
   }
 
   /// Throws an error for a clip of a newer version of the app or if the data is damaged.
@@ -570,5 +595,6 @@ nonisolated extension CellClip {
       }
     }
     self.withoutResult = Set(message.withoutResult.compactMap { CellPosition($0) })
+    self.assets = message.assets ?? [:]
   }
 }

@@ -694,7 +694,9 @@ struct WorkbookView: View {
           } else {
             clip = try self.model.copyCells(in: area, ofSheet: sheet.id)
           }
-          try CellClipboard.write(clip, text: self.text(of: clip, sheet))
+          let images = area.count != 1 ? [] :
+            self.model.imageFiles(at: self.selection(sheet).active, sheet: sheet.id)
+          try CellClipboard.write(clip, text: self.text(of: clip, sheet), images: images)
         } catch {
           self.error = error.localizedDescription
         }
@@ -707,6 +709,9 @@ struct WorkbookView: View {
           switch content {
             case .cells(let clip):
               pasted = try await self.model.paste(clip, part, into: area, ofSheet: sheet.id)
+            case .images(let images):
+              pasted = try await self.model.paste(images: images, part, into: area,
+                                                  ofSheet: sheet.id)
             case .text(let text):
               pasted = try await self.model.paste(text: text, part, into: area, ofSheet: sheet.id)
           }
