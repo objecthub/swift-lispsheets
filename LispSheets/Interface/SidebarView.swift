@@ -17,7 +17,6 @@ enum WorkbookAction {
   case importTable(SheetID? = nil)
   case addTableFromCells(SheetID? = nil)
   case addTableFromProgram(SheetID? = nil)
-  case editTable(TableID, SheetID)
   case deleteTable(TableID, SheetID, includingAsset: Bool)
   case addProgram
   case addLibrary
@@ -129,7 +128,7 @@ struct SidebarView: View {
             return .handled
           }
           AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
-                     leave: {
+                     visibleID: self.item?.assetID, leave: {
             self.assetID = nil
             self.focus = .sidebar
             if let last = self.items(sheets, programs).last {
@@ -187,10 +186,6 @@ struct SidebarView: View {
         }
         .contextMenu {
           Group {
-            Button("Edit…") {
-              self.perform(.editTable(table.id, sheet.id))
-            }
-            Divider()
             Button("Delete Table", role: .destructive) {
               self.perform(.deleteTable(table.id, sheet.id, includingAsset: false))
             }

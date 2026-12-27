@@ -1,0 +1,137 @@
+//
+//  AssetEditor.swift
+//  LispSheets
+//
+
+import SwiftUI
+import UniformTypeIdentifiers
+
+///
+/// The text of an asset, and what the user has typed into it and the document does not have yet
+///
+@Observable
+final class AssetDraft {
+  /// The name of the asset that the user has changed
+  private var name: String? = nil
+  private var draft = ""
+
+  /// The text that was read last. The editor asks for it with each update.
+  @ObservationIgnored private var saved: (entry: AssetCatalog.Entry, text: String)? = nil
+
+  /// Returns nil if the asset has no text that can be edited.
+  func text(of entry: AssetCatalog.Entry, in model: WorkbookModel) -> String? {
+    if self.name == entry.name {
+      return self.draft
+    }
+    if let saved = self.saved, saved.entry.hasSameData(as: entry) {
+      return saved.text
+    }
+    let text = model.text(ofAsset: entry.name)
+    self.saved = text.map { (entry, $0) }
+    return text
+  }
+
+  func set(_ text: String, of entry: AssetCatalog.Entry) {
+    self.name = entry.name
+    self.draft = text
+  }
+
+  /// Has the user changed this asset?
+  func hasChanges(of entry: AssetCatalog.Entry) -> Bool {
+    return self.name == entry.name
+  }
+
+  /// Puts the draft into the document.
+  func commit(to model: WorkbookModel) throws {
+    guard let name = self.name else {
+      return
+    }
+    // It may have been deleted
+    if model.workbook.assets[name] != nil {
+      try model.replaceAsset(name, with: Data(self.draft.utf8))
+      // The editor must not get the old text for a moment, since the cursor would move
+      self.saved = model.workbook.assets[name].map { ($0, self.draft) }
+    }
+    self.name = nil
+  }
+}
+
+extension WorkbookModel {
+
+  /// The editor is slow with more text.
+  static let maxTextSize = 1_000_000
+
+  /// Returns the text of an asset that the user can edit. It is nil for large files, and for those
+  /// that are not text in UTF-8.
+  func text(ofAsset name: String) -> String? {
+    let type = UTType(filenameExtension: (name as NSString).pathExtension)
+    guard let entry = self.workbook.assets[name], entry.size ?? 0 <= WorkbookModel.maxTextSize,
+          !(type?.conforms(to: .image) ?? false), !(type?.conforms(to: .pdf) ?? false),
+          let data = try? self.assets.data(ofAsset: entry.name),
+          data.count <= WorkbookModel.maxTextSize, !data.contains(0) else {
+      return nil
+    }
+    return String(data: data, encoding: .utf8)
+  }
+}
+
+#if os(macOS)
+///
+/// Edits an asset with text. The document gets the changes when the user pauses typing.
+///
+struct AssetEditor: View {
+  let model: WorkbookModel
+  let draft: AssetDraft
+  let entry: AssetCatalog.Entry
+  @FocusState.Binding var focus: WorkbookView.Field?
+  let isEditable: Bool
+
+  @State private var error: String? = nil
+
+  var body: some View {
+    if let text = self.draft.text(of: self.entry, in: self.model) {
+      VStack(alignment: .leading, spacing: 8) {
+        TextEditor(text: Binding {
+          self.draft.text(of: self.entry, in: self.model) ?? ""
+        } set: { new in
+          if new != self.draft.text(of: self.entry, in: self.model) {
+            self.draft.set(new, of: self.entry)
+          }
+        })
+        .font(.body.monospaced())
+        .autocorrectionDisabled()
+        .focused(self.$focus, equals: .asset)
+        .disabled(!self.isEditable)
+        .border(.separator)
+        if let error = self.error {
+          Text(verbatim: error)
+            .font(.caption)
+            .foregroundStyle(.red)
+        }
+      }
+      .task(id: text) {
+        guard self.draft.hasChanges(of: self.entry),
+              (try? await Task.sleep(for: .milliseconds(500))) != nil else {
+          return
+        }
+        self.commit()
+      }
+      .onDisappear {
+        self.commit()
+      }
+    } else {
+      ContentUnavailableView("No Text", systemImage: "doc",
+                             description: Text("The file is too large, or it is not text."))
+    }
+  }
+
+  private func commit() {
+    do {
+      try self.draft.commit(to: self.model)
+      self.error = nil
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+}
+#endif

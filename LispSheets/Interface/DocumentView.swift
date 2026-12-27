@@ -77,6 +77,8 @@ struct WorkbookView: View {
     case assetName
     /// The sheets and programs in the sidebar, which only macOS has
     case sidebar
+    /// The text of an asset, which only macOS can edit
+    case asset
   }
 
   #if os(iOS)
@@ -110,6 +112,8 @@ struct WorkbookView: View {
   #if os(macOS)
   @State private var textSelection: TextSelection? = nil
   @AppStorage("ShowsInspector") private var showsInspector = true
+  @State private var assetDraft = AssetDraft()
+  @State private var tableEdits = TableEdits()
   @State private var editedTable: EditedTable? = nil
   @State private var importsTable = false
   /// The sheet that gets the imported table
@@ -117,7 +121,7 @@ struct WorkbookView: View {
   @State private var namesProgram = false
   @State private var programName = ""
 
-  /// A table whose definition the user is editing. It may be new.
+  /// A new table whose definition the user is editing
   private struct EditedTable: Identifiable {
     let table: TableDefinition
     let sheet: SheetID
@@ -269,7 +273,7 @@ struct WorkbookView: View {
   #if os(macOS)
   private var layout: some View {
     NavigationSplitView {
-      SidebarView(model: self.model, item: self.item, assetID: self.$assetID,
+      SidebarView(model: self.model, item: self.item, assetID: self.selectedAsset,
                   isEditable: self.isEditable, focus: self.$focus, open: { item, isClick in
         self.open(item, isClick: isClick)
       }, perform: { action in
@@ -354,6 +358,14 @@ struct WorkbookView: View {
           ProgramOutcome(model: self.model)
         }
         .padding()
+      case .asset(let id):
+        if let entry = self.model.workbook.assets.node(id)?.entry {
+          AssetEditor(model: self.model, draft: self.assetDraft, entry: entry,
+                      focus: self.$focus, isEditable: self.isEditable)
+            .id(id)
+            .padding()
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
       case .sheet, nil:
         self.sheetView
     }
@@ -361,8 +373,10 @@ struct WorkbookView: View {
 
   @ViewBuilder
   private var inspector: some View {
-    if let node = self.assetID.flatMap({ self.model.workbook.assets.node($0) }) {
-      AssetInspector(model: self.model, node: node) { sheet, pos in
+    if let node = (self.assetID ?? self.item?.assetID).flatMap({
+      self.model.workbook.assets.node($0)
+    }) {
+      AssetInspector(model: self.model, node: node, isEditable: self.isEditable) { sheet, pos in
         if self.commit() {
           self.show(.sheet(sheet))
           self.cellInput.selections[sheet] = GridSelection(pos)
@@ -376,7 +390,7 @@ struct WorkbookView: View {
           if let sheet = self.model.snapshot(ofSheet: sheetID),
              let table = sheet.tables.first(where: { $0.id == id }) {
             TableInspector(model: self.model, table: table, sheet: sheetID, sheetName: sheet.name,
-                           isEditable: self.isEditable) {
+                           isEditable: self.isEditable, edits: self.tableEdits) {
               self.perform($0)
             }
             .id(id)
@@ -385,7 +399,7 @@ struct WorkbookView: View {
           ProgramInspector(model: self.model, draft: self.programDraft, part: part,
                            isEditable: self.isEditable)
             .id(part)
-        case .sheet, nil:
+        case .sheet, .asset, nil:
           if let sheet = self.sheet {
             FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
                        focus: self.$focus, isEditable: self.isEditable) {}
@@ -429,7 +443,7 @@ struct WorkbookView: View {
       return
     }
     // What was typed into a program that is deleted should come back with Undo
-    try? self.programDraft.commit(to: self.model)
+    try? self.commitEditors()
     switch action {
       case .addSheet:
         self.sheetName = ""
@@ -452,10 +466,6 @@ struct WorkbookView: View {
         if let sheet = self.target(id) {
           self.editedTable = EditedTable(table: self.model.newProgramTable(inSheet: sheet.id),
                                          sheet: sheet.id)
-        }
-      case .editTable(let id, let sheet):
-        if let table = self.model.workbook[sheet: sheet]?.tables.first(where: { $0.id == id }) {
-          self.editedTable = EditedTable(table: table, sheet: sheet)
         }
       case .deleteTable(let id, let sheet, let includingAsset):
         self.perform {
@@ -538,12 +548,27 @@ struct WorkbookView: View {
 
   private func show(_ item: WorkbookItem) {
     #if os(macOS)
-    self.assetID = nil
+    self.assetID = item.assetID
     #endif
     self.navigation.open(item, from: self.item)
   }
 
   #if os(macOS)
+  /// The identity of the selected asset. Text opens in the main view. With other assets, the main
+  /// view stays as it is.
+  private var selectedAsset: Binding<String?> {
+    return Binding {
+      self.assetID
+    } set: { id in
+      self.assetID = id
+      if let id, self.item != .asset(id),
+         let name = self.model.workbook.assets.node(id)?.entry?.name,
+         self.model.text(ofAsset: name) != nil, self.commit(takesFocus: false) {
+        self.navigation.open(.asset(id), from: self.item)
+      }
+    }
+  }
+
   /// Shows what the user has selected in the sidebar. With the arrow keys, the focus stays there.
   private func open(_ item: WorkbookItem, isClick: Bool) {
     guard self.commit() else {
@@ -567,15 +592,15 @@ struct WorkbookView: View {
 
   private func goBack() {
     if self.commit() {
-      self.assetID = nil
       self.navigation.goBack(from: self.item, in: self.model.workbook)
+      self.assetID = self.item?.assetID
     }
   }
 
   private func goForward() {
     if self.commit() {
-      self.assetID = nil
       self.navigation.goForward(from: self.item, in: self.model.workbook)
+      self.assetID = self.item?.assetID
     }
   }
   #endif
@@ -621,9 +646,18 @@ struct WorkbookView: View {
       return
     }
     self.perform {
-      try self.programDraft.commit(to: self.model)
+      try self.commitEditors()
       try await self.model.runPrograms()
     }
+  }
+
+  /// Puts what was typed into programs, text files and definitions of tables into the document.
+  private func commitEditors() throws {
+    try self.programDraft.commit(to: self.model)
+    #if os(macOS)
+    try self.assetDraft.commit(to: self.model)
+    self.tableEdits.commit()
+    #endif
   }
 
   private func run(_ command: WorkbookCommand) {
@@ -631,6 +665,7 @@ struct WorkbookView: View {
       return
     }
     self.perform {
+      try self.commitEditors()
       try await self.model.runCommand(command, sheet: sheet.id)
     }
   }
@@ -996,9 +1031,9 @@ struct WorkbookView: View {
   private func focusChanged() {
     #if os(macOS)
     switch self.focus {
-      case .grid, .formula, .program, .sidebar:
+      case .grid, .formula, .program, .asset, .sidebar:
         // The inspector belongs to what has the focus
-        self.assetID = nil
+        self.assetID = self.item?.assetID
       case .format, .assets, .assetName, nil:
         break
     }
@@ -1006,7 +1041,7 @@ struct WorkbookView: View {
     switch self.focus {
       case .formula:
         self.moveCursorToEnd()
-      case .program, .format, .assets, .assetName, .sidebar:
+      case .program, .format, .assets, .assetName, .sidebar, .asset:
         _ = self.commit(takesFocus: false)
       case .grid:
         break
