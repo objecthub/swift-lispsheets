@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 ///
 /// The content of a document window
@@ -69,12 +70,17 @@ struct WorkbookView: View {
     case program
     /// A text field of the format
     case format
+    /// The list of the assets
+    case assets
+    /// The name of an asset in this list
+    case assetName
   }
 
   /// What is shown at the side
   private enum Panel: Identifiable {
     case programs
     case tables
+    case assets
     case format
 
     var id: Self {
@@ -108,6 +114,7 @@ struct WorkbookView: View {
   #if os(iOS)
   @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
+  @State private var importsImages = false
   @State private var programDraft = ProgramDraft()
   @State private var reviewsCode = false
   @State private var showsProblems = true
@@ -207,6 +214,8 @@ struct WorkbookView: View {
           .help("Show or hide the format of the selected cells")
         self.toggle("Tables", systemImage: "tablecells.badge.ellipsis", .tables)
           .help("Show or hide the tables of the sheet")
+        self.toggle("Assets", systemImage: "folder", .assets)
+          .help("Show or hide the files that belong to the workbook")
         self.toggle("Programs", systemImage: "curlybraces", .programs)
           .help("Show or hide the programs of the workbook")
       }
@@ -236,6 +245,13 @@ struct WorkbookView: View {
       Button("OK") {}
     } message: {
       Text(verbatim: self.model.commandError?.message ?? "")
+    }
+    .fileImporter(isPresented: self.$importsImages, allowedContentTypes: [.image],
+                  allowsMultipleSelection: true) { result in
+      self.insertImages {
+        let urls = try result.get()
+        return try await Task.detached { try ImportedFile.read(urls) }.value
+      }
     }
     .sheet(isPresented: self.$reviewsCode) {
       CodeReview(model: self.model)
@@ -322,6 +338,20 @@ struct WorkbookView: View {
         } else {
           ContentUnavailableView("No Sheets", systemImage: "tablecells")
         }
+      case .assets:
+        AssetsView(model: self.model, isEditable: self.isEditable, select: { sheet, pos in
+          if self.commit() {
+            self.sheetID = sheet
+            self.cellInput.selections[sheet] = GridSelection(pos)
+            if self.isCompact {
+              self.panel = nil
+            }
+          }
+        }, close: {
+          self.panel = nil
+        }, commit: {
+          _ = self.commit(takesFocus: false)
+        }, focus: self.$focus)
       case .format:
         if let sheet = self.sheet {
           FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
@@ -604,7 +634,7 @@ struct WorkbookView: View {
     switch self.focus {
       case .formula:
         self.moveCursorToEnd()
-      case .program, .format:
+      case .program, .format, .assets, .assetName:
         _ = self.commit(takesFocus: false)
       case .grid:
         break
@@ -629,6 +659,12 @@ struct WorkbookView: View {
 
   /// Does something cover the workbook that needs the focus?
   private var isPresenting: Bool {
+    #if os(macOS)
+    // Dialogs of the panels
+    if let window = NSApp.keyWindow, window.isSheet || window.attachedSheet != nil {
+      return true
+    }
+    #endif
     return self.namesSheet || self.reviewsCode || self.error != nil ||
       self.model.commandError != nil
   }
@@ -720,6 +756,8 @@ struct WorkbookView: View {
             self.cellInput.selections[sheet.id] = GridSelection(pasted)
           }
         }
+      case .insertImage:
+        self.importsImages = self.isEditable
       case .clear:
         if self.isEditable {
           self.clear(sheet)
@@ -728,6 +766,27 @@ struct WorkbookView: View {
         self.cellInput.selections[sheet.id] = GridSelection(self.selection(sheet).active, .sheet)
       case .cancelCut:
         self.model.cancelCut()
+    }
+  }
+
+  /// Inserts the images among `files` into the selected cells, or into cells below the active one
+  /// if there are several.
+  private func insertImages(_ files: @escaping () async throws -> [ImportedFile]) {
+    guard let sheet = self.sheet else {
+      return
+    }
+    let area = self.selection(sheet).styleArea
+    self.perform {
+      let images = try await files().compactMap { file in
+        file.data.flatMap { ImageFile($0, name: (file.path as NSString).lastPathComponent) }
+      }
+      guard !images.isEmpty else {
+        throw WorkbookModel.ModelError.noImages
+      }
+      let pasted = try await self.model.paste(images: images, into: area, ofSheet: sheet.id)
+      if self.selection(sheet).styleArea == area {
+        self.cellInput.selections[sheet.id] = GridSelection(pasted)
+      }
     }
   }
 
@@ -802,6 +861,22 @@ struct WorkbookView: View {
       }
     }, perform: { action, selection in
       self.perform(action, selection)
+    }, drop: { providers, pos in
+      if self.commit() {
+        self.cellInput.selections[sheet.id] = GridSelection(pos)
+        if let asset = DroppedItems.asset(providers) {
+          self.perform {
+            if let asset = try await asset.value?.checked(for: self.model) {
+              try self.model.insertImage(ofAsset: asset.path, at: pos, sheet: sheet.id)
+            }
+          }
+        } else {
+          let files = DroppedItems.files(providers)
+          self.insertImages {
+            try await files.value
+          }
+        }
+      }
     })
     .id(sheet.id)
     .focusable()

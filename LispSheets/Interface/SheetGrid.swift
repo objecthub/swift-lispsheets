@@ -5,6 +5,7 @@
 
 import LispKitCS
 import SwiftUI
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #endif
@@ -29,6 +30,11 @@ struct SheetGrid: View {
   /// Called when the user chooses an item of the menu of cells, which are then selected
   let perform: (CellAction, GridSelection) -> Void
 
+  /// Called when the user drops files, images or an asset onto a cell
+  let drop: ([NSItemProvider], CellPosition) -> Void
+
+  /// The cell over which something is dragged
+  @State private var dropTarget: CellPosition? = nil
   @State private var visible = CGRect.zero
   @State private var scrollPosition = ScrollPosition()
   #if os(macOS)
@@ -547,6 +553,15 @@ struct SheetGrid: View {
                   columns: columns, rows: rows)
       self.selectedArea(geometry)
       self.cutArea(geometry)
+      if let target = self.dropTarget {
+        let frame = geometry.frame(of: target)
+        Rectangle()
+          .strokeBorder(.tint, lineWidth: 3)
+          .frame(width: frame.width, height: frame.height)
+          .offset(x: frame.minX, y: frame.minY)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
       #if os(macOS)
       ContextMenuArea { location in
         let pos = geometry.position(at: CGPoint(x: location.x + self.visible.minX,
@@ -565,6 +580,43 @@ struct SheetGrid: View {
     }
     .contentShape(Rectangle())
     .gesture(self.selecting(.cells, geometry))
+    .onDrop(of: CellDrop.types,
+            delegate: CellDrop(geometry: geometry, isEditable: self.isEditable,
+                               target: self.$dropTarget, drop: self.drop))
+  }
+}
+
+///
+/// Finds the cell onto which files, images or an asset are dropped
+///
+private struct CellDrop: DropDelegate {
+  static let types: [UTType] = [.lispSheetsAsset, .fileURL, .image]
+
+  let geometry: GridGeometry
+  let isEditable: Bool
+  @Binding var target: CellPosition?
+  let drop: ([NSItemProvider], CellPosition) -> Void
+
+  func validateDrop(info: DropInfo) -> Bool {
+    return self.isEditable && info.hasItemsConforming(to: CellDrop.types)
+  }
+
+  func dropUpdated(info: DropInfo) -> DropProposal? {
+    let pos = self.geometry.position(at: info.location)
+    if pos != self.target {
+      self.target = pos
+    }
+    return DropProposal(operation: .copy)
+  }
+
+  func dropExited(info: DropInfo) {
+    self.target = nil
+  }
+
+  func performDrop(info: DropInfo) -> Bool {
+    self.target = nil
+    self.drop(info.itemProviders(for: CellDrop.types), self.geometry.position(at: info.location))
+    return true
   }
 }
 

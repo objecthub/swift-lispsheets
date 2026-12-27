@@ -39,6 +39,12 @@ nonisolated struct ImageFile: Hashable, Sendable {
     self.type = type
   }
 
+  /// The image as PNG if it is in the format TIFF. Apps use TIFF for images without a file, and
+  /// such images can be very large.
+  var compressed: ImageFile {
+    return self.type == .tiff ? self.png ?? self : self
+  }
+
   /// The same image in the format PNG; nil if it cannot be converted
   var png: ImageFile? {
     guard self.type != .png else {
@@ -99,7 +105,8 @@ nonisolated enum AssetReference {
   /// Replaces names of assets. `names` contains the new ones by the keys of the old ones (see
   /// `AssetCatalog.key`).
   static func renaming(_ names: [String: String], in content: CellContent) -> CellContent {
-    guard case .formula(let source, let syntax) = content, !names.isEmpty else {
+    guard case .formula(let source, let syntax) = content, !names.isEmpty,
+          source.contains("-asset") else {
       return content
     }
     let new = source.replacing(self.call) { match -> String in
@@ -111,6 +118,29 @@ nonisolated enum AssetReference {
       return String(call.dropLast(name.count + 1)) + self.escaped(new) + "\""
     }
     return .formula(new, syntax: syntax)
+  }
+
+  /// Does code contain the name of an asset in quotes? `keys` are the keys of the names.
+  static func isMentioned(_ keys: Set<String>, in source: String?) -> Bool {
+    guard let source, source.utf8.contains(UInt8(ascii: "\"")) else {
+      return false
+    }
+    // This does not have to know which quotes start a string, since a name between two strings does
+    // no harm. A quote after a backslash belongs to a string or is a character.
+    var text = ""
+    var isEscaped = false
+    for char in source {
+      if char == "\"" && !isEscaped {
+        if keys.contains(AssetCatalog.key(self.unescaped(text[...]))) {
+          return true
+        }
+        text = ""
+      } else {
+        text.append(char)
+      }
+      isEscaped = char == "\\" && !isEscaped
+    }
+    return false
   }
 
   private static func escaped(_ name: String) -> String {

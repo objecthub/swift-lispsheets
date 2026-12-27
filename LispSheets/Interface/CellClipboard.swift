@@ -49,6 +49,15 @@ enum CellClipboard {
     #endif
   }
 
+  static func write(text: String) {
+    #if os(macOS)
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+    #else
+    UIPasteboard.general.string = text
+    #endif
+  }
+
   /// Returns nil if there is nothing that cells can contain.
   static func read() -> Content? {
     #if os(macOS)
@@ -101,7 +110,7 @@ enum CellClipboard {
     for type in self.imageTypes {
       if let data = pasteboard.data(forType: NSPasteboard.PasteboardType(type.identifier)),
          let image = ImageFile(data) {
-        return [self.compressed(image)]
+        return [image.compressed]
       }
     }
     return []
@@ -114,18 +123,13 @@ enum CellClipboard {
       for type in self.imageTypes {
         if let data = pasteboard.data(forPasteboardType: type.identifier, inItemSet: items)?.first {
           let name = pasteboard.itemProviders[index].suggestedName
-          return ImageFile(data, name: name).map { name == nil ? self.compressed($0) : $0 }
+          return ImageFile(data, name: name).map { name == nil ? $0.compressed : $0 }
         }
       }
       return nil
     }
   }
   #endif
-
-  /// Apps use the format TIFF for images without a file, and such images can be very large.
-  private static func compressed(_ image: ImageFile) -> ImageFile {
-    return image.type == .tiff ? image.png ?? image : image
-  }
 }
 
 ///
@@ -135,6 +139,7 @@ enum CellAction {
   case cut
   case copy
   case paste(CellClip.Part)
+  case insertImage
   case clear
   case selectAll
   /// Leaves the cells that were cut where they are
@@ -169,6 +174,9 @@ struct CellMenu: View {
         Button("Cancel Cut") {
           self.perform(.cancelCut)
         }
+      }
+      Button("Insert Image…", systemImage: "photo") {
+        self.perform(.insertImage)
       }
       Divider()
       Button("Clear Cells", systemImage: "delete.left") {
@@ -252,6 +260,22 @@ struct ClipboardCommands: Commands {
   private static let deleteText = #selector(UIResponderStandardEditActions.delete(_:))
   private static let selectAllText = #selector(UIResponderStandardEditActions.selectAll(_:))
   #endif
+}
+
+///
+/// The menu Insert
+///
+struct InsertCommands: Commands {
+  @FocusedValue(\.cellAction) private var cellAction
+
+  var body: some Commands {
+    CommandMenu("Insert") {
+      Button("Image…") {
+        self.cellAction?(.insertImage)
+      }
+      .disabled(self.cellAction == nil)
+    }
+  }
 }
 
 extension FocusedValues {

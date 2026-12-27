@@ -42,9 +42,9 @@ nonisolated struct Workbook: Hashable, Sendable {
   /// The workbook as it is when it is read from a file: the digests of the assets are not known
   var withoutDigests: Workbook {
     var workbook = self
-    workbook.assets = AssetCatalog(self.assets.entries.map { entry in
-      AssetCatalog.Entry(name: entry.name, size: entry.size)
-    })
+    for entry in self.assets.entries {
+      workbook.assets.set(AssetCatalog.Entry(name: entry.name, size: entry.size))
+    }
     return workbook
   }
 
