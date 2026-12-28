@@ -67,7 +67,11 @@ nonisolated extension CellContent {
     guard input.hasPrefix("=") || input.hasPrefix("@") else {
       return input
     }
-    return String(input.map { char in
+    return CellContent.withStraightQuotes(input)
+  }
+
+  static func withStraightQuotes(_ text: String) -> String {
+    return String(text.map { char in
       switch char {
         case "“", "”", "„":
           return "\""

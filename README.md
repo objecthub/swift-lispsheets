@@ -47,7 +47,8 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   writes. `WorkbookModel.swift` is what the interface uses.
   `WorkbookDocument.swift` and `WorkbookFiles.swift` connect it with the document system.
 - `LispSheets/Interface`: the views. `DocumentView.swift` puts them together: on macOS a sidebar, a
-  main view and an inspector, on iOS and iPadOS a grid with panels.
+  main view, a console and an inspector, on iOS and iPadOS a grid with panels. `CodeEditor.swift`
+  is the editor for programs, a text view of AppKit.
 - `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
   (`WorkbookBundle`)
 - `Format/WorkbookFormat.proto`: the schema of the `.pb` files in workbook documents.
@@ -116,6 +117,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   the user, and the procedure `populate` of a new sheet can change the workbook. They change a copy
   of the document (`WorkbookRun`) and the engine at the same time. When they have succeeded, the
   document gets the copy in one undo step; otherwise, the engine takes the changes back.
+- **Console.** `WorkbookModel.evaluate` runs an expression like a command. `ConsoleLog` holds what
+  the console shows, and `WorkbookModel.problems` the errors of the workbook, which are only
+  collected while the console is visible.
 - **In the background.** `WorkbookModel` runs programs and formulas as an `EvaluationJob`, on a
   thread of its own with a large stack, one job at a time. Meanwhile, the interface shows
   copies of the results (`WorkbookModel.states`), and cells can still be edited. Changes

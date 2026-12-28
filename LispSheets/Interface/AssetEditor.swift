@@ -85,24 +85,17 @@ struct AssetEditor: View {
   let entry: AssetCatalog.Entry
   @FocusState.Binding var focus: WorkbookView.Field?
   let isEditable: Bool
+  /// Called when the editor for code gets the focus
+  let focused: () -> Void
 
+  @State private var editorState = CodeEditorState()
   @State private var error: String? = nil
 
   var body: some View {
     if let text = self.draft.text(of: self.entry, in: self.model) {
       VStack(alignment: .leading, spacing: 8) {
-        TextEditor(text: Binding {
-          self.draft.text(of: self.entry, in: self.model) ?? ""
-        } set: { new in
-          if new != self.draft.text(of: self.entry, in: self.model) {
-            self.draft.set(new, of: self.entry)
-          }
-        })
-        .font(.body.monospaced())
-        .autocorrectionDisabled()
-        .focused(self.$focus, equals: .asset)
-        .disabled(!self.isEditable)
-        .border(.separator)
+        self.editor(text)
+          .border(.separator)
         if let error = self.error {
           Text(verbatim: error)
             .font(.caption)
@@ -122,6 +115,33 @@ struct AssetEditor: View {
     } else {
       ContentUnavailableView("No Text", systemImage: "doc",
                              description: Text("The file is too large, or it is not text."))
+    }
+  }
+
+  /// Programs, which `load` accepts, have the editor for code.
+  @ViewBuilder
+  private func editor(_ text: String) -> some View {
+    if let syntax = EngineWorkbook.syntax(ofAsset: self.entry.name) {
+      CodeEditor(text: text, options: SchemeEngine.options(syntax), isEditable: self.isEditable,
+                 state: self.editorState, isReady: CodeAnalyzer.shared.isReady,
+                 undoManager: self.model.undoManager,
+                 change: { self.draft.set($0, of: self.entry) }, commit: { self.commit() },
+                 focused: self.focused)
+        .task {
+          await CodeAnalyzer.shared.start()
+        }
+    } else {
+      TextEditor(text: Binding {
+        self.draft.text(of: self.entry, in: self.model) ?? ""
+      } set: { new in
+        if new != self.draft.text(of: self.entry, in: self.model) {
+          self.draft.set(new, of: self.entry)
+        }
+      })
+      .font(.body.monospaced())
+      .autocorrectionDisabled()
+      .focused(self.$focus, equals: .asset)
+      .disabled(!self.isEditable)
     }
   }
 

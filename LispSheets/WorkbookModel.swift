@@ -242,6 +242,22 @@ final class WorkbookModel {
   /// What programs and formulas printed since the programs were started
   private(set) var output = ""
 
+  /// What the console shows. It is kept when the programs run again.
+  private(set) var log = ConsoleLog()
+
+  /// The errors of programs, tables and cells. They are found when nothing is being evaluated, and
+  /// only while `findsProblems` is true, since this takes time for large sheets.
+  private(set) var problems = WorkbookProblems()
+
+  /// Is the console visible, which shows `problems`?
+  @ObservationIgnored var findsProblems = false {
+    didSet {
+      if self.findsProblems && !oldValue {
+        self.updateProblems()
+      }
+    }
+  }
+
   /// The outcome of the last run of the programs
   private(set) var outcome = EngineWorkbook.Outcome()
 
@@ -250,7 +266,14 @@ final class WorkbookModel {
 
   /// Why the last command or change handler has failed, or saving its changes of a live file; the
   /// interface sets it to nil when the user has seen it
-  var commandError: CommandError? = nil
+  var commandError: CommandError? = nil {
+    didSet {
+      if let error = self.commandError {
+        let name = error.command ?? error.asset
+        self.log.append(.error, name.map { "“\($0)”: \(error.message)" } ?? error.message)
+      }
+    }
+  }
 
   /// Is a program running that can change the document when it ends?
   private(set) var isWriting = false
@@ -1556,6 +1579,47 @@ final class WorkbookModel {
     }
   }
 
+  /// Evaluates an expression that the user has typed into the console, with `id` as the current
+  /// sheet and in its environment. It can define names and change the document like a command. The
+  /// console shows the value or the error. Returns when the evaluation has been started.
+  func evaluate(_ expression: ConsoleExpression, sheet id: SheetID) async {
+    guard !expression.isEmpty else {
+      return
+    }
+    self.log.append(.input, expression.input)
+    do {
+      guard self.isTrusted else {
+        throw ModelError.notTrusted
+      }
+      try await self.whenFree {
+        guard let engine = self.engine else {
+          throw ModelError.notLoaded
+        }
+        guard let sheet = engine.sheet(id) else {
+          throw ModelError.unknownSheet
+        }
+        let run = ExpressionRun(expression)
+        self.startWriting([engine.call(run, sheet: sheet)], scope: .sheet(id), sheet: sheet, engine,
+                          "Run Expression") { model, error in
+          if let error {
+            model.log.append(.error, error)
+          } else if !run.hasSucceeded {
+            model.log.append(.note, "The expression was stopped.")
+          } else if let value = run.value {
+            model.log.append(.value, value)
+          }
+        }
+      }
+    } catch {
+      self.log.append(.error, error.localizedDescription)
+    }
+  }
+
+  /// Removes everything from the console except for the errors of the workbook.
+  func clearLog() {
+    self.log.clear()
+  }
+
   /// Stops the programs or the recalculation. After programs, the formulas are still computed.
   func stop() {
     guard let job = self.job else {
@@ -1911,6 +1975,9 @@ final class WorkbookModel {
       self.startRecalculation()
     }
     if self.activity == .idle {
+      if self.findsProblems {
+        self.updateProblems()
+      }
       let continuations = self.idleContinuations
       self.idleContinuations = []
       continuations.forEach { $0.resume() }
@@ -2036,8 +2103,47 @@ final class WorkbookModel {
     }
   }
 
+  private func updateProblems() {
+    var problems = WorkbookProblems()
+    var shared = WorkbookProblems.Group(id: nil, name: String(localized: "Workbook"))
+    for part in self.workbook.programParts {
+      if case .sheetInitializer = part {
+        continue
+      }
+      if let error = self.error(of: part) {
+        let isInitializer = part == .program(self.workbook.initializer.id)
+        shared.add(.code(part), isInitializer ? String(localized: "Initializer") :
+                     self.workbook.title(of: part), error)
+      }
+    }
+    problems.add(shared)
+    for sheet in self.workbook.sheets {
+      var group = WorkbookProblems.Group(id: sheet.id, name: sheet.name)
+      if let error = self.error(of: .sheetInitializer(sheet.id)) {
+        group.add(.code(.sheetInitializer(sheet.id)), String(localized: "Initializer"), error)
+      }
+      for table in sheet.tables {
+        let state = self.tableState(table.id)
+        if let error = state.error ?? state.invariantError {
+          group.add(.table(table.id, sheet.id), String(localized: "Table \(table.name)"), error)
+        }
+      }
+      let failed = (self.states[sheet.id] ?? [:]).filter { $0.value.error != nil }
+      for (pos, state) in failed.sorted(by: { $0.key < $1.key }) {
+        group.add(.cell(pos, sheet.id), pos.description, state.error ?? "")
+      }
+      problems.add(group)
+    }
+    if problems != self.problems {
+      self.problems = problems
+    }
+  }
+
   /// Creates the engine and, if the workbook is trusted, runs the initializers.
   private func load() {
+    if self.isTrusted {
+      self.log.separate()
+    }
     let console = Console()
     // The interpreter ends, and with it a transaction that is still open
     self.show(self.takeOverLiveAssets()) {
@@ -2063,6 +2169,9 @@ final class WorkbookModel {
       model.engine = load.engine
       model.loadError = load.error
       model.outcome = load.outcome
+      if let value = load.outcome.initializer?.value {
+        model.log.append(.value, value)
+      }
       if load.engine?.hasRun ?? false {
         model.unpopulated = model.workbook.sheets.map(\.id)
       }
@@ -2372,6 +2481,10 @@ final class WorkbookModel {
     let output = self.console.output
     if output != self.output {
       self.output = output
+    }
+    let unread = self.console.takeUnread()
+    if !unread.isEmpty {
+      self.log.append(.output, unread)
     }
   }
 }

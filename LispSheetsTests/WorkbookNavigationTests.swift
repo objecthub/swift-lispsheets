@@ -43,6 +43,17 @@ struct WorkbookNavigationTests {
     #expect(!navigation.canGoForward(from: navigation.item, in: workbook))
   }
 
+  /// Commands and expressions run in the sheet whose initializer or table is visible.
+  @Test func followsTheSheetOfTheItem() {
+    var navigation = WorkbookNavigation()
+    navigation.open(.code(.sheetInitializer(self.second.id)), from: .sheet(self.first.id))
+    #expect(navigation.sheet == self.second.id)
+    navigation.open(.table(TableID(), self.first.id), from: navigation.item)
+    #expect(navigation.sheet == self.first.id)
+    navigation.open(.code(.program(self.program.id)), from: navigation.item)
+    #expect(navigation.sheet == self.first.id)
+  }
+
   @Test func openingTheVisibleItemIsNotRemembered() {
     let sheet = WorkbookItem.sheet(self.first.id)
     var navigation = WorkbookNavigation()

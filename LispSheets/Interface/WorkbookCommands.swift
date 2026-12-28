@@ -19,6 +19,8 @@ struct WorkbookMenu {
   var stop: (() -> Void)? = nil
   var commands: [WorkbookCommand] = []
   var runCommand: ((WorkbookCommand) -> Void)? = nil
+  var showsConsole = false
+  var toggleConsole: (() -> Void)? = nil
   var showsInspector = false
   var toggleInspector: (() -> Void)? = nil
 }
@@ -89,6 +91,11 @@ struct WorkbookCommands: Commands {
       }
       .keyboardShortcut("i", modifiers: [.command, .control])
       .disabled(self.menu?.toggleInspector == nil)
+      Button(self.menu?.showsConsole ?? false ? "Hide Console" : "Show Console") {
+        self.menu?.toggleConsole?()
+      }
+      .keyboardShortcut("y", modifiers: [.command, .shift])
+      .disabled(self.menu?.toggleConsole == nil)
       Divider()
       Button("Back") {
         self.menu?.goBack?()

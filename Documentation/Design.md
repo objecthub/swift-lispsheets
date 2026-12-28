@@ -25,7 +25,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Tables: sources, types, invariants, refresh, definitions in the app | Implemented |
 | Editing the records of CSV and SQLite tables in the app | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
-| Buttons and a console for commands | Not implemented |
+| Console for expressions and errors | Implemented on macOS |
+| Buttons for commands in sheets | Not implemented |
 | Change handlers, listing and removing commands | Implemented |
 | [Reading, writing](#programs-and-asset-files) and locking assets | Implemented |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
@@ -35,7 +36,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Managing assets](#assets) with folders | Implemented |
 | [Window on macOS](#window-on-macos): both sidebars, Back and Forward | Implemented |
 | Window on macOS: changing tables and assets in the inspector, editing text assets | Implemented |
-| Window on macOS: code editor, console, reordering and renaming | Not implemented |
+| Window on macOS: code editor and console | Implemented |
+| Window on macOS: reordering and renaming | Not implemented |
 
 ### Decisions
 
@@ -534,9 +536,28 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   edited. The app takes over the text when the user pauses typing, and computes again what uses the
   file. Images and PDF files only have a preview. Locking a file does not keep the user from
   editing it.
+- **Code editor.** Programs, libraries and assets that `load` accepts have syntax colors, line
+  numbers and marked brackets. The bar above a program shows the first syntax error. New lines are
+  indented: in Scheme from the open bracket, in CS from its line. Undo is the one of the document,
+  in steps of what was typed until the user paused. An interpreter of its own analyzes the code, so
+  that this works while programs run; it never runs code.
+- **Console.** A workbook has one console. It is below the main view and ends at the inspector. The
+  toolbar and the menu View show and hide it. It has two pages:
+  - **Output** is in the order of time: what programs have printed, and the expressions with their
+    values and errors. Running the programs again adds a gray line and keeps this text.
+  - **Errors** are those that the workbook has now, by sheet: of initializers, tables and cells, and
+    before them those of the initializer and the libraries of the workbook. A click shows the place.
+    An error of a program that an initializer loads belongs to this initializer.
+- **Expressions in the console** are in the language that the menu behind the input shows, LispKit
+  or CS. The menu in front of the input shows in the environment of which sheet they run, and can
+  choose another one. Opening a sheet, or an initializer or table of a sheet, switches to this
+  sheet. Definitions stay until the programs run again. An expression can change the workbook like a
+  command: in one undo step, and not at all if it fails. The up and down arrow keys bring back
+  earlier expressions.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
-- **Commands** run with the sheet that was visible last, also while a table or a program is visible.
+- **Commands** run in the visible sheet, or in the one whose initializer or table is visible.
+  Otherwise, it is the last one of these.
 - **Menu bar.** The commands of the toolbar are in the menus Insert, View and Programs, too.
 
 The inspector is the one of SwiftUI, outside of the `NavigationSplitView`, so that it has the full
@@ -1112,8 +1133,8 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app, buttons and
-a console for commands, and the rest of the [window on macOS](#window-on-macos).
+All steps are done, except for editing the records of CSV and SQLite tables in the app, buttons for
+commands, and the rest of the [window on macOS](#window-on-macos).
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

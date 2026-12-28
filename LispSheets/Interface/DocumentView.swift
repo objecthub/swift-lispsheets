@@ -77,6 +77,8 @@ struct WorkbookView: View {
     case sidebar
     /// The text of an asset, which only macOS can edit
     case asset
+    /// The input of the console, which only macOS has
+    case console
   }
 
   #if os(iOS)
@@ -110,6 +112,11 @@ struct WorkbookView: View {
   #if os(macOS)
   @State private var textSelection: TextSelection? = nil
   @AppStorage("ShowsInspector") private var showsInspector = true
+  @AppStorage("ShowsConsole") private var showsConsole = false
+  @AppStorage("ConsoleHeight") private var consoleHeight = 180.0
+  /// In a small window, the console is smaller than `consoleHeight`
+  @State private var visibleConsoleHeight = 180.0
+  @State private var consoleInput = ConsoleInput()
   @State private var assetDraft = AssetDraft()
   @State private var tableEdits = TableEdits()
   @State private var editedTable: EditedTable? = nil
@@ -197,6 +204,10 @@ struct WorkbookView: View {
         }
         .disabled(!self.isEditable)
         .help("Add something to the workbook")
+        Button("Console", systemImage: "rectangle.bottomthird.inset.filled") {
+          self.toggleConsole()
+        }
+        .help("Show or hide the console")
       }
       #else
       ToolbarItemGroup {
@@ -283,7 +294,20 @@ struct WorkbookView: View {
     } detail: {
       VStack(spacing: 0) {
         self.banners
-        self.mainView
+        VStack(spacing: 0) {
+          self.mainView
+        }
+        .frame(minHeight: 120, maxHeight: .infinity)
+        if self.showsConsole {
+          ConsoleBorder(height: self.$consoleHeight, visibleHeight: self.visibleConsoleHeight)
+          self.console
+            // In a small window, the console gets smaller first
+            .frame(minHeight: ConsoleBorder.heights.lowerBound, maxHeight: self.consoleHeight)
+            .onGeometryChange(for: Double.self) { $0.size.height } action: {
+              self.visibleConsoleHeight = $0
+            }
+            .layoutPriority(1)
+        }
       }
       // Two importers on the same view would hide each other
       .fileImporter(isPresented: self.$importsTable, allowedContentTypes: [.data]) { result in
@@ -349,20 +373,20 @@ struct WorkbookView: View {
             })
         }
       case .code(let part):
-        VStack(alignment: .leading, spacing: 8) {
-          ProgramEditor(model: self.model, draft: self.programDraft, part: part,
-                        focus: self.$focus, isEditable: self.isEditable, showsSyntax: false)
-            .id(part)
-          ProgramOutcome(model: self.model)
+        ProgramEditor(model: self.model, draft: self.programDraft, part: part,
+                      isEditable: self.isEditable) {
+          self.codeFocused()
         }
-        .padding()
+        .id(part)
       case .asset(let id):
         if let entry = self.model.workbook.assets.node(id)?.entry {
           AssetEditor(model: self.model, draft: self.assetDraft, entry: entry,
-                      focus: self.$focus, isEditable: self.isEditable)
-            .id(id)
-            .padding()
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                      focus: self.$focus, isEditable: self.isEditable) {
+            self.codeFocused()
+          }
+          .id(id)
+          .padding()
+          .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       case .sheet, nil:
         self.sheetView
@@ -415,6 +439,78 @@ struct WorkbookView: View {
     self.showsInspector.toggle()
   }
 
+  // MARK: - Console
+
+  private var console: some View {
+    ConsoleView(model: self.model, input: self.consoleInput,
+                sheets: self.model.workbook.sheets.map { SheetTab(id: $0.id, name: $0.name) },
+                sheet: self.consoleSheet, isEditable: self.isEditable, focus: self.$focus,
+                open: { source in
+      self.open(source)
+    }, run: { expression in
+      self.run(expression)
+    }, hide: {
+      self.toggleConsole()
+    })
+  }
+
+  /// The sheet in which expressions of the console run: the one that the user has chosen there, or
+  /// else that of the visible item or the last one
+  private var consoleSheet: SheetID? {
+    if let id = self.consoleInput.sheet, self.model.workbook[sheet: id] != nil {
+      return id
+    }
+    return self.sheet?.id
+  }
+
+  private func toggleConsole() {
+    _ = self.commit(takesFocus: false)
+    self.showsConsole.toggle()
+    let shows = self.showsConsole
+    // The input exists only after the next update of the views
+    Task {
+      if shows {
+        if self.consoleInput.page == .output {
+          self.requestFocus(.console)
+        }
+      } else if self.showsSheet && self.focus == nil {
+        self.requestFocus(.grid)
+      }
+    }
+  }
+
+  /// Shows the place of an error.
+  private func open(_ source: WorkbookProblems.Source) {
+    guard self.commit() else {
+      return
+    }
+    switch source {
+      case .code(let part):
+        self.show(.code(part))
+      case .table(let id, let sheet):
+        self.show(.table(id, sheet))
+      case .cell(let pos, let sheet):
+        self.show(.sheet(sheet))
+        // The grid scrolls to a new selection only if it is visible already
+        Task {
+          self.cellInput.selections[sheet] = GridSelection(pos)
+          self.requestFocus(.grid)
+        }
+    }
+  }
+
+  /// Runs an expression of the console.
+  private func run(_ expression: ConsoleExpression) -> Bool {
+    guard self.commit(), let sheet = self.consoleSheet else {
+      return false
+    }
+    self.perform {
+      try self.commitEditors()
+      await self.model.evaluate(expression, sheet: sheet)
+    }
+    return true
+  }
+
   private var menu: WorkbookMenu {
     let isIdle = self.model.activity == .idle
     return WorkbookMenu(
@@ -429,6 +525,8 @@ struct WorkbookView: View {
         $0.sheet != nil && $0.sheet == self.sheet?.id
       },
       runCommand: self.isEditable && !self.model.isWriting ? { self.run($0) } : nil,
+      showsConsole: self.showsConsole,
+      toggleConsole: { self.toggleConsole() },
       showsInspector: self.showsInspector,
       toggleInspector: { self.toggleInspector() })
   }
@@ -549,9 +647,19 @@ struct WorkbookView: View {
     self.assetID = item.assetID
     #endif
     self.navigation.open(item, from: self.item)
+    #if os(macOS)
+    self.consoleFollows(item)
+    #endif
   }
 
   #if os(macOS)
+  /// The console switches to the sheet of what is opened, also if the user has chosen another one.
+  private func consoleFollows(_ item: WorkbookItem?) {
+    if item?.sheet != nil {
+      self.consoleInput.sheet = nil
+    }
+  }
+
   /// The identity of the selected asset. Text opens in the main view. With other assets, the main
   /// view stays as it is.
   private var selectedAsset: Binding<String?> {
@@ -592,6 +700,7 @@ struct WorkbookView: View {
     if self.commit() {
       self.navigation.goBack(from: self.item, in: self.model.workbook)
       self.assetID = self.item?.assetID
+      self.consoleFollows(self.item)
     }
   }
 
@@ -599,6 +708,7 @@ struct WorkbookView: View {
     if self.commit() {
       self.navigation.goForward(from: self.item, in: self.model.workbook)
       self.assetID = self.item?.assetID
+      self.consoleFollows(self.item)
     }
   }
   #endif
@@ -1026,20 +1136,29 @@ struct WorkbookView: View {
     self.focus = field
   }
 
+  #if os(macOS)
+  /// The editor for code is a view of AppKit, which has the focus without `focus` knowing it.
+  private func codeFocused() {
+    self.focusRequest = nil
+    self.assetID = self.item?.assetID
+    _ = self.commit(takesFocus: false)
+  }
+  #endif
+
   private func focusChanged() {
     #if os(macOS)
     switch self.focus {
       case .grid, .formula, .program, .asset:
         // The inspector belongs to what has the focus
         self.assetID = self.item?.assetID
-      case .format, .sidebar, .assetName, nil:
+      case .format, .sidebar, .assetName, .console, nil:
         break
     }
     #endif
     switch self.focus {
       case .formula:
         self.moveCursorToEnd()
-      case .program, .format, .assetName, .sidebar, .asset:
+      case .program, .format, .assetName, .sidebar, .asset, .console:
         _ = self.commit(takesFocus: false)
       case .grid:
         break
@@ -1047,6 +1166,11 @@ struct WorkbookView: View {
         #if os(macOS)
         if self.cellInput.draft != nil && !self.isPresenting {
           self.focus = .formula
+          return
+        }
+        if NSApp.keyWindow?.firstResponder is CodeTextView {
+          // The user has clicked into the editor for code
+          self.focusRequest = nil
           return
         }
         #else
