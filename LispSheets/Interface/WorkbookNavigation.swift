@@ -11,6 +11,15 @@ nonisolated enum WorkbookItem: Hashable, Sendable {
   case table(TableID, SheetID)
   /// An initializer, a program or a library
   case code(WorkbookBundle.Part)
+  /// An asset with text, by its identity (see `AssetNode`)
+  case asset(String)
+
+  var assetID: String? {
+    if case .asset(let id) = self {
+      return id
+    }
+    return nil
+  }
 }
 
 ///
@@ -101,6 +110,8 @@ nonisolated extension Workbook {
         return self.libraries.contains { $0.id == id }
       case .code:
         return false
+      case .asset(let id):
+        return self.assets.node(id)?.entry != nil
     }
   }
 }

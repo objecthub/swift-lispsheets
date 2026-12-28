@@ -17,7 +17,6 @@ enum WorkbookAction {
   case importTable(SheetID? = nil)
   case addTableFromCells(SheetID? = nil)
   case addTableFromProgram(SheetID? = nil)
-  case editTable(TableID, SheetID)
   case deleteTable(TableID, SheetID, includingAsset: Bool)
   case addProgram
   case addLibrary
@@ -48,6 +47,7 @@ struct SidebarView: View {
 
   /// The sheets whose initializer and tables are hidden
   @State private var collapsedIDs: Set<SheetID> = []
+  @State private var keys = SidebarKeys()
 
   /// What the sidebar shows of a sheet. It must not contain the cells (see `SheetSnapshot`).
   private struct Sheet: Identifiable, Equatable {
@@ -92,50 +92,50 @@ struct SidebarView: View {
   var body: some View {
     let sheets = self.sheets
     let programs = self.programs
-    ScrollViewReader { proxy in
+    self.keys.action = { self.handle($0, sheets, programs) }
+    return ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-          VStack(alignment: .leading, spacing: 0) {
-            SidebarHeader("Sheets") {
-              Button("New Sheet…") {
-                self.perform(.addSheet)
-              }
-              Divider()
-              self.tableButtons(nil)
+          SidebarHeader("Sheets") {
+            Button("New Sheet…") {
+              self.perform(.addSheet)
             }
-            .disabled(!self.isEditable)
-            ForEach(sheets) { sheet in
-              self.rows(for: sheet)
+            Divider()
+            self.tableButtons(nil)
+          }
+          .disabled(!self.isEditable)
+          ForEach(sheets) { sheet in
+            self.rows(for: sheet)
+          }
+          SidebarHeader("Programs") {
+            Button("New Program…") {
+              self.perform(.addProgram)
             }
-            SidebarHeader("Programs") {
-              Button("New Program…") {
-                self.perform(.addProgram)
-              }
-              Button("New Library") {
-                self.perform(.addLibrary)
-              }
-            }
-            .disabled(!self.isEditable)
-            ForEach(programs) { code in
-              self.row(for: code)
+            Button("New Library") {
+              self.perform(.addLibrary)
             }
           }
-          .focusable()
-          .focusEffectDisabled()
-          .focused(self.$focus, equals: .sidebar)
-          .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
-                      phases: [.down, .repeat]) { press in
-            self.moveSelection(with: press.key, sheets, programs)
-            return .handled
+          .disabled(!self.isEditable)
+          ForEach(programs) { code in
+            self.row(for: code)
           }
           AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
-                     leave: {
+                     visibleID: self.item?.assetID, keys: self.keys, leave: {
             self.assetID = nil
-            self.focus = .sidebar
-            if let last = self.items(sheets, programs).last {
+            if let last = self.items(self.sheets, self.programs).last {
               self.open(last, false)
             }
           }, commit: self.commit, focus: self.$focus)
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused(self.$focus, equals: .sidebar)
+        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
+                    phases: [.down, .repeat]) { press in
+          return self.keys.action(press.key)
+        }
+        .onKeyPress(keys: [.return, .delete, .deleteForward, .escape, "\u{7F}"]) { press in
+          return self.keys.action(press.key)
         }
         .padding(.horizontal, 8)
       }
@@ -187,10 +187,6 @@ struct SidebarView: View {
         }
         .contextMenu {
           Group {
-            Button("Edit…") {
-              self.perform(.editTable(table.id, sheet.id))
-            }
-            Divider()
             Button("Delete Table", role: .destructive) {
               self.perform(.deleteTable(table.id, sheet.id, includingAsset: false))
             }
@@ -282,6 +278,23 @@ struct SidebarView: View {
     }
   }
 
+  /// Handles a key while the sidebar has the focus.
+  private func handle(_ key: KeyEquivalent, _ sheets: [Sheet],
+                      _ programs: [Code]) -> KeyPress.Result {
+    guard self.assetID == nil else {
+      return self.keys.assetAction(key)
+    }
+    guard [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(key) else {
+      return .ignored
+    }
+    if let id = self.item?.assetID {
+      self.assetID = id
+    } else {
+      self.moveSelection(with: key, sheets, programs)
+    }
+    return .handled
+  }
+
   private func moveSelection(with key: KeyEquivalent, _ sheets: [Sheet], _ programs: [Code]) {
     let items = self.items(sheets, programs)
     guard let item = self.item else {
@@ -303,7 +316,6 @@ struct SidebarView: View {
           self.open(items[index + 1], false)
         } else if let asset = self.model.workbook.assets.tree.first {
           self.assetID = asset.id
-          self.focus = .assets
         }
       case .leftArrow:
         if let parent {

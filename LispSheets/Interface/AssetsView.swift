@@ -19,6 +19,10 @@ struct AssetsView: View {
   @Binding var selectedID: String?
 
   #if os(macOS)
+  /// The asset in the main view. It can be another one than the selected one.
+  let visibleID: String?
+  /// Gets the keys from the sidebar, which has the focus as a whole
+  let keys: SidebarKeys
   /// Called when the user leaves the list with the arrow key at its top
   let leave: () -> Void
   #else
@@ -48,15 +52,9 @@ struct AssetsView: View {
   /// The file or folder whose name is a text field
   @State private var renamedID: String? = nil
   @State private var importsFiles = false
-  @State private var importsReplacement = false
-  /// The asset whose content the user is replacing
-  @State private var replaced: String? = nil
-  @State private var exported: AssetExport? = nil
-  /// What the user wants to delete although it is used
-  @State private var deleted: (node: AssetNode, uses: [AssetUse])? = nil
+  @State private var commands = AssetCommands()
   /// Where the old name of a renamed asset is still mentioned
   @State private var leftUses: [AssetUse] = []
-  @State private var error: String? = nil
 
   var body: some View {
     let assets = self.model.workbook.assets
@@ -68,45 +66,21 @@ struct AssetsView: View {
       self.panel(assets, selected)
       #endif
     }
-    .fileExporter(isPresented: Binding(get: { self.exported != nil },
-                                       set: { _ in self.exported = nil }),
-                  item: self.exported, contentTypes: [.data],
-                  defaultFilename: self.exported?.name) { result in
-      if case .failure(let error) = result {
-        self.error = error.localizedDescription
-      }
-    }
-    .alert("“\(self.deleted?.node.name ?? "")” is used.",
-           isPresented: Binding(get: { self.deleted != nil }, set: { _ in self.deleted = nil }),
-           presenting: self.deleted) { deleted in
-      Button("Cancel", role: .cancel) {}
-      Button("Delete", role: .destructive) {
-        self.perform {
-          try self.model.removeAsset(at: deleted.node.path)
-        }
-      }
-    } message: { deleted in
-      Text("These places will not work any more: \(self.summary(deleted.uses))")
-    }
+    .assetDialogs(self.commands, self.model)
     .alert("Some code still contains the old name.",
            isPresented: Binding(get: { !self.leftUses.isEmpty }, set: { _ in self.leftUses = [] }),
            presenting: self.leftUses) { _ in
       Button("OK") {}
     } message: { uses in
-      Text("Check whether it has to be changed: \(self.summary(uses))")
-    }
-    .alert("The assets could not be changed.",
-           isPresented: Binding(get: { self.error != nil }, set: { _ in self.error = nil })) {
-      Button("OK") {}
-    } message: {
-      Text(self.error ?? "")
+      Text("Check whether it has to be changed: \(self.model.workbook.summary(uses))")
     }
   }
 
   #if os(macOS)
   /// The section of the sidebar
   private func section(_ assets: AssetCatalog) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
+    self.keys.assetAction = { self.handle($0) }
+    return VStack(alignment: .leading, spacing: 0) {
       SidebarHeader("Assets") {
         Button("Add Files…") {
           self.importsFiles = true
@@ -122,9 +96,9 @@ struct AssetsView: View {
       }
       self.list(assets)
         // Two importers on the same view would hide each other
-        .fileImporter(isPresented: self.$importsReplacement,
+        .fileImporter(isPresented: self.$commands.importsReplacement,
                       allowedContentTypes: [.item]) { result in
-          self.replace(with: result)
+          self.commands.replace(with: result, self.model)
         }
     }
   }
@@ -163,9 +137,9 @@ struct AssetsView: View {
         .labelStyle(.iconOnly)
         .fixedSize()
         // Two importers on the same view would hide each other
-        .fileImporter(isPresented: self.$importsReplacement,
+        .fileImporter(isPresented: self.$commands.importsReplacement,
                       allowedContentTypes: [.item]) { result in
-          self.replace(with: result)
+          self.commands.replace(with: result, self.model)
         }
       }
       self.list(assets)
@@ -214,37 +188,9 @@ struct AssetsView: View {
         #endif
       } else {
         #if os(macOS)
-        let rows = self.rows(for: nodes, in: self.expandedIDs)
         self.stack(nodes)
           .onChange(of: self.sliding) {
             self.slide()
-          }
-          .focusable()
-          .focusEffectDisabled()
-          .focused(self.$focus, equals: .assets)
-          .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
-                      phases: [.down, .repeat]) { press in
-            self.moveSelection(with: press.key, in: rows.map(\.node))
-            return .handled
-          }
-          .onKeyPress(keys: [.return, .delete, .deleteForward, "\u{7F}"]) { press in
-            guard self.isEditable, self.renamedID == nil,
-                  let node = rows.first(where: { $0.node.id == self.selectedID })?.node else {
-              return .ignored
-            }
-            if press.key == .return {
-              self.rename(node.id)
-            } else {
-              self.delete(node)
-            }
-            return .handled
-          }
-          .onKeyPress(.escape) {
-            guard self.selectedID != nil && self.renamedID == nil else {
-              return .ignored
-            }
-            self.selectedID = nil
-            return .handled
           }
         #else
         ScrollViewReader { proxy in
@@ -283,7 +229,7 @@ struct AssetsView: View {
     .onTapGesture {
       self.selectedID = nil
       #if os(macOS)
-      self.focus = .assets
+      self.focus = .sidebar
       #endif
     }
     .contextMenu {
@@ -441,6 +387,9 @@ struct AssetsView: View {
     }
     .padding(.leading, CGFloat(depth) * AssetsView.indentation)
     .background(.tint.opacity(self.highlight(of: node)), in: .rect(cornerRadius: 6))
+    #if os(macOS)
+    .background(.secondary.opacity(self.isOnlyVisible(node) ? 0.2 : 0), in: .rect(cornerRadius: 6))
+    #endif
     .contentShape(Rectangle())
     // The space next to the label must not react like the empty space of the list
     .onTapGesture {
@@ -501,7 +450,7 @@ struct AssetsView: View {
   private func select(_ node: AssetNode) {
     self.selectedID = node.id
     #if os(macOS)
-    self.focus = .assets
+    self.focus = .sidebar
     #endif
   }
 
@@ -594,6 +543,36 @@ struct AssetsView: View {
   }
 
   #if os(macOS)
+  /// Does the main view show the asset while something else is selected?
+  private func isOnlyVisible(_ node: AssetNode) -> Bool {
+    return self.visibleID == node.id && self.highlight(of: node) == 0
+  }
+
+  /// Handles a key while a file or folder is selected.
+  private func handle(_ key: KeyEquivalent) -> KeyPress.Result {
+    // The text field for a name needs the keys
+    guard self.renamedID == nil else {
+      return .ignored
+    }
+    let nodes = self.rows(for: self.model.workbook.assets.tree, in: self.expandedIDs).map(\.node)
+    switch key {
+      case .upArrow, .downArrow, .leftArrow, .rightArrow:
+        self.moveSelection(with: key, in: nodes)
+      case .escape:
+        self.selectedID = nil
+      default:
+        guard self.isEditable, let node = nodes.first(where: { $0.id == self.selectedID }) else {
+          return .ignored
+        }
+        if key == .return {
+          self.rename(node.id)
+        } else {
+          self.commands.delete(node, self.model)
+        }
+    }
+    return .handled
+  }
+
   private func moveSelection(with key: KeyEquivalent, in nodes: [AssetNode]) {
     guard let index = nodes.firstIndex(where: { $0.id == self.selectedID }) else {
       self.selectedID = nodes.first?.id
@@ -708,16 +687,13 @@ struct AssetsView: View {
       }
       if !node.isFolder {
         Button("Replace…", systemImage: "arrow.triangle.2.circlepath") {
-          self.replaced = node.path
-          self.importsReplacement = true
+          self.commands.chooseReplacement(of: node)
         }
       }
       if let entry = node.entry {
         Button(entry.isLocked ? "Unlock" : "Lock",
                systemImage: entry.isLocked ? "lock.open" : "lock") {
-          self.attempt {
-            try self.model.setAsset(entry.name, isLocked: !entry.isLocked)
-          }
+          self.commands.setLocked(!entry.isLocked, node, self.model)
         }
       }
     }
@@ -727,15 +703,12 @@ struct AssetsView: View {
     }
     if !node.isFolder {
       Button("Export…", systemImage: "square.and.arrow.up") {
-        self.perform {
-          self.exported = AssetExport(name: node.name,
-                                      data: try self.model.assets.data(ofAsset: node.path))
-        }
+        self.commands.export(node, self.model)
       }
     }
     Divider()
     Button("Delete", systemImage: "trash", role: .destructive) {
-      self.delete(node)
+      self.commands.delete(node, self.model)
     }
     .disabled(!self.isEditable)
   }
@@ -814,43 +787,12 @@ struct AssetsView: View {
     }
   }
 
-  private func replace(with result: Result<URL, Error>) {
-    guard let name = self.replaced else {
-      return
-    }
-    self.perform {
-      let url = try result.get()
-      let files = try await Task.detached { try ImportedFile.read([url]) }.value
-      if let data = files.first?.data {
-        try self.model.replaceAsset(name, with: data)
-      }
-    }
-  }
-
-  private func delete(_ node: AssetNode) {
-    let names = self.model.workbook.assets.entries(at: node.path).map(\.name)
-    let uses = self.model.uses(ofAssets: names)
-    if uses.isEmpty {
-      self.perform {
-        try self.model.removeAsset(at: node.path)
-      }
-    } else {
-      self.deleted = (node, uses)
-    }
-  }
-
-  private func summary(_ uses: [AssetUse]) -> String {
-    let workbook = self.model.workbook
-    let titles = uses.prefix(10).map { workbook.title(of: $0) }.joined(separator: ", ")
-    return titles + (uses.count > 10 ? ", …" : "")
-  }
-
   /// Performs a change right away, so that the list never shows the old state again.
   private func attempt(_ action: () throws -> Void) {
     do {
       try action()
     } catch {
-      self.error = error.localizedDescription
+      self.commands.error = error.localizedDescription
     }
   }
 
@@ -859,11 +801,25 @@ struct AssetsView: View {
       do {
         try await action()
       } catch {
-        self.error = error.localizedDescription
+        self.commands.error = error.localizedDescription
       }
     }
   }
 }
+
+#if os(macOS)
+///
+/// Handles the keys of the sidebar. A list that can have the focus itself does not get it inside
+/// of the sidebar, and `onKeyPress` may still call the closure from before the last update, which
+/// has an old selection. So each update of a view sets its action here.
+///
+final class SidebarKeys {
+  /// Handles a key while the sidebar has the focus
+  var action: (KeyEquivalent) -> KeyPress.Result = { _ in .ignored }
+  /// Handles a key in the list of the assets, which knows what is visible
+  var assetAction: (KeyEquivalent) -> KeyPress.Result = { _ in .ignored }
+}
+#endif
 
 ///
 /// A folder that is being opened or closed
@@ -955,7 +911,7 @@ private struct AssetNameField: View {
     }
     self.isFinished = true
     #if os(macOS)
-    self.focus = .assets
+    self.focus = .sidebar
     #else
     self.isFocused = false
     #endif
@@ -999,10 +955,12 @@ struct AssetDetails: View {
   /// cells with the previous ones after each edit.
   var body: some View {
     VStack(alignment: .leading, spacing: 6) {
+      #if os(iOS)
       if self.node.entry != nil && AssetIcon.isImage(self.node) {
         AssetIcon(node: self.node, size: 120, model: self.model)
           .frame(maxWidth: .infinity)
       }
+      #endif
       Text("Used in")
         .font(.headline)
       if let uses = self.uses {
@@ -1139,18 +1097,6 @@ struct AssetIcon: View {
         kCGImageSourceThumbnailMaxPixelSize: pixels
       ] as CFDictionary)
     }
-  }
-}
-
-///
-/// An asset that the user saves as a file
-///
-private struct AssetExport: Transferable {
-  let name: String
-  let data: Data
-
-  static var transferRepresentation: some TransferRepresentation {
-    DataRepresentation(exportedContentType: .data) { $0.data }
   }
 }
 

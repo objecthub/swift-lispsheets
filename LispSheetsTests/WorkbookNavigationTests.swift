@@ -75,5 +75,8 @@ struct WorkbookNavigationTests {
     #expect(workbook.contains(.code(.program(workbook.initializer.id))))
     #expect(workbook.contains(.code(.sheetInitializer(self.second.id))))
     #expect(!workbook.contains(.code(.manifest)))
+    workbook.assets.set(AssetCatalog.Entry(name: "Data/Notes.txt"))
+    #expect(workbook.contains(.asset(AssetCatalog.key("Data/Notes.txt"))))
+    #expect(!workbook.contains(.asset(AssetCatalog.key("Data"))))
   }
 }
