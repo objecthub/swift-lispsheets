@@ -35,6 +35,9 @@ struct SheetGrid: View {
   /// Called when the user changes the sizes of columns or rows; nil is the default size
   let resize: (GridSelection.Kind, [Int: Double?]) -> Void
 
+  /// Called when the user changes the number of the first columns or rows that do not scroll
+  let freeze: (GridSelection.Kind, Int) -> Void
+
   /// Called when the user chooses an item of the menu of cells, which are then selected
   let perform: (CellAction, GridSelection) -> Void
 
@@ -53,6 +56,9 @@ struct SheetGrid: View {
   #endif
   /// The column or row whose size the user is changing
   @State private var resizing: Resizing? = nil
+  /// The columns or rows that the user is about to freeze. It is nil again when the drag ends, also
+  /// if it is cancelled.
+  @GestureState private var freezing: Freezing? = nil
   @ScaledMetric private var rowHeaderWidth: CGFloat = 48
 
   private static let headerHeight: CGFloat = 24
@@ -70,10 +76,22 @@ struct SheetGrid: View {
     return sheet
   }
 
-  var body: some View {
+  /// The visible part of the grid. As many of the frozen columns and rows are fixed as fit.
+  private var viewport: GridViewport {
+    let sheet = self.sheet.value
     let geometry = GridGeometry(self.resizedSheet, selection: self.selection.last)
-    let columns = geometry.columns.indices(from: self.visible.minX, to: self.visible.maxX)
-    let rows = geometry.rows.indices(from: self.visible.minY, to: self.visible.maxY)
+    // Their number must not change during a drag of a border, since this would end the drag
+    let fixed = self.resizing == nil ? geometry :
+      GridGeometry(sheet, selection: self.selection.last)
+    return GridViewport(geometry, visible: self.visible,
+                        frozenColumns: fixed.columns.frozenCount(sheet.layout.frozenColumns,
+                                                                 in: self.visible.width),
+                        frozenRows: fixed.rows.frozenCount(sheet.layout.frozenRows,
+                                                           in: self.visible.height))
+  }
+
+  var body: some View {
+    let viewport = self.viewport
     VStack(spacing: 0) {
       HStack(spacing: 0) {
         Button {
@@ -85,28 +103,38 @@ struct SheetGrid: View {
         .buttonStyle(.plain)
         .frame(width: self.rowHeaderWidth)
         .accessibilityLabel("Select All Cells")
-        self.columnHeaders(columns, geometry)
+        self.columnHeaders(viewport)
       }
       .frame(height: SheetGrid.headerHeight)
       HStack(spacing: 0) {
-        self.rowHeaders(rows, geometry)
+        self.rowHeaders(viewport)
           .frame(width: self.rowHeaderWidth)
         ScrollView([.horizontal, .vertical]) {
-          self.cells(columns, rows, geometry)
+          self.content(viewport)
         }
         .scrollPosition(self.$scrollPosition)
         .defaultScrollAnchor(.topLeading)
+        .contentMargins(.leading, viewport.frozenSize.width, for: .scrollIndicators)
+        .contentMargins(.top, viewport.frozenSize.height, for: .scrollIndicators)
         .onScrollGeometryChange(for: CGRect.self) { scroll in
           scroll.visibleRect
         } action: { _, visible in
           self.visible = visible
         }
+        .overlay(alignment: .topLeading) {
+          self.frozenCells(viewport)
+        }
+        // The frozen cells have the same background
+        .background(.background)
         // It would extend into the safe area, but the headers do not
         .clipped()
       }
     }
+    .overlay(alignment: .topLeading) {
+      self.edges(viewport)
+    }
     .onChange(of: self.selection) { old, new in
-      if let point = geometry.scrollPoint(from: old, to: new, in: self.visible) {
+      if let point = viewport.scrollPoint(from: old, to: new) {
         self.scrollPosition.scrollTo(point: point)
       }
     }
@@ -122,68 +150,109 @@ struct SheetGrid: View {
 
   // MARK: - Headers
 
-  private func columnHeaders(_ columns: ClosedRange<Int>, _ geometry: GridGeometry) -> some View {
-    let row = geometry.rows.firstIndex(startingAt: self.visible.minY)
+  private func columnHeaders(_ viewport: GridViewport) -> some View {
+    let width = viewport.frozenSize.width
+    return HStack(spacing: 0) {
+      if viewport.frozenColumns > 0 {
+        self.columnHeaders(viewport.columns(of: .corner), from: 0, viewport)
+          .frame(width: width)
+          // The other names must not get its clicks
+          .zIndex(1)
+      }
+      self.columnHeaders(viewport.scrollingColumns, from: self.visible.minX + width, viewport)
+    }
+    .clipped()
+    .contentShape(Rectangle())
+    .gesture(self.selecting(.columns, viewport))
+  }
+
+  /// The names of some columns; `start` is the offset at the left.
+  private func columnHeaders(_ columns: ClosedRange<Int>,
+                             from start: CGFloat,
+                             _ viewport: GridViewport) -> some View {
+    let axis = viewport.geometry.columns
     // The headers must not make the grid larger
     return Color.clear.overlay(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
         ForEach(columns, id: \.self) { column in
-          let pos = CellPosition(column: column, row: row)
+          let pos = CellPosition(column: column, row: viewport.firstRow)
           self.header(CellPosition.columnName(column), selects: GridSelection(pos, .columns),
                       isSelected: self.selection.columns?.contains(column) ?? true,
                       insert: [("Insert Column Before", .insertColumns(at: column, count: 1)),
                                ("Insert Column After", .insertColumns(at: column + 1, count: 1))],
-                      delete: ("Delete Column", .deleteColumns(at: column, count: 1)))
-            .frame(width: geometry.columns.size(of: column), height: SheetGrid.headerHeight)
-            .offset(x: geometry.columns.offset(of: column) - self.visible.minX)
+                      delete: ("Delete Column", .deleteColumns(at: column, count: 1)),
+                      freeze: ("Freeze up to Column \(CellPosition.columnName(column))",
+                               column + 1),
+                      unfreeze: "Unfreeze Columns")
+            .frame(width: axis.size(of: column), height: SheetGrid.headerHeight)
+            .offset(x: axis.offset(of: column) - start)
         }
         ForEach(columns, id: \.self) { column in
           if self.hasResizeHandle(.columns, column) {
-            self.resizeHandle(.columns, column, size: geometry.columns.size(of: column))
-              .offset(x: geometry.columns.offset(of: column + 1) - self.visible.minX -
-                        SheetGrid.resizeHandleSize / 2)
+            self.resizeHandle(.columns, column, size: axis.size(of: column))
+              .offset(x: axis.offset(of: column + 1) - start -
+                        self.resizeHandleInset(isLastFrozen: column == viewport.frozenColumns - 1))
           }
         }
       }
     }
     .clipped()
     .contentShape(Rectangle())
-    .gesture(self.selecting(.columns, geometry))
   }
 
-  private func rowHeaders(_ rows: ClosedRange<Int>, _ geometry: GridGeometry) -> some View {
-    let column = geometry.columns.firstIndex(startingAt: self.visible.minX)
+  private func rowHeaders(_ viewport: GridViewport) -> some View {
+    let height = viewport.frozenSize.height
+    return VStack(spacing: 0) {
+      if viewport.frozenRows > 0 {
+        self.rowHeaders(viewport.rows(of: .corner), from: 0, viewport)
+          .frame(height: height)
+          .zIndex(1)
+      }
+      self.rowHeaders(viewport.scrollingRows, from: self.visible.minY + height, viewport)
+    }
+    .clipped()
+    .contentShape(Rectangle())
+    .gesture(self.selecting(.rows, viewport))
+  }
+
+  private func rowHeaders(_ rows: ClosedRange<Int>,
+                          from start: CGFloat,
+                          _ viewport: GridViewport) -> some View {
+    let axis = viewport.geometry.rows
     return Color.clear.overlay(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
         ForEach(rows, id: \.self) { row in
-          let pos = CellPosition(column: column, row: row)
+          let pos = CellPosition(column: viewport.firstColumn, row: row)
           self.header("\(row + 1)", selects: GridSelection(pos, .rows),
                       isSelected: self.selection.rows?.contains(row) ?? true,
                       insert: [("Insert Row Above", .insertRows(at: row, count: 1)),
                                ("Insert Row Below", .insertRows(at: row + 1, count: 1))],
-                      delete: ("Delete Row", .deleteRows(at: row, count: 1)))
-            .frame(width: self.rowHeaderWidth, height: geometry.rows.size(of: row))
-            .offset(y: geometry.rows.offset(of: row) - self.visible.minY)
+                      delete: ("Delete Row", .deleteRows(at: row, count: 1)),
+                      freeze: ("Freeze up to Row \(String(row + 1))", row + 1),
+                      unfreeze: "Unfreeze Rows")
+            .frame(width: self.rowHeaderWidth, height: axis.size(of: row))
+            .offset(y: axis.offset(of: row) - start)
         }
         ForEach(rows, id: \.self) { row in
           if self.hasResizeHandle(.rows, row) {
-            self.resizeHandle(.rows, row, size: geometry.rows.size(of: row))
-              .offset(y: geometry.rows.offset(of: row + 1) - self.visible.minY -
-                        SheetGrid.resizeHandleSize / 2)
+            self.resizeHandle(.rows, row, size: axis.size(of: row))
+              .offset(y: axis.offset(of: row + 1) - start -
+                        self.resizeHandleInset(isLastFrozen: row == viewport.frozenRows - 1))
           }
         }
       }
     }
     .clipped()
     .contentShape(Rectangle())
-    .gesture(self.selecting(.rows, geometry))
   }
 
   private func header(_ name: String,
                       selects selection: GridSelection,
                       isSelected: Bool,
                       insert: [(title: LocalizedStringKey, change: CSSheetChange)],
-                      delete: (title: LocalizedStringKey, change: CSSheetChange)) -> some View {
+                      delete: (title: LocalizedStringKey, change: CSSheetChange),
+                      freeze: (title: LocalizedStringKey, count: Int),
+                      unfreeze: LocalizedStringKey) -> some View {
     Text(name)
       .font(.caption)
       .foregroundStyle(isSelected ? .primary : .secondary)
@@ -208,6 +277,18 @@ struct SheetGrid: View {
           }
           Button(delete.title, role: .destructive) {
             self.change(delete.change)
+          }
+          Divider()
+          let frozen = self.frozenCount(selection.kind)
+          if freeze.count != frozen {
+            Button(freeze.title) {
+              self.freeze(selection.kind, freeze.count)
+            }
+          }
+          if frozen > 0 {
+            Button(unfreeze) {
+              self.freeze(selection.kind, 0)
+            }
           }
         }
       }
@@ -246,6 +327,12 @@ struct SheetGrid: View {
   #else
   private static let resizeHandleSize: CGFloat = 28
   #endif
+
+  /// How far a handle starts before the border. The slider for freezing is behind the last frozen
+  /// column or row, so its handle is completely before it.
+  private func resizeHandleInset(isLastFrozen: Bool) -> CGFloat {
+    return isLastFrozen ? SheetGrid.resizeHandleSize : SheetGrid.resizeHandleSize / 2
+  }
 
   /// A handle is on top of the names. On iOS, where it has to be large, only the last selected
   /// column or row has one, so that the others can still be tapped.
@@ -346,27 +433,144 @@ struct SheetGrid: View {
     self.resize(kind, sizes)
   }
 
+  // MARK: - Freezing
+
+  /// A drag of one of the two sliders
+  private struct Freezing: Equatable {
+    let kind: GridSelection.Kind
+    let count: Int
+  }
+
+  #if os(macOS)
+  private static let sliderSize: CGFloat = 8
+  /// Without frozen cells, the slider is at the end of the corner between the names
+  private static let sliderInset: CGFloat = 8
+  #else
+  private static let sliderSize: CGFloat = 28
+  private static let sliderInset: CGFloat = 16
+  #endif
+
+  /// Returns the number of columns or rows that are frozen in the document. If they do not fit,
+  /// fewer of them are fixed.
+  private func frozenCount(_ kind: GridSelection.Kind) -> Int {
+    return kind == .columns ? self.sheet.layout.frozenColumns : self.sheet.layout.frozenRows
+  }
+
+  /// The lines at the edges of the frozen cells, and the sliders that move them
+  private func edges(_ viewport: GridViewport) -> some View {
+    ZStack(alignment: .topLeading) {
+      Color.clear
+        .allowsHitTesting(false)
+      self.edge(.rows, viewport)
+      self.edge(.columns, viewport)
+      if self.isEditable {
+        self.slider(.rows, viewport)
+        self.slider(.columns, viewport)
+      }
+    }
+    .clipped()
+  }
+
+  @ViewBuilder
+  private func edge(_ kind: GridSelection.Kind, _ viewport: GridViewport) -> some View {
+    let isColumn = kind == .columns
+    let header = isColumn ? self.rowHeaderWidth : SheetGrid.headerHeight
+    let size = isColumn ? viewport.frozenSize.width : viewport.frozenSize.height
+    if (isColumn ? viewport.frozenColumns : viewport.frozenRows) > 0 {
+      self.line(isColumn: isColumn, at: header + size, width: 1, .gray)
+    }
+    if let freezing = self.freezing, freezing.kind == kind {
+      let axis = isColumn ? viewport.geometry.columns : viewport.geometry.rows
+      self.line(isColumn: isColumn, at: header + axis.offset(of: freezing.count), width: 2, .tint)
+    }
+  }
+
+  private func line(isColumn: Bool,
+                    at offset: CGFloat,
+                    width: CGFloat,
+                    _ style: some ShapeStyle) -> some View {
+    Rectangle()
+      .fill(style)
+      .frame(width: isColumn ? width : nil, height: isColumn ? nil : width)
+      .offset(x: isColumn ? offset - width / 2 : 0, y: isColumn ? 0 : offset - width / 2)
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
+  }
+
+  private func slider(_ kind: GridSelection.Kind, _ viewport: GridViewport) -> some View {
+    let isColumn = kind == .columns
+    let axis = isColumn ? viewport.geometry.columns : viewport.geometry.rows
+    let fixed = isColumn ? viewport.frozenColumns : viewport.frozenRows
+    let length = isColumn ? self.visible.width : self.visible.height
+    let edge = axis.offset(of: fixed)
+    let dragged = self.freezing.flatMap { $0.kind == kind ? $0.count : nil }
+    let count = dragged ?? fixed
+    let inset = count == 0 ? SheetGrid.sliderInset : 0
+    let offset = (isColumn ? self.rowHeaderWidth : SheetGrid.headerHeight) +
+      axis.offset(of: count) - inset
+    func newCount(_ drag: DragGesture.Value) -> Int {
+      let change = isColumn ? drag.translation.width : drag.translation.height
+      return axis.frozenCount(axis.count(closestTo: edge + change), in: length)
+    }
+    let drag = DragGesture(minimumDistance: 2, coordinateSpace: .global)
+      .updating(self.$freezing) { drag, freezing, _ in
+        freezing = Freezing(kind: kind, count: newCount(drag))
+      }
+      .onChanged { _ in
+        // The frozen cells are the first ones, so these have to be visible
+        if (isColumn ? self.visible.minX : self.visible.minY) > 0 {
+          self.scrollPosition.scrollTo(point: CGPoint(x: isColumn ? 0 : self.visible.minX,
+                                                      y: isColumn ? self.visible.minY : 0))
+        }
+      }
+      .onEnded { drag in
+        let count = newCount(drag)
+        // Dragging it back to where it was keeps the columns and rows that do not fit
+        if count != fixed {
+          self.freeze(kind, count)
+        }
+      }
+    // The slider covers names, which can still be selected
+    let tap = SpatialTapGesture().onEnded { tap in
+      let distance = (isColumn ? tap.location.x : tap.location.y) - inset
+      if distance < 0 {
+        self.select(GridSelection(self.selection.active, .sheet), false)
+      } else {
+        self.tap(at: CGPoint(x: isColumn ? edge + distance : 0, y: isColumn ? 0 : edge + distance),
+                 kind, viewport)
+      }
+    }
+    return FreezeSlider(isColumn: isColumn, inset: inset, isDragged: dragged != nil)
+      .frame(width: isColumn ? SheetGrid.sliderSize : self.rowHeaderWidth,
+             height: isColumn ? SheetGrid.headerHeight : SheetGrid.sliderSize)
+      .gesture(drag.exclusively(before: tap))
+      .offset(x: isColumn ? offset : 0, y: isColumn ? 0 : offset)
+      .accessibilityElement()
+      .accessibilityLabel(isColumn ? "Frozen Columns" : "Frozen Rows")
+      .accessibilityValue("\(fixed)")
+      .accessibilityAdjustableAction { direction in
+        let count = axis.frozenCount(max(0, fixed + (direction == .increment ? 1 : -1)),
+                                     in: length)
+        if count != fixed {
+          self.freeze(kind, count)
+        }
+      }
+  }
+
   // MARK: - Selecting
 
   /// Selects cells, or whole columns or rows if this is the gesture of their names. Dragging
   /// extends the selection on macOS; on iOS, it scrolls.
-  private func selecting(_ kind: GridSelection.Kind, _ geometry: GridGeometry) -> some Gesture {
+  private func selecting(_ kind: GridSelection.Kind, _ viewport: GridViewport) -> some Gesture {
     let tap = SpatialTapGesture().onEnded { tap in
-      let pos = self.position(at: tap.location, kind, geometry)
-      if SheetGrid.isExtending {
-        self.select(GridSelection(self.selection.active, kind).extended(to: pos), false)
-      } else {
-        let selection = GridSelection(pos, kind)
-        // A second tap edits the cell
-        self.select(selection, kind == .cells && selection == self.selection)
-      }
+      self.tap(at: tap.location, kind, viewport)
     }
     #if os(macOS)
     let drag = DragGesture(minimumDistance: 3).onChanged { drag in
       let start = self.dragStart ?? (SheetGrid.isExtending ? self.selection.active :
-        self.position(at: drag.startLocation, kind, geometry))
+        self.position(at: drag.startLocation, kind, viewport))
       self.dragStart = start
-      let pos = self.position(at: drag.location, kind, geometry)
+      let pos = self.position(at: drag.location, kind, viewport)
       self.extend(GridSelection(start, kind).extended(to: pos))
     }.onEnded { _ in
       self.dragStart = nil
@@ -375,6 +579,19 @@ struct SheetGrid: View {
     #else
     return tap
     #endif
+  }
+
+  private func tap(at location: CGPoint,
+                   _ kind: GridSelection.Kind,
+                   _ viewport: GridViewport) {
+    let pos = self.position(at: location, kind, viewport)
+    if SheetGrid.isExtending {
+      self.select(GridSelection(self.selection.active, kind).extended(to: pos), false)
+    } else {
+      let selection = GridSelection(pos, kind)
+      // A second tap edits the cell
+      self.select(selection, kind == .cells && selection == self.selection)
+    }
   }
 
   /// Is the Shift key pressed, so that a click extends the selection?
@@ -392,29 +609,27 @@ struct SheetGrid: View {
     }
   }
 
-  /// Returns the position for a location in the grid or in the names of the columns or rows. Of a
-  /// column or row, it is the first cell that is completely visible.
+  /// Returns the position for a location in the scrolled content or in the names of the columns or
+  /// rows. Of a column or row, it is the first cell that is completely visible.
   private func position(at location: CGPoint,
                         _ kind: GridSelection.Kind,
-                        _ geometry: GridGeometry) -> CellPosition {
-    let (columns, rows) = (geometry.columns, geometry.rows)
+                        _ viewport: GridViewport) -> CellPosition {
     switch kind {
       case .columns:
-        return CellPosition(column: columns.index(at: location.x + self.visible.minX),
-                            row: rows.firstIndex(startingAt: self.visible.minY))
+        return CellPosition(column: viewport.position(at: location).column, row: viewport.firstRow)
       case .rows:
-        return CellPosition(column: columns.firstIndex(startingAt: self.visible.minX),
-                            row: rows.index(at: location.y + self.visible.minY))
+        return CellPosition(column: viewport.firstColumn, row: viewport.position(at: location).row)
       case .cells, .sheet:
-        return geometry.position(at: location)
+        return viewport.position(atContent: location)
     }
   }
 
-  /// The selected cells, of which only the visible part is drawn, since whole columns can be long
+  /// The selected cells in a part of the grid that shows `area`. Only what is visible is drawn,
+  /// since whole columns can be long.
   @ViewBuilder
-  private func selectedArea(_ geometry: GridGeometry) -> some View {
+  private func selectedArea(_ area: CGRect, _ geometry: GridGeometry) -> some View {
     let frame = geometry.frame(of: self.selection)
-      .intersection(self.visible.insetBy(dx: -8, dy: -8))
+      .intersection(area.insetBy(dx: -8, dy: -8))
     if !frame.isNull && !self.visible.isEmpty {
       let active = geometry.frame(of: self.selection.active).intersection(frame)
       ZStack {
@@ -440,9 +655,9 @@ struct SheetGrid: View {
 
   /// Shows which cells Paste is going to move.
   @ViewBuilder
-  private func cutArea(_ geometry: GridGeometry) -> some View {
+  private func cutArea(_ area: CGRect, _ geometry: GridGeometry) -> some View {
     if let cut = self.model.cut, cut.sheet == self.sheet.id {
-      let frame = geometry.frame(of: cut.area).intersection(self.visible.insetBy(dx: -8, dy: -8))
+      let frame = geometry.frame(of: cut.area).intersection(area.insetBy(dx: -8, dy: -8))
       if !frame.isNull && !self.visible.isEmpty {
         ZStack {
           // The gaps have to be visible on top of the selection, too
@@ -462,17 +677,19 @@ struct SheetGrid: View {
   #if os(iOS)
   /// Opens the menu of the selected cells after a long press
   @ViewBuilder
-  private func menuArea(_ geometry: GridGeometry) -> some View {
-    let frame = geometry.frame(of: self.selection).intersection(self.visible)
-    if !frame.isNull && !frame.isEmpty {
-      Color.clear
-        .contentShape(Rectangle())
-        .frame(width: frame.width, height: frame.height)
-        .contextMenu {
-          self.menu(for: self.selection)
-        }
-        .offset(x: frame.minX, y: frame.minY)
-        .accessibilityHidden(true)
+  private func menuArea(_ viewport: GridViewport) -> some View {
+    ForEach(viewport.parts, id: \.self) { part in
+      let frame = viewport.contentFrame(of: viewport.geometry.frame(of: self.selection), in: part)
+      if !frame.isNull && !frame.isEmpty {
+        Color.clear
+          .contentShape(Rectangle())
+          .frame(width: frame.width, height: frame.height)
+          .contextMenu {
+            self.menu(for: self.selection)
+          }
+          .offset(x: frame.minX, y: frame.minY)
+          .accessibilityHidden(true)
+      }
     }
   }
 
@@ -480,21 +697,22 @@ struct SheetGrid: View {
   private struct HandleDrag {
     /// Identifies the drag, since it can also end without a notice
     let location: CGPoint
-    /// The center of the cell at the handle when the drag started
+    /// The center of the cell at the handle when the drag started, as a point of the view, since
+    /// the grid can scroll during the drag
     let center: CGPoint
-    /// What was visible then; the grid can scroll during the drag
-    let visible: CGPoint
   }
 
-  /// The handles for changing where the selection starts and ends
+  /// The handles for changing where the selection starts and ends. If there are frozen cells, the
+  /// handles are above them instead of in the scrolled content. They cannot move from one to the
+  /// other, since this would end the drag.
   @ViewBuilder
-  private func handles(_ geometry: GridGeometry) -> some View {
+  private func handles(_ viewport: GridViewport) -> some View {
     if self.selection.kind != .sheet {
-      self.handle(at: self.selection.active, opposite: self.selection.end, geometry) { pos in
+      self.handle(at: self.selection.active, opposite: self.selection.end, viewport) { pos in
         GridSelection(pos, self.selection.kind).extended(to: self.selection.end)
       }
       self.handle(at: self.selection.end, opposite: self.selection.active, isEnd: true,
-                  geometry) { pos in
+                  viewport) { pos in
         self.selection.extended(to: pos)
       }
     }
@@ -503,15 +721,24 @@ struct SheetGrid: View {
   private func handle(at pos: CellPosition,
                       opposite: CellPosition,
                       isEnd: Bool = false,
-                      _ geometry: GridGeometry,
+                      _ viewport: GridViewport,
                       moved: @escaping (CellPosition) -> GridSelection) -> some View {
-    let frame = geometry.frame(of: pos)
+    let frame = viewport.geometry.frame(of: pos)
+    let isFrozen = !viewport.frozenParts.isEmpty
+    // Where the cell is in the view. The handles of whole columns and rows are in the middle.
+    let isFrozenColumn = self.selection.kind != .rows && pos.column < viewport.frozenColumns
+    let isFrozenRow = self.selection.kind != .columns && pos.row < viewport.frozenRows
+    let scrolled = CGPoint(x: isFrozenColumn ? 0 : self.visible.minX,
+                           y: isFrozenRow ? 0 : self.visible.minY)
     // Of a single column or row, the start is at the left or top
     let isRight = pos.column == opposite.column ? isEnd : pos.column > opposite.column
     let isBottom = pos.row == opposite.row ? isEnd : pos.row > opposite.row
     let x = self.selection.kind == .rows ? self.visible.midX : isRight ? frame.maxX : frame.minX
     let y = self.selection.kind == .columns ? self.visible.midY :
       isBottom ? frame.maxY : frame.minY
+    let isCovered = !isFrozenColumn && x - scrolled.x < viewport.frozenSize.width ||
+      !isFrozenRow && y - scrolled.y < viewport.frozenSize.height
+    let origin = isFrozen ? scrolled : .zero
     let size: CGFloat = 28
     return Circle()
       .fill(.tint)
@@ -519,7 +746,9 @@ struct SheetGrid: View {
       .frame(width: 12, height: 12)
       .frame(width: size, height: size)
       .contentShape(Rectangle())
-      .offset(x: max(x, 6) - size / 2, y: max(y, 6) - size / 2)
+      .offset(x: max(x - origin.x, 6) - size / 2, y: max(y - origin.y, 6) - size / 2)
+      .opacity(isFrozen && isCovered ? 0 : 1)
+      .allowsHitTesting(!(isFrozen && isCovered))
       .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
         .onChanged { drag in
           let start: HandleDrag
@@ -527,13 +756,13 @@ struct SheetGrid: View {
             start = handleDrag
           } else {
             start = HandleDrag(location: drag.startLocation,
-                               center: CGPoint(x: frame.midX, y: frame.midY),
-                               visible: self.visible.origin)
+                               center: CGPoint(x: frame.midX - scrolled.x,
+                                               y: frame.midY - scrolled.y))
             self.handleDrag = start
           }
-          let x = start.center.x + drag.translation.width + self.visible.minX - start.visible.x
-          let y = start.center.y + drag.translation.height + self.visible.minY - start.visible.y
-          self.extend(moved(geometry.position(at: CGPoint(x: x, y: y))))
+          let point = CGPoint(x: start.center.x + drag.translation.width,
+                              y: start.center.y + drag.translation.height)
+          self.extend(moved(viewport.position(at: point)))
         }
         .onEnded { _ in
           self.handleDrag = nil
@@ -544,13 +773,74 @@ struct SheetGrid: View {
 
   // MARK: - Cells
 
-  private func cells(_ columns: ClosedRange<Int>,
-                     _ rows: ClosedRange<Int>,
-                     _ geometry: GridGeometry) -> some View {
-    let settings = self.model.workbook.settings
-    return ZStack(alignment: .topLeading) {
+  /// The content of the scroll view. It gets all clicks, drags and drops, also those on frozen
+  /// cells, so that the grid can be scrolled everywhere.
+  private func content(_ viewport: GridViewport) -> some View {
+    ZStack(alignment: .topLeading) {
       Color.clear
-        .frame(width: geometry.size.width, height: geometry.size.height)
+        .frame(width: viewport.geometry.size.width, height: viewport.geometry.size.height)
+      self.cells(.cells, viewport)
+      #if os(macOS)
+      ContextMenuArea { location in
+        let pos = viewport.position(at: location)
+        return self.menu(for: self.selection.contains(pos) ? self.selection : GridSelection(pos))
+      }
+      .frame(width: self.visible.width, height: self.visible.height)
+      .offset(x: self.visible.minX, y: self.visible.minY)
+      .accessibilityHidden(true)
+      #else
+      self.menuArea(viewport)
+      if self.hasHandles && viewport.frozenParts.isEmpty {
+        self.handles(viewport)
+      }
+      #endif
+    }
+    .contentShape(Rectangle())
+    .gesture(self.selecting(.cells, viewport))
+    .onDrop(of: CellDrop.types,
+            delegate: CellDrop(viewport: viewport, isEditable: self.isEditable,
+                               target: self.$dropTarget, drop: self.drop))
+  }
+
+  #if os(iOS)
+  private var hasHandles: Bool {
+    return self.isEditable || !self.selection.isSingleCell
+  }
+  #endif
+
+  /// The frozen cells, which cover the scrolled ones
+  private func frozenCells(_ viewport: GridViewport) -> some View {
+    ZStack(alignment: .topLeading) {
+      ForEach(viewport.frozenParts, id: \.self) { part in
+        let frame = viewport.frame(of: part)
+        let area = viewport.area(of: part)
+        Color.clear
+          .overlay(alignment: .topLeading) {
+            self.cells(part, viewport)
+              .offset(x: -area.minX, y: -area.minY)
+          }
+          .frame(width: frame.width, height: frame.height)
+          .background(.background)
+          .clipped()
+          .offset(x: frame.minX, y: frame.minY)
+      }
+      .allowsHitTesting(false)
+      #if os(iOS)
+      if self.hasHandles && !viewport.frozenParts.isEmpty {
+        self.handles(viewport)
+      }
+      #endif
+    }
+  }
+
+  /// The visible cells of a part of the grid, in coordinates of the sheet
+  private func cells(_ part: GridViewport.Part, _ viewport: GridViewport) -> some View {
+    let settings = self.model.workbook.settings
+    let geometry = viewport.geometry
+    let area = viewport.area(of: part)
+    let columns = viewport.columns(of: part)
+    let rows = viewport.rows(of: part)
+    return ZStack(alignment: .topLeading) {
       ForEach(rows, id: \.self) { row in
         ForEach(columns, id: \.self) { column in
           let pos = CellPosition(column: column, row: row)
@@ -567,8 +857,8 @@ struct SheetGrid: View {
       }
       BorderLayer(sheet: self.sheet, workbookStyle: settings.style, geometry: geometry,
                   columns: columns, rows: rows)
-      self.selectedArea(geometry)
-      self.cutArea(geometry)
+      self.selectedArea(area, geometry)
+      self.cutArea(area, geometry)
       if let target = self.dropTarget {
         let frame = geometry.frame(of: target)
         Rectangle()
@@ -578,27 +868,7 @@ struct SheetGrid: View {
           .allowsHitTesting(false)
           .accessibilityHidden(true)
       }
-      #if os(macOS)
-      ContextMenuArea { location in
-        let pos = geometry.position(at: CGPoint(x: location.x + self.visible.minX,
-                                                y: location.y + self.visible.minY))
-        return self.menu(for: self.selection.contains(pos) ? self.selection : GridSelection(pos))
-      }
-      .frame(width: self.visible.width, height: self.visible.height)
-      .offset(x: self.visible.minX, y: self.visible.minY)
-      .accessibilityHidden(true)
-      #else
-      self.menuArea(geometry)
-      if self.isEditable || !self.selection.isSingleCell {
-        self.handles(geometry)
-      }
-      #endif
     }
-    .contentShape(Rectangle())
-    .gesture(self.selecting(.cells, geometry))
-    .onDrop(of: CellDrop.types,
-            delegate: CellDrop(geometry: geometry, isEditable: self.isEditable,
-                               target: self.$dropTarget, drop: self.drop))
   }
 }
 
@@ -608,7 +878,7 @@ struct SheetGrid: View {
 private struct CellDrop: DropDelegate {
   static let types: [UTType] = [.lispSheetsAsset, .fileURL, .image]
 
-  let geometry: GridGeometry
+  let viewport: GridViewport
   let isEditable: Bool
   @Binding var target: CellPosition?
   let drop: ([NSItemProvider], CellPosition) -> Void
@@ -618,7 +888,7 @@ private struct CellDrop: DropDelegate {
   }
 
   func dropUpdated(info: DropInfo) -> DropProposal? {
-    let pos = self.geometry.position(at: info.location)
+    let pos = self.viewport.position(atContent: info.location)
     if pos != self.target {
       self.target = pos
     }
@@ -631,7 +901,7 @@ private struct CellDrop: DropDelegate {
 
   func performDrop(info: DropInfo) -> Bool {
     self.target = nil
-    self.drop(info.itemProviders(for: CellDrop.types), self.geometry.position(at: info.location))
+    self.drop(info.itemProviders(for: CellDrop.types), self.viewport.position(atContent: info.location))
     return true
   }
 }
@@ -710,6 +980,37 @@ private struct ResizeHandle: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .contentShape(Rectangle())
     #endif
+  }
+}
+
+///
+/// Shows where the user can drag the edge of the frozen columns or rows
+///
+private struct FreezeSlider: View {
+  let isColumn: Bool
+  /// How far the slider starts before the edge
+  let inset: CGFloat
+  let isDragged: Bool
+
+  @State private var isHovered = false
+
+  var body: some View {
+    let isActive = self.isHovered || self.isDragged
+    // It is before the edge without frozen cells, and behind it otherwise
+    let start = max(0, self.inset - 5)
+    Capsule()
+      .fill(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+      .frame(width: self.isColumn ? 4 : nil, height: self.isColumn ? nil : 4)
+      .padding(self.isColumn ? .vertical : .horizontal, 2)
+      .padding(self.isColumn ? .leading : .top, start)
+      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .contentShape(Rectangle())
+      #if os(macOS)
+      .pointerStyle(self.isColumn ? .columnResize : .rowResize)
+      #endif
+      .onHover { isHovered in
+        self.isHovered = isHovered
+      }
   }
 }
 

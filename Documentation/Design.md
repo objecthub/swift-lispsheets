@@ -30,6 +30,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Change handlers, listing and removing commands | Implemented |
 | [Reading, writing](#programs-and-asset-files) and locking assets | Implemented |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
+| Fixed columns and rows | Implemented |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
@@ -304,6 +305,21 @@ Users select a range and change its style in a panel. Programs can do the same w
   same size.
 - **Fitting.** A double click, or a double tap on the handle, fits the size to the content. Empty
   columns and rows get the default size.
+
+**Fixed columns and rows**
+
+- **Sliders.** The first columns and rows can stay fixed while the others scroll. One slider is at the
+  end of the fixed column names, the other below the fixed row numbers. With nothing fixed, both are
+  at the corner between the names. While the user drags a slider, a line shows the new edge, which is
+  always between two columns or rows. The change applies at the end of the drag.
+- **Always the first ones.** When the drag starts, the sheet scrolls back to column A or row 1.
+- **Menu.** The context menu of the names has "Freeze up to Column C" and "Unfreeze Columns", and the
+  same for rows.
+- **Small windows.** A third of the grid always scrolls. If more columns or rows are fixed than fit,
+  only the first ones that fit stay fixed. The number in the document does not change.
+- **Inserting and deleting** columns or rows before the edge moves the edge.
+- **Clicks** on fixed cells go through to the scroll view, which finds the cell. So the grid can be
+  scrolled everywhere, but views in cells cannot react to clicks themselves.
 
 Not part of this step: conditional formats, named styles, and editing the default style of the
 workbook.
@@ -691,7 +707,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Workbook | `workbook-sheets`, `workbook-sheet` |
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
 | Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!` |
-| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!` |
+| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |

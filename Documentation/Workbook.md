@@ -81,6 +81,8 @@ A formula that calls `cell-formula` or `cell-input` is not computed again when t
 | `(rows-delete! sheet row [count])`, `(columns-delete! sheet column [count])` | Deletes rows or columns |
 | `(column-width sheet column)`, `(row-height sheet row)` | The size in points, or `#f` for the default size |
 | `(column-width-set! sheet column width)`, `(row-height-set! sheet row height)` | Sets the size; `#f` is the default size |
+| `(frozen-columns sheet)`, `(frozen-rows sheet)` | How many of the first columns or rows stay fixed while the others scroll |
+| `(frozen-columns-set! sheet count)`, `(frozen-rows-set! sheet count)` | Sets this number; 0 fixes none |
 
 ## Styles
 

@@ -1171,6 +1171,22 @@ final class WorkbookModel {
     }
   }
 
+  /// Sets how many of the first columns do not scroll.
+  func setFrozenColumns(_ count: Int, ofSheet sheet: SheetID) throws {
+    try self.changeFormat(ofSheet: sheet, count == 0 ? "Unfreeze Columns" : "Freeze Columns") {
+      content, _ in
+      content.layout.frozenColumns = count
+    }
+  }
+
+  /// Sets how many of the first rows do not scroll.
+  func setFrozenRows(_ count: Int, ofSheet sheet: SheetID) throws {
+    try self.changeFormat(ofSheet: sheet, count == 0 ? "Unfreeze Rows" : "Freeze Rows") {
+      content, _ in
+      content.layout.frozenRows = count
+    }
+  }
+
   private func checkSize(of area: StyleArea) throws {
     if let count = area.count, count > WorkbookProcedures.maxCells {
       throw ModelError.tooManyCells

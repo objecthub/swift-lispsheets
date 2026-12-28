@@ -1461,6 +1461,16 @@ struct WorkbookView: View {
       } catch {
         self.error = error.localizedDescription
       }
+    }, freeze: { kind, count in
+      do {
+        if kind == .columns {
+          try self.model.setFrozenColumns(count, ofSheet: sheet.id)
+        } else {
+          try self.model.setFrozenRows(count, ofSheet: sheet.id)
+        }
+      } catch {
+        self.error = error.localizedDescription
+      }
     }, perform: { action, selection in
       self.perform(action, selection)
     }, drop: { providers, pos in

@@ -34,9 +34,9 @@ struct GridGeometryTests {
     let sheet = WorkbookSheet(name: "Data")
     let geometry = GridGeometry(sheet, selection: CellPosition(column: 0, row: 0))
     #expect(geometry.columns.count == 26 && geometry.rows.count == 100)
-    let visible = CGRect(x: 0, y: 48, width: 200, height: 100)
-    #expect(geometry.scrollPoint(toShow: CellPosition(column: 1, row: 3), in: visible) == nil)
-    #expect(geometry.scrollPoint(toShow: CellPosition(column: 2, row: 1), in: visible) ==
+    let viewport = GridViewport(geometry, visible: CGRect(x: 0, y: 48, width: 200, height: 100))
+    #expect(viewport.scrollPoint(toShow: CellPosition(column: 1, row: 3)) == nil)
+    #expect(viewport.scrollPoint(toShow: CellPosition(column: 2, row: 1)) ==
               CGPoint(x: 88, y: 24))
     #expect(geometry.position(at: CGPoint(x: 100, y: 30)) == CellPosition(column: 1, row: 1))
   }
@@ -59,18 +59,18 @@ struct GridGeometryTests {
   @Test func scrollsToTheMovedEnd() {
     let geometry = GridGeometry(WorkbookSheet(name: "Data"),
                                 selection: CellPosition(column: 0, row: 0))
-    let visible = CGRect(x: 0, y: 48, width: 200, height: 100)
+    let viewport = GridViewport(geometry, visible: CGRect(x: 0, y: 48, width: 200, height: 100))
     let cell = GridSelection(CellPosition(column: 0, row: 2))
     let extended = cell.extended(to: CellPosition(column: 2, row: 2))
-    #expect(geometry.scrollPoint(from: cell, to: extended, in: visible) == CGPoint(x: 88, y: 48))
-    #expect(geometry.scrollPoint(from: extended, to: cell, in: visible) == nil)
+    #expect(viewport.scrollPoint(from: cell, to: extended) == CGPoint(x: 88, y: 48))
+    #expect(viewport.scrollPoint(from: extended, to: cell) == nil)
     // The rows of a whole column do not matter
     let column = GridSelection(CellPosition(column: 1, row: 0), .columns)
-    #expect(geometry.scrollPoint(from: cell, to: column, in: visible) == nil)
+    #expect(viewport.scrollPoint(from: cell, to: column) == nil)
     let columns = column.extended(1, 0)
-    #expect(geometry.scrollPoint(from: column, to: columns, in: visible) == CGPoint(x: 88, y: 48))
+    #expect(viewport.scrollPoint(from: column, to: columns) == CGPoint(x: 88, y: 48))
     let sheet = GridSelection(CellPosition(column: 9, row: 9), .sheet)
-    #expect(geometry.scrollPoint(from: cell, to: sheet, in: visible) == nil)
+    #expect(viewport.scrollPoint(from: cell, to: sheet) == nil)
   }
 
   @Test func theGridHasRoomAfterTheLastCell() {
@@ -78,5 +78,78 @@ struct GridGeometryTests {
     sheet.cells[CellPosition(column: 30, row: 500)] = Cell(.value(CellValue("x")))
     let geometry = GridGeometry(sheet, selection: CellPosition(column: 0, row: 600))
     #expect(geometry.columns.count == 40 && geometry.rows.count == 650)
+  }
+
+  // MARK: - Frozen columns and rows
+
+  /// Two frozen columns and one frozen row, scrolled by 300 and 100 points
+  private var frozen: GridViewport {
+    let geometry = GridGeometry(WorkbookSheet(name: "Data"),
+                                selection: CellPosition(column: 0, row: 0))
+    return GridViewport(geometry, visible: CGRect(x: 300, y: 100, width: 600, height: 400),
+                        frozenColumns: 2, frozenRows: 1)
+  }
+
+  @Test func partsOfTheGrid() {
+    let viewport = self.frozen
+    #expect(viewport.parts == [.cells, .rows, .columns, .corner])
+    #expect(viewport.frame(of: .corner) == CGRect(x: 0, y: 0, width: 192, height: 24))
+    #expect(viewport.frame(of: .cells) == CGRect(x: 192, y: 24, width: 408, height: 376))
+    #expect(viewport.area(of: .rows) == CGRect(x: 492, y: 0, width: 408, height: 24))
+    #expect(viewport.area(of: .columns) == CGRect(x: 0, y: 124, width: 192, height: 376))
+    #expect(viewport.columns(of: .corner) == 0...1 && viewport.rows(of: .corner) == 0...0)
+    #expect(viewport.columns(of: .cells) == 5...9 && viewport.rows(of: .cells) == 5...20)
+    #expect(viewport.firstColumn == 0 && viewport.firstRow == 0)
+    // Of B1:F1, column B is frozen
+    let row = CGRect(x: 96, y: 0, width: 5 * 96, height: 24)
+    #expect(viewport.contentFrame(of: row, in: .corner) ==
+              CGRect(x: 396, y: 100, width: 96, height: 24))
+    #expect(viewport.contentFrame(of: row, in: .rows) ==
+              CGRect(x: 492, y: 100, width: 84, height: 24))
+    #expect(viewport.contentFrame(of: row, in: .cells).isNull)
+    #expect(GridViewport(viewport.geometry, visible: viewport.visible).parts == [.cells])
+  }
+
+  @Test func frozenCellsAreNotRepeatedBeyondTheStart() {
+    let viewport = GridViewport(self.frozen.geometry,
+                                visible: CGRect(x: -50, y: -50, width: 600, height: 400),
+                                frozenColumns: 2, frozenRows: 1)
+    #expect(viewport.scrollingColumns.lowerBound == 2 && viewport.scrollingRows.lowerBound == 1)
+    #expect(viewport.position(at: CGPoint(x: 200, y: 30)) == CellPosition(column: 2, row: 1))
+  }
+
+  @Test func positionsWithFrozenCells() {
+    let viewport = self.frozen
+    #expect(viewport.position(at: CGPoint(x: 100, y: 10)) == CellPosition(column: 1, row: 0))
+    #expect(viewport.position(at: CGPoint(x: 200, y: 10)) == CellPosition(column: 5, row: 0))
+    #expect(viewport.position(at: CGPoint(x: 10, y: 30)) == CellPosition(column: 0, row: 5))
+    #expect(viewport.position(atContent: CGPoint(x: 400, y: 110)) ==
+              CellPosition(column: 1, row: 0))
+    #expect(viewport.position(atContent: CGPoint(x: 500, y: 130)) ==
+              CellPosition(column: 5, row: 5))
+  }
+
+  @Test func scrollsBesideFrozenCells() {
+    let viewport = self.frozen
+    // Frozen cells are always visible, and others can be below them
+    #expect(viewport.scrollPoint(toShow: CellPosition(column: 1, row: 0)) == nil)
+    #expect(viewport.scrollPoint(toShow: CellPosition(column: 6, row: 6)) == nil)
+    #expect(viewport.scrollPoint(toShow: CellPosition(column: 4, row: 6)) ==
+              CGPoint(x: 192, y: 100))
+    #expect(viewport.scrollPoint(toShow: CellPosition(column: 2, row: 1)) == .zero)
+    #expect(viewport.scrollPoint(toShow: CellPosition(column: 0, row: 30)) ==
+              CGPoint(x: 300, y: 344))
+  }
+
+  @Test func countsOfFrozenColumns() {
+    let axis = GridGeometry.Axis(count: 10, defaultSize: 20, sizes: [1: 50])
+    #expect([-5, 9, 10, 44, 45, 80, 1000].map { axis.count(closestTo: $0) } ==
+              [0, 0, 1, 1, 2, 3, 10])
+    #expect(axis.frozenCount(3, in: 150) == 3)
+    // 70 of 105 points are two thirds, and the third column does not fit
+    #expect(axis.frozenCount(3, in: 105) == 2)
+    #expect(axis.frozenCount(3, in: 90) == 1)
+    #expect(axis.frozenCount(3, in: 0) == 0)
+    #expect(axis.frozenCount(100, in: 10_000) == 9)
   }
 }

@@ -188,6 +188,24 @@ struct WorkbookProceduresTests {
     #expect(try self.text("B3", model) == nil)
   }
 
+  @Test func commandsFreezeRowsAndColumns() async throws {
+    let model = try await self.run("""
+      (frozen-columns-set! #f 2)
+      (frozen-rows-set! #f 3)
+      (rows-insert! #f 0)
+      (cell-set! #f "A1" (frozen-columns #f))
+      (cell-set! #f "A2" (frozen-rows #f))
+      """)
+    #expect(model.commandError == nil)
+    #expect(model.workbook.sheets[0].layout.frozenColumns == 2)
+    #expect(model.workbook.sheets[0].layout.frozenRows == 4)
+    #expect(try self.input("A1", model) == "2")
+    #expect(try self.input("A2", model) == "4")
+    let failed = try await self.run("(frozen-columns-set! #f -1)")
+    #expect(failed.commandError != nil)
+    #expect(failed.workbook.sheets[0].layout.frozenColumns == 0)
+  }
+
   // MARK: - Styles
 
   @Test func commandsChangeStyles() async throws {
