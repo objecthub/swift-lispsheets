@@ -221,6 +221,15 @@ struct ReorganizingTests {
     }
   }
 
+  @Test func librariesHaveTheNameInTheirSource() {
+    var workbook = Workbook()
+    workbook.libraries = ["(define-library (my lib) (export f))", "(define-library (a))", ""].map {
+      WorkbookLibrary(source: $0)
+    }
+    #expect(workbook.libraries.map { workbook.title(of: .library($0.id)) } ==
+              ["Library (my lib)", "Library (a)", "Library ()"])
+  }
+
   @Test func refusesNames() async throws {
     let model = try await self.makeModel([self.makeSheet("A", [:]), self.makeSheet("B", [:])])
     let version = model.version

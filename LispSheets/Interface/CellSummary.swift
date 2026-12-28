@@ -48,6 +48,8 @@ struct SelectionSummary: View {
   let model: WorkbookModel
   let sheet: SheetID
   let selection: GridSelection
+  /// Is there only space for one number?
+  let isShort: Bool
 
   var body: some View {
     let summary = self.selection.isSingleCell ? CellSummary() :
@@ -56,9 +58,13 @@ struct SelectionSummary: View {
       HStack(spacing: 16) {
         if let average = summary.average {
           Text("Sum \(self.text(summary.sum))")
-          Text("Average \(self.text(average))")
+          if !self.isShort {
+            Text("Average \(self.text(average))")
+          }
         }
-        Text("Count \(summary.count.formatted())")
+        if !self.isShort || summary.average == nil {
+          Text("Count \(summary.count.formatted())")
+        }
       }
       .font(.callout.monospacedDigit())
       .foregroundStyle(.secondary)

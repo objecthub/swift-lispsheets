@@ -569,8 +569,26 @@ final class SidebarDrag {
     let isAbove: Bool
   }
 
-  @ObservationIgnored var item: WorkbookItem? = nil
+  /// The drag that has started last in any window. The item of a cancelled drag stays, and must not
+  /// move when something from another window arrives.
+  private static weak var last: SidebarDrag? = nil
+
+  @ObservationIgnored private var draggedItem: WorkbookItem? = nil
   var target: Target? = nil
+
+  var item: WorkbookItem? {
+    return SidebarDrag.last === self ? self.draggedItem : nil
+  }
+
+  func start(_ item: WorkbookItem) {
+    self.draggedItem = item
+    SidebarDrag.last = self
+  }
+
+  func end() {
+    self.draggedItem = nil
+    self.target = nil
+  }
 }
 
 ///
@@ -607,7 +625,7 @@ private struct SidebarDragging: ViewModifier {
       .onDrop(of: self.isEnabled ? [.lispSheetsItem] : [], delegate: self)
     if self.isEnabled && self.model.workbook.siblings(of: self.item) != nil {
       row.onDrag {
-        self.drag.item = self.item
+        self.drag.start(self.item)
         let provider = NSItemProvider()
         provider.registerDataRepresentation(for: .lispSheetsItem, visibility: .ownProcess) {
           $0(Data(), nil)
@@ -625,7 +643,7 @@ extension SidebarDragging: DropDelegate {
 
   private func target(_ info: DropInfo) -> SidebarDrag.Target? {
     let workbook = self.model.workbook
-    // Something from another window has no item here, or an old one
+    // Something from another window has no item here
     guard let item = self.drag.item, let siblings = workbook.siblings(of: item),
           let index = workbook.dropIndex(of: item, onto: self.item,
                                          isUpperHalf: info.location.y < self.height / 2) else {
@@ -654,8 +672,7 @@ extension SidebarDragging: DropDelegate {
   func performDrop(info: DropInfo) -> Bool {
     let target = self.target(info)
     let item = self.drag.item
-    self.drag.target = nil
-    self.drag.item = nil
+    self.drag.end()
     guard let target, let item else {
       return false
     }

@@ -567,6 +567,7 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   name selects other ones, such as `B3`, `B2:C9`, `B:D`, `3:5` or `Data.B3`.
 - **Sums.** If several cells are selected, the sum and the average of their numbers and the number of
   cells that are not empty are beside the tabs of the sheets, in the format of the first cell.
+  In a narrow window, only the sum is there.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
 - **Commands** run in the visible sheet, or in the one whose initializer or table is visible.

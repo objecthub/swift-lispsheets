@@ -119,6 +119,8 @@ struct WorkbookView: View {
   /// In a small window, the console is smaller than `consoleHeight`
   @State private var visibleConsoleHeight = 180.0
   @State private var consoleInput = ConsoleInput()
+  /// Is there little space for the tabs and the sums beside them?
+  @State private var isTabBarNarrow = false
   @State private var assetDraft = AssetDraft()
   @State private var tableEdits = TableEdits()
   @State private var editedTable: EditedTable? = nil
@@ -523,6 +525,8 @@ struct WorkbookView: View {
       return false
     }
     if self.commit() {
+      // With the grid of another sheet, the text field would keep the focus
+      self.requestFocus(.grid)
       self.select(selection, ofSheet: id)
     }
     return true
@@ -1203,6 +1207,13 @@ struct WorkbookView: View {
 
   private func focusChanged() {
     #if os(macOS)
+    if self.focus == .sidebar, let request = self.focusRequest, request.field == .grid,
+       request.time.duration(to: .now) < .seconds(0.5) {
+      // The sidebar gets the focus when the grid of another sheet disappears
+      self.focusRequest = nil
+      self.focus = .grid
+      return
+    }
     switch self.focus {
       case .grid, .formula, .position, .program, .asset:
         // The inspector belongs to what has the focus
@@ -1593,7 +1604,8 @@ struct WorkbookView: View {
       .disabled(!self.isEditable)
       #if os(macOS)
       if let sheet = self.sheet {
-        SelectionSummary(model: self.model, sheet: sheet.id, selection: self.selection(sheet))
+        SelectionSummary(model: self.model, sheet: sheet.id, selection: self.selection(sheet),
+                         isShort: self.isTabBarNarrow)
           .padding(.trailing, 12)
           // The tabs can scroll
           .layoutPriority(1)
@@ -1601,6 +1613,11 @@ struct WorkbookView: View {
       #endif
     }
     .padding(.vertical, 6)
+    #if os(macOS)
+    .onGeometryChange(for: Bool.self) { $0.size.width < 560 } action: {
+      self.isTabBarNarrow = $0
+    }
+    #endif
   }
 
   private var newSheetName: String {

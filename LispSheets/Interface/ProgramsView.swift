@@ -351,7 +351,8 @@ extension Workbook {
       case .library(let id):
         // The name is part of the source: (define-library (my library) …
         let source = self.libraries.first { $0.id == id }?.source ?? ""
-        let name = source.split(separator: "(", maxSplits: 2).last?.prefix { $0 != ")" }
+        let name = source.split(separator: "(", maxSplits: 2).dropFirst().first?
+          .prefix { $0 != ")" }
         return String(localized: "Library (\(name.map { String($0) } ?? ""))")
       default:
         return part.title
