@@ -328,10 +328,11 @@ struct SheetGrid: View {
   private static let resizeHandleSize: CGFloat = 28
   #endif
 
-  /// How far a handle starts before the border. The slider for freezing is behind the last frozen
-  /// column or row, so its handle is completely before it.
+  /// How far a handle starts before the border. The slider for freezing is on the border of the last
+  /// frozen column or row, so its handle is completely before the slider.
   private func resizeHandleInset(isLastFrozen: Bool) -> CGFloat {
-    return isLastFrozen ? SheetGrid.resizeHandleSize : SheetGrid.resizeHandleSize / 2
+    return isLastFrozen ? SheetGrid.resizeHandleSize + SheetGrid.sliderInset :
+      SheetGrid.resizeHandleSize / 2
   }
 
   /// A handle is on top of the names. On iOS, where it has to be large, only the last selected
@@ -443,11 +444,13 @@ struct SheetGrid: View {
 
   #if os(macOS)
   private static let sliderSize: CGFloat = 8
-  /// Without frozen cells, the slider is at the end of the corner between the names
-  private static let sliderInset: CGFloat = 8
+  /// How far the area for dragging starts before the edge, on which the slider is centered
+  private static let sliderInset: CGFloat = 4
   #else
   private static let sliderSize: CGFloat = 28
-  private static let sliderInset: CGFloat = 16
+  /// Most of the area is behind the edge, so that there is room for the handle that changes the size
+  /// of the last frozen column or row
+  private static let sliderInset: CGFloat = 8
   #endif
 
   /// Returns the number of columns or rows that are frozen in the document. If they do not fit,
@@ -505,7 +508,7 @@ struct SheetGrid: View {
     let edge = axis.offset(of: fixed)
     let dragged = self.freezing.flatMap { $0.kind == kind ? $0.count : nil }
     let count = dragged ?? fixed
-    let inset = count == 0 ? SheetGrid.sliderInset : 0
+    let inset = SheetGrid.sliderInset
     let offset = (isColumn ? self.rowHeaderWidth : SheetGrid.headerHeight) +
       axis.offset(of: count) - inset
     func newCount(_ drag: DragGesture.Value) -> Int {
@@ -533,7 +536,7 @@ struct SheetGrid: View {
     // The slider covers names, which can still be selected
     let tap = SpatialTapGesture().onEnded { tap in
       let distance = (isColumn ? tap.location.x : tap.location.y) - inset
-      if distance < 0 {
+      if fixed == 0 && distance < 0 {
         self.select(GridSelection(self.selection.active, .sheet), false)
       } else {
         self.tap(at: CGPoint(x: isColumn ? edge + distance : 0, y: isColumn ? 0 : edge + distance),
@@ -989,7 +992,7 @@ private struct ResizeHandle: View {
 ///
 private struct FreezeSlider: View {
   let isColumn: Bool
-  /// How far the slider starts before the edge
+  /// How far the view starts before the edge
   let inset: CGFloat
   let isDragged: Bool
 
@@ -997,10 +1000,11 @@ private struct FreezeSlider: View {
 
   var body: some View {
     let isActive = self.isHovered || self.isDragged
-    // It is before the edge without frozen cells, and behind it otherwise
-    let start = max(0, self.inset - 5)
+    let start = self.inset - 2
     Capsule()
-      .fill(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+      .fill(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.tertiary))
+      // The line at the edge must not be visible through it
+      .background(.background, in: Capsule())
       .frame(width: self.isColumn ? 4 : nil, height: self.isColumn ? nil : 4)
       .padding(self.isColumn ? .vertical : .horizontal, 2)
       .padding(self.isColumn ? .leading : .top, start)
