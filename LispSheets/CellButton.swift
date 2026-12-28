@@ -5,6 +5,7 @@
 
 import Foundation
 import LispKit
+import LispKitCS
 
 ///
 /// What the interface knows of a button that a formula has returned. The title is the text of the

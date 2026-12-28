@@ -985,7 +985,11 @@ struct SheetGrid: View {
     }
     .contentShape(Rectangle())
     .gesture(self.selecting(.cells, viewport))
+    #if os(macOS)
     .simultaneousGesture(self.holding(viewport))
+    #else
+    .gesture(self.holding(viewport))
+    #endif
     .onDrop(of: CellDrop.types,
             delegate: CellDrop(viewport: viewport, isEditable: self.isEditable,
                                target: self.$dropTarget, drop: self.drop))
