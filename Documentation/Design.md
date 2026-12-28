@@ -37,7 +37,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Window on macOS](#window-on-macos): both sidebars, Back and Forward | Implemented |
 | Window on macOS: changing tables and assets in the inspector, editing text assets | Implemented |
 | Window on macOS: code editor and console | Implemented |
-| Window on macOS: reordering and renaming | Not implemented |
+| Window on macOS: renaming, moving and duplicating, selecting cells by name, sums | Implemented |
 
 ### Decisions
 
@@ -124,8 +124,8 @@ definitions that all sheets share, and loads other programs by name where it nee
   reads LispKit syntax only and evaluates in the interaction environment.
 - **Sheet initializers** can load programs, too. The definitions are then visible in that sheet
   only.
-- **Renaming** a program does not change `load` calls in other code. A call with an unknown name is
-  reported as an error.
+- **Renaming** a program does not change `load` calls in other code. The app shows where the old name
+  still appears in quotes. A call with an unknown name is reported as an error.
 
 ### Libraries
 
@@ -554,6 +554,19 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   sheet. Definitions stay until the programs run again. An expression can change the workbook like a
   command: in one undo step, and not at all if it fails. The up and down arrow keys bring back
   earlier expressions.
+- **Renaming.** Sheets, tables and programs get a new name in the sidebar, with Rename in the context
+  menu or the Return key, and tables in the inspector, too. All formulas follow, in both syntaxes. The
+  text of programs and of program tables does not change, since the app cannot know what a word means
+  there. The app shows where the old name still appears. The name of a library is part of its source.
+- **Moving.** The user drags sheets, programs and libraries in the sidebar to change their order, and
+  tables within their sheet. Initializers stay first. The order has no effect on what is computed.
+- **Duplicating.** The copy of `Data` is after it and is called `Data_2`. It has the cells, the
+  styles, the initializer and the tables. Its formulas refer to its own cells, except for those that
+  contain the name `Data`, which still means the original.
+- **Selecting cells by name.** The field beside the formula bar shows the selected cells. Another
+  name selects other ones, such as `B3`, `B2:C9`, `B:D`, `3:5` or `Data.B3`.
+- **Sums.** If several cells are selected, the sum and the average of their numbers and the number of
+  cells that are not empty are beside the tabs of the sheets, in the format of the first cell.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
 - **Commands** run in the visible sheet, or in the one whose initializer or table is visible.
@@ -1128,13 +1141,12 @@ The design works around these; small additions to LispKitCS would remove the wor
   say. `WorkbookRun` tracks it from the pending cells that `EngineSheet` hands out and the results it
   gets back.
 - **Renaming a sheet.** `CSFormula.references` finds `Old.A1` but not the table reference
-  `Old.Sales`. Formulas with such references need a second search, and program text is not
-  rewritten.
+  `Old.Sales`. So `NameChange` goes through the tokens of a formula itself.
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app, buttons for
-commands, and the rest of the [window on macOS](#window-on-macos).
+All steps are done, except for editing the records of CSV and SQLite tables in the app and buttons for
+commands.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

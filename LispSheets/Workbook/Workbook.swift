@@ -184,6 +184,27 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
     self.name = name
   }
 
+  /// Returns a copy with new identifiers.
+  func copy(named name: String) -> WorkbookSheet {
+    var copy = WorkbookSheet(name: name)
+    copy.cells = self.cells
+    copy.layout = self.layout
+    copy.styles = self.styles
+    copy.initializer = WorkbookProgram(name: self.initializer.name, syntax: self.initializer.syntax,
+                                       source: self.initializer.source)
+    copy.initializer.unknown = self.initializer.unknown
+    copy.isPopulated = self.isPopulated
+    copy.tables = self.tables.map { table in
+      var new = TableDefinition(name: table.name, columns: table.columns,
+                                invariant: table.invariant, source: table.source)
+      new.unknownSource = table.unknownSource
+      new.unknown = table.unknown
+      return new
+    }
+    copy.unknown = self.unknown
+    return copy
+  }
+
   /// Returns the smallest area around `pos` that is surrounded by empty cells, e.g. for a table. It is
   /// nil if `pos` and its neighbors are empty.
   func region(around pos: CellPosition) -> CellArea? {

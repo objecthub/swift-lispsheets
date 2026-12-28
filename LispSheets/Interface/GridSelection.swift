@@ -41,6 +41,61 @@ nonisolated struct GridSelection: Hashable, Sendable {
     self.end.row = area.rows?.upperBound ?? first.row
   }
 
+  /// The last row that the user can jump to
+  static let maxRow = 1 << 20
+
+  /// Parses what the user types for selecting cells: `B3`, `B2:C9`, whole columns such as `B:D`, or
+  /// whole rows such as `3:5`. The references of formulas work, too, e.g. `$B$3` or `B*`.
+  init?(_ name: String) {
+    let name = name.uppercased().filter { !$0.isWhitespace && $0 != "$" }
+    let parts = name.split(separator: ":", omittingEmptySubsequences: false).map { String($0) }
+    guard 1...2 ~= parts.count, parts.count == 2 || CellPosition(name) != nil ||
+            name.contains("*") else {
+      return nil
+    }
+    let corners = parts.map { part -> (column: Int?, row: Int?) in
+      if let pos = CellPosition(part) {
+        return (pos.column, pos.row)
+      } else if part.hasPrefix("*") {
+        return (nil, CellPosition.row(named: part.dropFirst()))
+      }
+      let part = part.hasSuffix("*") ? part.dropLast() : part[...]
+      return (CellPosition.column(named: part), CellPosition.row(named: part))
+    }
+    func range(_ first: Int?, _ last: Int?) -> ClosedRange<Int>? {
+      guard let first, let last else {
+        return nil
+      }
+      return min(first, last)...max(first, last)
+    }
+    let (first, last) = (corners[0], corners[corners.count - 1])
+    let columns = range(first.column, last.column)
+    let rows = range(first.row, last.row)
+    // `B2:C` is neither a rectangle nor a number of columns
+    guard columns != nil || rows != nil,
+          (columns == nil) == (first.column == nil && last.column == nil),
+          (rows == nil) == (first.row == nil && last.row == nil),
+          rows?.upperBound ?? 0 < GridSelection.maxRow else {
+      return nil
+    }
+    self.init(StyleArea(columns: columns, rows: rows))
+  }
+
+  /// The name that selects the same cells; empty for the whole sheet
+  var name: String {
+    if self.isSingleCell {
+      return self.active.description
+    } else if let area = self.area {
+      return area.description
+    } else if let columns = self.columns {
+      return CellPosition.columnName(columns.lowerBound) + ":" +
+        CellPosition.columnName(columns.upperBound)
+    } else if let rows = self.rows {
+      return "\(rows.lowerBound + 1):\(rows.upperBound + 1)"
+    }
+    return ""
+  }
+
   /// The selected columns; nil if all are selected
   var columns: ClosedRange<Int>? {
     switch self.kind {
@@ -71,6 +126,11 @@ nonisolated struct GridSelection: Hashable, Sendable {
 
   var styleArea: StyleArea {
     return StyleArea(columns: self.columns, rows: self.rows)
+  }
+
+  /// The cell at the top left
+  var first: CellPosition {
+    return CellPosition(column: self.columns?.lowerBound ?? 0, row: self.rows?.lowerBound ?? 0)
   }
 
   /// The last column and row that the grid needs for showing both ends

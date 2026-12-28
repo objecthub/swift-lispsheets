@@ -192,7 +192,7 @@ struct AssetTests {
     let table = try #require(model.workbook.sheets[0].tables.first?.id)
     await model.waitUntilIdle()
     let original = model.workbook
-    var uses: [AssetUse] = []
+    var uses: [NameUse] = []
     try self.step {
       uses = try model.moveAsset(at: "a.txt", to: "Texts/b.md")
     }

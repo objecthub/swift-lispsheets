@@ -54,7 +54,7 @@ struct AssetsView: View {
   @State private var importsFiles = false
   @State private var commands = AssetCommands()
   /// Where the old name of a renamed asset is still mentioned
-  @State private var leftUses: [AssetUse] = []
+  @State private var leftUses: [NameUse] = []
 
   var body: some View {
     let assets = self.model.workbook.assets
@@ -372,8 +372,8 @@ struct AssetsView: View {
       if self.renamedID == node.id {
         HStack(spacing: AssetsView.spacing) {
           self.icon(node)
-          AssetNameField(name: node.name, isFolder: node.isFolder,
-                         isSelected: self.selectedID == node.id, focus: self.$focus) { name in
+          ItemNameField(name: node.name, hasExtension: !node.isFolder,
+                        isSelected: self.selectedID == node.id, focus: self.$focus) { name in
             self.finishRenaming(node, name)
           }
         }
@@ -848,12 +848,12 @@ private enum AssetItem: Identifiable {
 }
 
 ///
-/// The text field for the name of a file or folder in the list. The Return key and a click
-/// elsewhere change the name, and the Escape key cancels this.
+/// The text field for a name in the list of the assets or in the sidebar. The Return key and a
+/// click elsewhere change the name, and the Escape key cancels this.
 ///
-private struct AssetNameField: View {
+struct ItemNameField: View {
   @State var name: String
-  let isFolder: Bool
+  let hasExtension: Bool
   let isSelected: Bool
   @FocusState.Binding var focus: WorkbookView.Field?
   let finish: (String?) -> Void
@@ -873,7 +873,7 @@ private struct AssetNameField: View {
       .textInputAutocapitalization(.never)
       #endif
       .focused(self.$isFocused)
-      .focused(self.$focus, equals: .assetName)
+      .focused(self.$focus, equals: .itemName)
       .onSubmit {
         self.end(self.name)
       }
@@ -920,7 +920,7 @@ private struct AssetNameField: View {
 
   /// Selects the name without its extension.
   private func selectName() {
-    let base = self.isFolder ? self.name : (self.name as NSString).deletingPathExtension
+    let base = self.hasExtension ? (self.name as NSString).deletingPathExtension : self.name
     Task {
       // macOS selects the whole text when the field gets the focus
       if self.name.hasPrefix(base) {
@@ -949,7 +949,7 @@ struct AssetDetails: View {
   private static let maxCount = 200
 
   /// Nil until they are known
-  @State private var uses: [AssetUse]? = nil
+  @State private var uses: [NameUse]? = nil
 
   /// The functions of this view must not capture the workbook. Otherwise, SwiftUI compares all
   /// cells with the previous ones after each edit.
@@ -1103,7 +1103,7 @@ struct AssetIcon: View {
 extension Workbook {
 
   /// Describes the place for the user.
-  func title(of use: AssetUse) -> String {
+  func title(of use: NameUse) -> String {
     let table = { (sheet: SheetID, table: TableID) -> String in
       let sheet = self[sheet: sheet]
       let table = sheet?.tables.first { $0.id == table }

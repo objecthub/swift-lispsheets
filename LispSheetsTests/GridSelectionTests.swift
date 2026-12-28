@@ -29,6 +29,22 @@ struct GridSelectionTests {
     #expect(try selection.last == self.position("C5"))
   }
 
+  @Test func parsesNames() throws {
+    func name(_ text: String) -> String? {
+      return GridSelection(text).map(\.name)
+    }
+    #expect(name("b3") == "B3" && name(" $B$3 ") == "B3" && name("B3:B3") == "B3")
+    #expect(name("C9:B2") == "B2:C9")
+    #expect(name("d:b") == "B:D" && name("B*") == "B:B" && name("B*:D*") == "B:D")
+    #expect(name("3:5") == "3:5" && name("*3") == "3:3" && name("*5:*3") == "3:5")
+    for text in ["", "B", "3", "B2:", "B2:C", "B:3", "*", "A0", "B2:C3:D4", "ABCD1", "Sales"] {
+      #expect(name(text) == nil)
+    }
+    #expect(name("A9999999999") == nil)
+    #expect(GridSelection(try self.position("C3"), .sheet).name == "")
+    #expect(GridSelection(try self.position("C3"), .columns).name == "C:C")
+  }
+
   @Test func selectsColumnsRowsAndTheSheet() throws {
     let pos = try self.position("C3")
     let column = GridSelection(pos, .columns)

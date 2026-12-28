@@ -69,6 +69,8 @@ final class WorkbookModel {
     case unknownCommand(String)
     case programIsWriting
     case changedDuringRun
+    case invalidProgramName(String)
+    case duplicateProgramName(String)
     case tooManyCells
     case noResult(CellPosition)
     case noFormatting
@@ -113,6 +115,10 @@ final class WorkbookModel {
         case .changedDuringRun:
           return "The workbook was changed while the program was running, so the changes of the " +
             "program were discarded."
+        case .invalidProgramName(let name):
+          return "“\(name)” cannot be the name of a program."
+        case .duplicateProgramName(let name):
+          return "The workbook already has a program “\(name)”."
         case .tooManyCells:
           return "These are too many cells. Select whole columns or rows instead."
         case .noResult(let pos):
@@ -303,6 +309,10 @@ final class WorkbookModel {
   /// Formulas that the user stopped
   private var stopped: [SheetID: Set<CellPosition>] = [:]
 
+  /// Where the old name of a sheet, a table or a program is still mentioned after it was renamed.
+  /// The interface shows this and then removes it.
+  var leftUses: [NameUse] = []
+
   /// Tells apart the models of open workbooks, e.g. when the user drags an asset
   let id = UUID()
 
@@ -339,8 +349,8 @@ final class WorkbookModel {
   /// The keys of assets whose data changed in the document but not yet in the engine
   @ObservationIgnored private var editedAssets: Set<String> = []
 
-  /// Were sheets added to or removed from the document, but not yet in the engine?
-  @ObservationIgnored private var hasNewSheets = false
+  /// Were sheets added, removed, renamed or moved in the document, but not yet in the engine?
+  @ObservationIgnored private var hasChangedSheets = false
 
   /// Sheets whose initializer has run and whose procedure `populate` runs next
   @ObservationIgnored private var unpopulated: [SheetID] = []
@@ -524,8 +534,8 @@ final class WorkbookModel {
   /// The document before or after a change of more than some cells. The states show the last
   /// results until the formulas are computed again.
   private struct Revision {
-    let workbook: Workbook
-    let states: [SheetID: [CellPosition: CellState]]
+    var workbook: Workbook
+    var states: [SheetID: [CellPosition: CellState]]
   }
 
   private var revision: Revision {
@@ -589,8 +599,14 @@ final class WorkbookModel {
       // The cells may be somewhere else now
       self.cut = nil
     }
+    // The order of programs and libraries has no effect
     self.needsRun = self.needsRun || new.initializer != old.initializer ||
-      new.programs != old.programs || new.libraries != old.libraries
+      new.programs != old.programs && Set(new.programs) != Set(old.programs) ||
+      new.libraries != old.libraries && Set(new.libraries) != Set(old.libraries)
+    if new.sheets.map(\.id) != old.sheets.map(\.id) ||
+        new.sheets.map(\.name) != old.sheets.map(\.name) {
+      self.hasChangedSheets = true
+    }
     var editedAssets: Set<String> = []
     if new.assets != old.assets {
       editedAssets = self.assets.update(from: old.assets, to: new.assets)
@@ -609,7 +625,6 @@ final class WorkbookModel {
           self.editedTables.insert(sheet.id)
         }
       } else {
-        self.hasNewSheets = true
         self.states[sheet.id] = [:]
       }
       // Formulas that refer to a changed asset are computed again
@@ -626,7 +641,6 @@ final class WorkbookModel {
       }
     }
     for sheet in old.sheets where new[sheet: sheet.id] == nil {
-      self.hasNewSheets = true
       self.states[sheet.id] = nil
       self.stopped[sheet.id] = nil
       self.edited[sheet.id] = nil
@@ -671,6 +685,26 @@ final class WorkbookModel {
 
   func state(of pos: CellPosition, sheet id: SheetID) -> CellState? {
     return self.states[id]?[pos]
+  }
+
+  /// Returns what the selected cells contain.
+  func summary(of selection: GridSelection, sheet id: SheetID) -> CellSummary {
+    var summary = CellSummary()
+    let states = self.states[id] ?? [:]
+    if let area = selection.area, let count = selection.styleArea.count, count < states.count {
+      for row in area.rows {
+        for column in area.columns {
+          if let state = states[CellPosition(column: column, row: row)] {
+            summary.add(state)
+          }
+        }
+      }
+    } else {
+      for (pos, state) in states where selection.contains(pos) {
+        summary.add(state)
+      }
+    }
+    return summary
   }
 
   func status(of pos: CellPosition, sheet id: SheetID) -> Status {
@@ -1290,14 +1324,135 @@ final class WorkbookModel {
   /// Adds a sheet. If the programs of the workbook have run, the initializer of the sheet runs
   /// next.
   func addSheet(_ sheet: WorkbookSheet) throws {
-    guard !sheet.name.allSatisfy(\.isWhitespace) else {
-      throw ModelError.invalidSheetName(sheet.name)
-    }
-    guard !self.workbook.sheets.contains(where: { $0.name == sheet.name }) else {
-      throw ModelError.duplicateSheetName(sheet.name)
-    }
+    try self.checkSheetName(sheet.name)
     self.change("Add Sheet") { workbook in
       workbook.sheets.append(sheet)
+    }
+  }
+
+  private func checkSheetName(_ name: String) throws {
+    guard !name.allSatisfy(\.isWhitespace) else {
+      throw ModelError.invalidSheetName(name)
+    }
+    guard !self.workbook.sheets.contains(where: { $0.name == name }) else {
+      throw ModelError.duplicateSheetName(name)
+    }
+  }
+
+  /// Adds a copy of a sheet after it. The formulas of the copy refer to its own cells, except where
+  /// they contain the name of the sheet. Returns the identifier of the copy.
+  @discardableResult
+  func duplicateSheet(_ id: SheetID) throws -> SheetID {
+    let index = try self.index(of: id)
+    for part in WorkbookBundle.Part.all(ofSheet: id) {
+      try self.checkUndamaged(part)
+    }
+    let sheets = self.workbook.sheets
+    // `Data_2` needs no quotes in formulas
+    let base = sheets[index].name.replacing(#/_[0-9]+$/#, with: "")
+    var number = 2
+    while sheets.contains(where: { $0.name == "\(base)_\(number)" }) {
+      number += 1
+    }
+    let copy = sheets[index].copy(named: "\(base)_\(number)")
+    var revision = self.revision
+    revision.workbook.sheets.insert(copy, at: index + 1)
+    // They are visible until the formulas are computed
+    revision.states[copy.id] = self.states[id]
+    self.change("Duplicate Sheet", to: revision)
+    return copy.id
+  }
+
+  /// Renames a sheet, a table or a program. Formulas follow, but the text of programs stays as it
+  /// is (see `leftUses`).
+  func rename(_ item: WorkbookItem, to name: String) throws {
+    switch item {
+      case .sheet(let id):
+        try self.renameSheet(id, to: name)
+      case .table(let id, let sheet):
+        guard var table = self.workbook[sheet: sheet]?.tables.first(where: { $0.id == id }) else {
+          throw ModelError.unknownTable
+        }
+        table.name = name
+        try self.setTable(table, ofSheet: sheet)
+      case .code(.program(let id)):
+        try self.renameProgram(id, to: name)
+      case .code, .asset:
+        break
+    }
+  }
+
+  private func renameSheet(_ id: SheetID, to name: String) throws {
+    let index = try self.index(of: id)
+    try self.checkUndamaged(.sheet(id))
+    let old = self.workbook.sheets[index].name
+    guard name != old else {
+      return
+    }
+    try self.checkSheetName(name)
+    let change = NameChange(kind: .sheet, old: old, new: name)
+    self.change("Rename Sheet") { workbook in
+      workbook.sheets[index].name = name
+      workbook.renameUses(change)
+    }
+    self.findUses(after: change)
+  }
+
+  private func renameProgram(_ id: ProgramID, to name: String) throws {
+    guard let index = self.workbook.programs.firstIndex(where: { $0.id == id }) else {
+      return
+    }
+    try self.checkUndamaged(.program(id))
+    let old = self.workbook.programs[index].name
+    guard name != old else {
+      return
+    }
+    guard !name.allSatisfy(\.isWhitespace) else {
+      throw ModelError.invalidProgramName(name)
+    }
+    guard !self.workbook.programs.contains(where: { $0.name == name }) else {
+      throw ModelError.duplicateProgramName(name)
+    }
+    self.change("Rename Program") { workbook in
+      workbook.programs[index].name = name
+    }
+    // As in (load "Rates")
+    self.leftUses = self.workbook.programs(where: { $0.contains("\"\(old)\"") }) {
+      try? self.assets.data(ofAsset: $0)
+    }.map { .code($0) }
+  }
+
+  private func findUses(after change: NameChange) {
+    self.leftUses = self.workbook.uses(after: change) { try? self.assets.data(ofAsset: $0) }
+  }
+
+  /// Moves a sheet, a table, a program or a library before the one that is now at position `index`
+  /// among its siblings, or to the end.
+  func move(_ item: WorkbookItem, to index: Int) {
+    guard let siblings = self.workbook.siblings(of: item),
+          let position = siblings.firstIndex(of: item), 0...siblings.count ~= index,
+          index != position && index != position + 1 else {
+      return
+    }
+    func move<Element>(_ elements: inout [Element]) {
+      let element = elements.remove(at: position)
+      elements.insert(element, at: index > position ? index - 1 : index)
+    }
+    switch item {
+      case .sheet:
+        self.change("Move Sheet") { move(&$0.sheets) }
+      case .table(_, let sheet):
+        self.change("Move Table") { workbook in
+          if let sheet = workbook.sheets.firstIndex(where: { $0.id == sheet }) {
+            move(&workbook.sheets[sheet].tables)
+          }
+        }
+      case .code(.program):
+        self.change("Move Program") { move(&$0.programs) }
+      case .code(.library):
+        self.change("Move Library") { move(&$0.libraries) }
+      case .code, .asset:
+        break
     }
   }
 
@@ -1325,7 +1480,8 @@ final class WorkbookModel {
     }
   }
 
-  /// Replaces the definition of the table that has the identifier of `table`.
+  /// Replaces the definition of the table that has the identifier of `table`. If it has a new name,
+  /// formulas follow.
   func setTable(_ table: TableDefinition, ofSheet id: SheetID) throws {
     let index = try self.checkTable(table, sheet: id)
     guard let position = self.workbook.sheets[index].tables.firstIndex(where: {
@@ -1333,11 +1489,20 @@ final class WorkbookModel {
     }) else {
       throw ModelError.unknownTable
     }
-    guard self.workbook.sheets[index].tables[position] != table else {
+    let old = self.workbook.sheets[index].tables[position]
+    guard old != table else {
       return
     }
-    self.change("Edit Table") { workbook in
+    let change = old.name == table.name ? nil : NameChange(
+      kind: .table(sheet: self.workbook.sheets[index].name), old: old.name, new: table.name)
+    self.change(change == nil ? "Edit Table" : "Rename Table") { workbook in
       workbook.sheets[index].tables[position] = table
+      if let change {
+        workbook.renameUses(change)
+      }
+    }
+    if let change {
+      self.findUses(after: change)
     }
   }
 
@@ -1700,7 +1865,7 @@ final class WorkbookModel {
   /// Formulas and tables get the new names, but the text of programs stays as it is. Returns where
   /// the old names are still mentioned.
   @discardableResult
-  func moveAsset(at path: String, to newPath: String) throws -> [AssetUse] {
+  func moveAsset(at path: String, to newPath: String) throws -> [NameUse] {
     let newPath = newPath.precomposedStringWithCanonicalMapping
     try self.keepLiveAssets(at: path)
     var workbook = self.workbook
@@ -1822,7 +1987,7 @@ final class WorkbookModel {
   }
 
   /// Returns where the workbook uses assets (see `Workbook.uses`).
-  func uses(ofAssets names: [String]) -> [AssetUse] {
+  func uses(ofAssets names: [String]) -> [NameUse] {
     return self.workbook.uses(ofAssets: names) { try? self.assets.data(ofAsset: $0) }
   }
 
@@ -2006,7 +2171,7 @@ final class WorkbookModel {
     self.edited = [:]
     self.editedTables = []
     self.editedAssets = []
-    self.hasNewSheets = false
+    self.hasChangedSheets = false
   }
 
   /// Transfers changed sheets, edited cells and changed tables to the engine if it is free. If
@@ -2017,7 +2182,7 @@ final class WorkbookModel {
     }
     let refreshesTables = self.workbook.settings.tableRefresh == .automatic
     guard self.activity == .idle, let engine = self.engine,
-          self.hasNewSheets || !self.edited.isEmpty || !self.editedTables.isEmpty ||
+          self.hasChangedSheets || !self.edited.isEmpty || !self.editedTables.isEmpty ||
             !self.editedAssets.isEmpty || engine.refreshesTables != refreshesTables else {
       return
     }
@@ -2028,11 +2193,13 @@ final class WorkbookModel {
       }
     }
     var added: [EngineSheet] = []
-    if self.hasNewSheets {
-      self.hasNewSheets = false
-      for sheet in engine.sheets where self.workbook[sheet: sheet.id] == nil {
-        engine.removeSheet(sheet.id)
+    if self.hasChangedSheets {
+      self.hasChangedSheets = false
+      let removed = engine.sheets.map(\.id).filter { self.workbook[sheet: $0] == nil }
+      for id in removed {
+        engine.removeSheet(id)
       }
+      let isRenamed = engine.renameSheets(like: self.workbook.sheets)
       for sheet in self.workbook.sheets where engine.sheet(sheet.id) == nil {
         do {
           added.append(try engine.addSheet(sheet))
@@ -2040,9 +2207,12 @@ final class WorkbookModel {
           self.loadError = error.localizedDescription
         }
       }
-      // Formulas may have failed because there was no sheet of this name
-      engine.invalidateFormulas()
-      engine.invalidateTables { $0.dependsOnWorkbook }
+      engine.sortSheets(like: self.workbook.sheets)
+      if !removed.isEmpty || !added.isEmpty || isRenamed {
+        // Formulas may have failed because there was no sheet of this name
+        engine.invalidateFormulas()
+        engine.invalidateTables { $0.dependsOnWorkbook }
+      }
     }
     for id in self.editedTables {
       engine.setTables(self.workbook[sheet: id]?.tables ?? [], ofSheet: id)

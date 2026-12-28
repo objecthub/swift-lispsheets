@@ -19,7 +19,7 @@ final class AssetCommands {
   @ObservationIgnored private var replaced: String? = nil
   fileprivate var exported: AssetExport? = nil
   /// What the user wants to delete although it is used
-  fileprivate var deleted: (node: AssetNode, uses: [AssetUse])? = nil
+  fileprivate var deleted: (node: AssetNode, uses: [NameUse])? = nil
   var error: String? = nil
 
   func chooseReplacement(of node: AssetNode) {
@@ -138,7 +138,7 @@ extension View {
 extension Workbook {
 
   /// Lists some of the places for the user.
-  func summary(_ uses: [AssetUse]) -> String {
+  func summary(_ uses: [NameUse]) -> String {
     let titles = uses.prefix(10).map { self.title(of: $0) }.joined(separator: ", ")
     return titles + (uses.count > 10 ? ", …" : "")
   }

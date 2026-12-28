@@ -14,6 +14,9 @@ nonisolated extension UTType {
 
   /// An asset that is dragged within the list of the assets
   static let lispSheetsAsset = UTType(exportedAs: "net.objecthub.lispsheets.asset")
+
+  /// A sheet, a table, a program or a library that is dragged within the sidebar
+  static let lispSheetsItem = UTType(exportedAs: "net.objecthub.lispsheets.item")
 }
 
 ///

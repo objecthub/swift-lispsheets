@@ -49,6 +49,16 @@
 				<string>public.item</string>
 			</array>
 		</dict>
+		<dict>
+			<key>UTTypeIdentifier</key>
+			<string>net.objecthub.lispsheets.item</string>
+			<key>UTTypeDescription</key>
+			<string>LispSheets Workbook Item</string>
+			<key>UTTypeConformsTo</key>
+			<array>
+				<string>public.data</string>
+			</array>
+		</dict>
 	</array>
 </dict>
 </plist>
