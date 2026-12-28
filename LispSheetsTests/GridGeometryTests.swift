@@ -127,6 +127,9 @@ struct GridGeometryTests {
               CellPosition(column: 1, row: 0))
     #expect(viewport.position(atContent: CGPoint(x: 500, y: 130)) ==
               CellPosition(column: 5, row: 5))
+    // Frozen cells are where the view shows them, and all others where they are in the content
+    #expect(viewport.point(atContent: CGPoint(x: 500, y: 130)) == CGPoint(x: 500, y: 130))
+    #expect(viewport.point(atContent: CGPoint(x: 310, y: 105)) == CGPoint(x: 10, y: 5))
   }
 
   @Test func scrollsBesideFrozenCells() {

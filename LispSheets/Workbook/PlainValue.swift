@@ -76,7 +76,7 @@ final class ValueFormatter {
     switch (value, format.kind) {
       case (.date(let date), .date):
         return self.text(date, format, locale)
-      case (.date, _), (_, .date), (.otherNumber, _):
+      case (.date, _), (_, .date), (_, .checkbox), (.otherNumber, _):
         return nil
       case (.integer(let number), _):
         // Other numbers are converted to `Double`, which cannot represent all integers
@@ -136,7 +136,7 @@ final class ValueFormatter {
         if let currency = format.currency {
           formatter.currencyCode = currency
         }
-      case .number, .date:
+      case .number, .date, .checkbox:
         formatter.numberStyle = .decimal
     }
     formatter.roundingMode = .halfUp

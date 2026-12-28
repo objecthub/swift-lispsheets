@@ -223,6 +223,8 @@ final class WorkbookModel {
   private struct WaitingEdit {
     let contents: [CellPosition: CellContent?]
     let sheet: SheetID
+    /// The name of the undo step, unless the cells become empty
+    let name: String
   }
 
   /// Cells that were cut. They stay where they are until they are pasted.
@@ -686,6 +688,7 @@ final class WorkbookModel {
         if state?.isPending ?? false, let previous = previous(pos) {
           state?.text = previous.text
           state?.value = previous.value
+          state?.boolean = previous.boolean
           state?.image = previous.image
           state?.button = previous.button
           state?.error = previous.error
@@ -783,10 +786,166 @@ final class WorkbookModel {
     try self.setContents(contents, sheet: id)
   }
 
+  /// Returns what a cell contains, including what the user has entered while a change handler is
+  /// running.
+  private func content(at pos: CellPosition, sheet id: SheetID) -> CellContent? {
+    if let content = self.waitingContent(at: pos, sheet: id) {
+      return content
+    }
+    return self.workbook[sheet: id]?.cells[pos]?.content
+  }
+
+  /// Returns the contents of the cells in `selection` that are not empty, also of those that the
+  /// user has entered while a change handler is running.
+  private func contents(of selection: GridSelection,
+                        sheet id: SheetID) -> [CellPosition: CellContent] {
+    var contents: [CellPosition: CellContent] = [:]
+    for (pos, cell) in self.workbook[sheet: id]?.cells ?? [:] where selection.contains(pos) {
+      contents[pos] = cell.content
+    }
+    for edit in self.waitingEdits where edit.sheet == id {
+      for (pos, content) in edit.contents where selection.contains(pos) {
+        contents[pos] = content
+      }
+    }
+    return contents
+  }
+
+  // MARK: - Checkboxes
+
+  /// What a cell with the format for checkboxes contains
+  nonisolated enum Checkbox: Hashable, Sendable {
+    /// A boolean, which the user can change
+    case value(Bool)
+    /// A formula with a boolean as its result
+    case formula
+    /// Nothing, so there is no checkbox yet
+    case empty
+  }
+
+  /// Returns nil if the cell does not have the format, or if it contains something else.
+  func checkbox(at pos: CellPosition, sheet id: SheetID) -> Checkbox? {
+    guard self.hasCheckboxFormat(pos, sheet: id) else {
+      return nil
+    }
+    switch self.content(at: pos, sheet: id) {
+      case nil:
+        return .empty
+      case .value(let value, _):
+        return value.boolean.map { .value($0) }
+      case .formula:
+        let state = self.state(of: pos, sheet: id)
+        return state?.boolean != nil && state?.error == nil ? .formula : nil
+      case .unavailable:
+        return nil
+    }
+  }
+
+  private func hasCheckboxFormat(_ pos: CellPosition, sheet id: SheetID) -> Bool {
+    return self.workbook[sheet: id]?
+      .effectiveStyle(at: pos, workbookStyle: self.workbook.settings.style)
+      .format?.kind == .checkbox
+  }
+
+  /// Changes the checkbox in the active cell of `selection`; an empty cell gets a checked one. All
+  /// other checkboxes in the selection get the same value. This is an edit like typing the value.
+  func toggleCheckboxes(in selection: GridSelection, sheet id: SheetID) throws {
+    let isOn: Bool
+    switch self.checkbox(at: selection.active, sheet: id) {
+      case .value(let value):
+        isOn = !value
+      case .empty:
+        isOn = true
+      case .formula, nil:
+        return
+    }
+    let content = CellContent.value(CellValue(isOn))
+    var contents: [CellPosition: CellContent?] = [selection.active: content]
+    if !selection.isSingleCell {
+      for (pos, old) in self.contents(of: selection, sheet: id) {
+        if case .value(let value, _) = old, let boolean = value.boolean, boolean != isOn,
+           self.hasCheckboxFormat(pos, sheet: id) {
+          contents[pos] = content
+        }
+      }
+    }
+    try self.setContents(contents, sheet: id, contents.count == 1 ? "Change Checkbox" :
+                           "Change Checkboxes")
+  }
+
+  /// Gives the cells in `area` the format for checkboxes, and puts unchecked ones into the empty
+  /// cells, as one undo step. Whole columns and rows have no end, so they only get the format.
+  func insertCheckboxes(in area: StyleArea, ofSheet id: SheetID) async throws {
+    guard let columns = area.columns, let rows = area.rows else {
+      try self.changeStyles(in: area, ofSheet: id) { $0.format = ValueFormat(.checkbox) }
+      return
+    }
+    try self.checkSize(of: area)
+    try await self.whenFree {
+      try self.checkUndamaged(.sheet(id))
+      let sheet = self.workbook.sheets[try self.index(of: id)]
+      let merged = sheet.layout.mergedAreas
+      var cells: [CellPosition: Cell] = [:]
+      var contents: [CellPosition: CellContent?] = [:]
+      for row in rows {
+        for column in columns {
+          let pos = CellPosition(column: column, row: row)
+          guard !merged.isCovered(pos) else {
+            continue
+          }
+          let old = sheet.cells[pos]
+          var cell = old ?? Cell()
+          var style = cell.style ?? CellStyle()
+          style.format = ValueFormat(.checkbox)
+          cell.style = style
+          if cell.content == nil {
+            cell.content = .value(CellValue(false))
+            contents[pos] = cell.content
+          }
+          if cell != old {
+            cells[pos] = cell
+          }
+        }
+      }
+      guard !cells.isEmpty else {
+        return
+      }
+      let actionName = "Insert Checkboxes"
+      let callsHandlers = contents.keys.contains { self.canCallHandlers($0, sheet: id) }
+      self.replaceCells([id: cells], actionName,
+                        edit: callsHandlers ? Edit([id: contents], actionName: actionName,
+                                                   previous: self.revision) : nil)
+    }
+  }
+
+  // MARK: - Text that looks like a value
+
+  /// Does the selection contain text that would be another value without an apostrophe?
+  func hasTextLikeValues(in selection: GridSelection, sheet id: SheetID) -> Bool {
+    let states = self.states[id] ?? [:]
+    if selection.isSingleCell {
+      return states[selection.active]?.looksLikeValue ?? false
+    }
+    return states.contains { $0.value.looksLikeValue && selection.contains($0.key) }
+  }
+
+  /// Replaces such text by the value, as if the user had typed it without an apostrophe.
+  func convertText(in selection: GridSelection, sheet id: SheetID) throws {
+    var contents: [CellPosition: CellContent?] = [:]
+    for (pos, content) in self.contents(of: selection, sheet: id) {
+      if case .value(let value, _) = content, value.looksLikeValue, let text = value.string {
+        contents[pos] = try CellContent(input: text)
+      }
+    }
+    try self.setContents(contents, sheet: id, "Convert to Value")
+  }
+
   /// Changes the contents of cells for the user, as one undo step. If a program has added change
   /// handlers for the cells, they run next. While a change handler is running, the edit is only
   /// shown; the document gets it afterwards.
-  private func setContents(_ contents: [CellPosition: CellContent?], sheet id: SheetID) throws {
+  private func setContents(_ contents: [CellPosition: CellContent?],
+                           sheet id: SheetID,
+                           _ name: String = "Edit Cell") throws {
     let index = try self.index(of: id)
     try self.checkUndamaged(.sheet(id))
     let old = self.workbook.sheets[index].cells
@@ -798,7 +957,7 @@ final class WorkbookModel {
       return
     }
     if self.isRunningHandler {
-      self.waitingEdits.append(WaitingEdit(contents: contents, sheet: id))
+      self.waitingEdits.append(WaitingEdit(contents: contents, sheet: id, name: name))
       for (pos, content) in contents {
         self.states[id, default: [:]][pos] = content.map { WorkbookModel.preliminaryState(of: $0) }
       }
@@ -809,7 +968,7 @@ final class WorkbookModel {
       throw ModelError.programIsWriting
     }
     let isClearing = contents.values.allSatisfy { $0 == nil }
-    let actionName = !isClearing ? "Edit Cell" : contents.count == 1 ? "Clear Cell" : "Clear Cells"
+    let actionName = !isClearing ? name : contents.count == 1 ? "Clear Cell" : "Clear Cells"
     var edit: Edit? = nil
     if contents.keys.contains(where: { self.canCallHandlers($0, sheet: id) }) {
       edit = Edit([id: contents], actionName: actionName, previous: self.revision)
@@ -860,7 +1019,8 @@ final class WorkbookModel {
         states[pos] = self.states[id]?[pos]
       }
       self.showEdited(cells.keys, sheet: sheet) {
-        CellState(text: states[$0]?.text ?? "", value: states[$0]?.value, image: states[$0]?.image,
+        CellState(text: states[$0]?.text ?? "", value: states[$0]?.value,
+                  boolean: states[$0]?.boolean, image: states[$0]?.image,
                   button: states[$0]?.button)
       }
     }
@@ -1442,7 +1602,8 @@ final class WorkbookModel {
     switch content {
       case .value(let value, _):
         return CellState(text: String(value.text.prefix(CellState.maxLength)),
-                         value: PlainValue(value))
+                         value: PlainValue(value), boolean: value.boolean,
+                         looksLikeValue: value.looksLikeValue)
       case .unavailable:
         return CellState(error: CellContent.unavailableMessage)
       case .formula:
@@ -2443,7 +2604,7 @@ final class WorkbookModel {
     } else if !self.waitingEdits.isEmpty {
       let edit = self.waitingEdits.removeFirst()
       // It fails if the sheet was deleted meanwhile
-      try? self.setContents(edit.contents, sheet: edit.sheet)
+      try? self.setContents(edit.contents, sheet: edit.sheet, edit.name)
     } else if !self.waiting.isEmpty {
       self.waiting.removeFirst()()
     } else {

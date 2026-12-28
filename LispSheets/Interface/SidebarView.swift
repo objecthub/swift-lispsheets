@@ -28,6 +28,7 @@ enum WorkbookAction {
   case deleteCode(WorkbookBundle.Part)
   case insertImage
   case insertButton
+  case insertCheckboxes
 }
 
 ///

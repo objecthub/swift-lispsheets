@@ -449,12 +449,14 @@ nonisolated final class EngineSheet: CSSheet {
         return nil
       case .value(let value, _):
         let expr = self.expr(value)
-        return CellState(text: self.display(expr, .cs), value: PlainValue(expr))
+        return CellState(text: self.display(expr, .cs), value: PlainValue(expr),
+                         boolean: value.boolean, looksLikeValue: value.looksLikeValue)
       case .unavailable(let error):
         return CellState(error: error.message)
       case .formula(_, .none):
         return CellState(text: previous?.text ?? "",
                          value: previous?.value,
+                         boolean: previous?.boolean,
                          image: previous?.image,
                          button: previous?.button,
                          dependencies: previous?.dependencies ?? [],
@@ -470,6 +472,7 @@ nonisolated final class EngineSheet: CSSheet {
         }
         return CellState(text: result.value.map { self.display($0, formula.syntax) } ?? "",
                          value: result.value.flatMap { PlainValue($0) },
+                         boolean: result.value.flatMap { $0.boolean },
                          result: result.value.flatMap { EngineSheet.copy(of: $0) },
                          error: result.error?.message,
                          dependencies: result.dependencies.map(\.description))
@@ -532,6 +535,12 @@ nonisolated struct CellState: Hashable, Sendable {
 
   /// The value if a format can apply to it
   var value: PlainValue? = nil
+
+  /// The value if it is a boolean, which can be shown as a checkbox
+  var boolean: Bool? = nil
+
+  /// Is the value text that would be another value without an apostrophe? Not for formulas.
+  var looksLikeValue = false
 
   /// The image that the cell shows instead of the text, which is empty in this case. While
   /// `isPending` is true, this is the last known one.

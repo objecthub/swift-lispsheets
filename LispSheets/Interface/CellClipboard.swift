@@ -141,6 +141,9 @@ enum CellAction {
   case paste(CellClip.Part)
   case insertImage
   case insertButton
+  case insertCheckboxes
+  /// Replaces text that looks like a value by the value
+  case convertText
   case clear
   case merge(MergeDirection)
   case unmerge
@@ -157,6 +160,9 @@ struct CellMenu: View {
   let hasCut: Bool
   let mergeDirections: [MergeDirection]
   let canUnmerge: Bool
+  /// Is there text that looks like a value? It is called only when the menu opens, since this can
+  /// take time for whole columns.
+  let hasTextLikeValues: () -> Bool
   let perform: (CellAction) -> Void
 
   var body: some View {
@@ -186,7 +192,15 @@ struct CellMenu: View {
       Button("Insert Button…", systemImage: "button.horizontal") {
         self.perform(.insertButton)
       }
+      Button("Insert Checkboxes", systemImage: "checkmark.square") {
+        self.perform(.insertCheckboxes)
+      }
       Divider()
+      if self.hasTextLikeValues() {
+        Button("Convert to Value", systemImage: "textformat.123") {
+          self.perform(.convertText)
+        }
+      }
       Button("Clear Cells", systemImage: "delete.left") {
         self.perform(.clear)
       }
@@ -320,6 +334,10 @@ struct InsertCommands: Commands {
     CommandMenu("Insert") {
       Button("Image…") {
         self.cellAction?(.insertImage)
+      }
+      .disabled(self.cellAction == nil)
+      Button("Checkboxes") {
+        self.cellAction?(.insertCheckboxes)
       }
       .disabled(self.cellAction == nil)
     }

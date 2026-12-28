@@ -1459,6 +1459,9 @@ nonisolated struct ProtoValueFormat: Sendable {
     case scientific // = 2
     case currency // = 3
     case date // = 4
+
+    /// Shows booleans as checkboxes
+    case checkbox // = 5
     case UNRECOGNIZED(Int)
 
     init() {
@@ -1472,6 +1475,7 @@ nonisolated struct ProtoValueFormat: Sendable {
       case 2: self = .scientific
       case 3: self = .currency
       case 4: self = .date
+      case 5: self = .checkbox
       default: self = .UNRECOGNIZED(rawValue)
       }
     }
@@ -1483,6 +1487,7 @@ nonisolated struct ProtoValueFormat: Sendable {
       case .scientific: return 2
       case .currency: return 3
       case .date: return 4
+      case .checkbox: return 5
       case .UNRECOGNIZED(let i): return i
       }
     }
@@ -1494,6 +1499,7 @@ nonisolated struct ProtoValueFormat: Sendable {
       .scientific,
       .currency,
       .date,
+      .checkbox,
     ]
 
   }
@@ -3796,7 +3802,7 @@ nonisolated extension ProtoValueFormat: SwiftProtobuf.Message, SwiftProtobuf._Me
 }
 
 nonisolated extension ProtoValueFormat.Kind: SwiftProtobuf._ProtoNameProviding {
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_NUMBER\0\u{1}KIND_PERCENT\0\u{1}KIND_SCIENTIFIC\0\u{1}KIND_CURRENCY\0\u{1}KIND_DATE\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_NUMBER\0\u{1}KIND_PERCENT\0\u{1}KIND_SCIENTIFIC\0\u{1}KIND_CURRENCY\0\u{1}KIND_DATE\0\u{1}KIND_CHECKBOX\0")
 }
 
 nonisolated extension ProtoBorders: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

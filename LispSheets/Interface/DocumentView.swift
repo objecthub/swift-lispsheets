@@ -666,6 +666,10 @@ struct WorkbookView: View {
         self.importsImages = self.showsSheet
       case .insertButton:
         self.insertsButton = self.showsSheet
+      case .insertCheckboxes:
+        if self.showsSheet {
+          self.perform(CellAction.insertCheckboxes)
+        }
     }
   }
 
@@ -884,6 +888,25 @@ struct WorkbookView: View {
     self.perform {
       try self.commitEditors()
       try await self.model.pressButton(at: pos, sheet: id)
+    }
+  }
+
+  /// Changes the checkbox in a cell, and selects the cell.
+  private func toggleCheckbox(at pos: CellPosition, _ sheet: SheetSnapshot) {
+    guard self.commit() else {
+      return
+    }
+    self.cellInput.selections[sheet.id] = GridSelection(pos)
+    if self.focus != .grid || self.cellInput.isFormulaActive {
+      self.requestFocus(.grid)
+    }
+    self.toggleCheckboxes(sheet)
+  }
+
+  /// Changes the checkboxes in the selected cells.
+  private func toggleCheckboxes(_ sheet: SheetSnapshot) {
+    self.attempt {
+      try self.model.toggleCheckboxes(in: self.selection(sheet), sheet: sheet.id)
     }
   }
 
@@ -1429,6 +1452,18 @@ struct WorkbookView: View {
         self.importsImages = self.isEditable
       case .insertButton:
         self.insertsButton = self.isEditable
+      case .insertCheckboxes:
+        if self.isEditable {
+          self.perform {
+            try await self.model.insertCheckboxes(in: area, ofSheet: sheet.id)
+          }
+        }
+      case .convertText:
+        if self.isEditable {
+          self.attempt {
+            try self.model.convertText(in: self.selection(sheet), sheet: sheet.id)
+          }
+        }
       case .clear:
         if self.isEditable {
           self.clear(sheet)
@@ -1560,6 +1595,8 @@ struct WorkbookView: View {
       self.perform(action, selection)
     }, press: { pos in
       self.pressButton(at: pos, sheet: sheet.id)
+    }, toggle: { pos in
+      self.toggleCheckbox(at: pos, sheet)
     }, drop: { providers, pos in
       if self.commit() {
         self.cellInput.selections[sheet.id] = GridSelection(pos)
@@ -1632,6 +1669,13 @@ struct WorkbookView: View {
          let status = self.model.buttonStatus(at: active, sheet: sheet.id) {
         if press.phase == .down && status == .ready {
           self.pressButton(at: active, sheet: sheet.id)
+        }
+        return .handled
+      }
+      if press.characters == " " && self.cellInput.draft == nil,
+         self.model.checkbox(at: active, sheet: sheet.id) != nil {
+        if press.phase == .down {
+          self.toggleCheckboxes(sheet)
         }
         return .handled
       }

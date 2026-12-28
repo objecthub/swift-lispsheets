@@ -240,6 +240,8 @@ nonisolated extension ValueFormat {
         self.init(.currency)
       case .date:
         self.init(.date)
+      case .checkbox:
+        self.init(.checkbox)
       case .UNRECOGNIZED:
         return nil
     }
@@ -263,6 +265,8 @@ nonisolated extension ValueFormat {
         message.kind = .currency
       case .date:
         message.kind = .date
+      case .checkbox:
+        message.kind = .checkbox
     }
     if let decimals = self.decimals {
       message.decimals = UInt32(clamping: decimals)
