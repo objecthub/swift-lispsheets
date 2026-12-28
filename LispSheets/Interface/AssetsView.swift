@@ -22,7 +22,7 @@ struct AssetsView: View {
   /// The asset in the main view. It can be another one than the selected one.
   let visibleID: String?
   /// Gets the keys from the sidebar, which has the focus as a whole
-  let keys: AssetKeys
+  let keys: SidebarKeys
   /// Called when the user leaves the list with the arrow key at its top
   let leave: () -> Void
   #else
@@ -79,7 +79,8 @@ struct AssetsView: View {
   #if os(macOS)
   /// The section of the sidebar
   private func section(_ assets: AssetCatalog) -> some View {
-    VStack(alignment: .leading, spacing: 0) {
+    self.keys.assetAction = { self.handle($0) }
+    return VStack(alignment: .leading, spacing: 0) {
       SidebarHeader("Assets") {
         Button("Add Files…") {
           self.importsFiles = true
@@ -94,13 +95,6 @@ struct AssetsView: View {
         self.importFiles(result)
       }
       self.list(assets)
-        // The action has the values that the view had then
-        .onChange(of: self.isEditable, initial: true) {
-          self.keys.action = { self.handle($0) }
-        }
-        .onChange(of: self.model.id) {
-          self.keys.action = { self.handle($0) }
-        }
         // Two importers on the same view would hide each other
         .fileImporter(isPresented: self.$commands.importsReplacement,
                       allowedContentTypes: [.item]) { result in
@@ -815,11 +809,15 @@ struct AssetsView: View {
 
 #if os(macOS)
 ///
-/// Passes keys from the sidebar to the list of the assets, which knows what is visible. A list
-/// that can have the focus itself does not get it inside of the sidebar.
+/// Handles the keys of the sidebar. A list that can have the focus itself does not get it inside
+/// of the sidebar, and `onKeyPress` may still call the closure from before the last update, which
+/// has an old selection. So each update of a view sets its action here.
 ///
-final class AssetKeys {
+final class SidebarKeys {
+  /// Handles a key while the sidebar has the focus
   var action: (KeyEquivalent) -> KeyPress.Result = { _ in .ignored }
+  /// Handles a key in the list of the assets, which knows what is visible
+  var assetAction: (KeyEquivalent) -> KeyPress.Result = { _ in .ignored }
 }
 #endif
 

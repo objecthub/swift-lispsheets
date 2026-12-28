@@ -47,7 +47,7 @@ struct SidebarView: View {
 
   /// The sheets whose initializer and tables are hidden
   @State private var collapsedIDs: Set<SheetID> = []
-  @State private var assetKeys = AssetKeys()
+  @State private var keys = SidebarKeys()
 
   /// What the sidebar shows of a sheet. It must not contain the cells (see `SheetSnapshot`).
   private struct Sheet: Identifiable, Equatable {
@@ -92,7 +92,8 @@ struct SidebarView: View {
   var body: some View {
     let sheets = self.sheets
     let programs = self.programs
-    ScrollViewReader { proxy in
+    self.keys.action = { self.handle($0, sheets, programs) }
+    return ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
           SidebarHeader("Sheets") {
@@ -119,7 +120,7 @@ struct SidebarView: View {
             self.row(for: code)
           }
           AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
-                     visibleID: self.item?.assetID, keys: self.assetKeys, leave: {
+                     visibleID: self.item?.assetID, keys: self.keys, leave: {
             self.assetID = nil
             if let last = self.items(self.sheets, self.programs).last {
               self.open(last, false)
@@ -131,17 +132,10 @@ struct SidebarView: View {
         .focused(self.$focus, equals: .sidebar)
         .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
                     phases: [.down, .repeat]) { press in
-          if self.assetID == nil, let id = self.item?.assetID {
-            self.assetID = id
-            return .handled
-          } else if self.assetID != nil {
-            return self.assetKeys.action(press.key)
-          }
-          self.moveSelection(with: press.key, sheets, programs)
-          return .handled
+          return self.keys.action(press.key)
         }
         .onKeyPress(keys: [.return, .delete, .deleteForward, .escape, "\u{7F}"]) { press in
-          return self.assetID == nil ? .ignored : self.assetKeys.action(press.key)
+          return self.keys.action(press.key)
         }
         .padding(.horizontal, 8)
       }
@@ -282,6 +276,23 @@ struct SidebarView: View {
       default:
         return nil
     }
+  }
+
+  /// Handles a key while the sidebar has the focus.
+  private func handle(_ key: KeyEquivalent, _ sheets: [Sheet],
+                      _ programs: [Code]) -> KeyPress.Result {
+    guard self.assetID == nil else {
+      return self.keys.assetAction(key)
+    }
+    guard [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(key) else {
+      return .ignored
+    }
+    if let id = self.item?.assetID {
+      self.assetID = id
+    } else {
+      self.moveSelection(with: key, sheets, programs)
+    }
+    return .handled
   }
 
   private func moveSelection(with key: KeyEquivalent, _ sheets: [Sheet], _ programs: [Code]) {
