@@ -355,8 +355,15 @@ struct SheetGrid: View {
     } ?? false
   }
 
+  private var mergedAreas: MergedAreas {
+    return self.sheet.layout.mergedAreas
+  }
+
   private func menu(for selection: GridSelection) -> CellMenu {
-    return CellMenu(isEditable: self.isEditable, hasCut: self.model.cut != nil) { action in
+    let selection = selection.adjusted(to: self.mergedAreas)
+    return CellMenu(isEditable: self.isEditable, hasCut: self.model.cut != nil,
+                    canMerge: selection.canMerge,
+                    canUnmerge: selection.canUnmerge(self.mergedAreas)) { action in
       self.perform(action, selection)
     }
   }
@@ -453,7 +460,8 @@ struct SheetGrid: View {
     return index...index
   }
 
-  /// Fits sizes to the content of the cells. Empty columns and rows get the default size.
+  /// Fits sizes to the content of the cells. Empty columns and rows get the default size. Cells
+  /// that are merged across several of them do not count.
   private func fit(_ kind: GridSelection.Kind, _ indices: ClosedRange<Int>) {
     let settings = self.model.workbook.settings
     var sizes: [Int: Double?] = [:]
@@ -462,7 +470,9 @@ struct SheetGrid: View {
     }
     for (pos, cell) in self.sheet.cells where cell.content != nil {
       let index = kind == .columns ? pos.column : pos.row
-      guard indices.contains(index) else {
+      let merged = self.mergedAreas[pos]
+      guard indices.contains(index), merged.map({ $0.first == pos }) ?? true,
+            (kind == .columns ? merged?.columns.count : merged?.rows.count) ?? 1 == 1 else {
         continue
       }
       let state = self.model.state(of: pos, sheet: self.sheet.id)
@@ -470,8 +480,11 @@ struct SheetGrid: View {
       let text = CellText(state, style: style, locale: settings.locale)
       let old = sizes[index].flatMap { $0 } ?? 0
       if kind == .rows {
-        let width = self.sheet.layout.columnWidths[pos.column].map { CGFloat($0) }
-        let height = text.height(inWidth: width ?? GridGeometry.defaultColumnWidth)
+        let width = (merged?.columns ?? pos.column...pos.column).reduce(CGFloat(0)) {
+          $0 + (self.sheet.layout.columnWidths[$1].map { CGFloat($0) } ??
+                  GridGeometry.defaultColumnWidth)
+        }
+        let height = text.height(inWidth: width)
         if height > GridGeometry.defaultRowHeight {
           sizes.updateValue(max(old, height), forKey: index)
         }
@@ -622,7 +635,7 @@ struct SheetGrid: View {
     }
     #if os(macOS)
     let drag = DragGesture(minimumDistance: 3).onChanged { drag in
-      let start = self.dragStart ?? (SheetGrid.isExtending ? self.selection.active :
+      let start = self.dragStart ?? (SheetGrid.isExtending ? self.selection.start :
         self.position(at: drag.startLocation, kind, viewport))
       self.dragStart = start
       let pos = self.position(at: drag.location, kind, viewport)
@@ -641,11 +654,12 @@ struct SheetGrid: View {
                    _ viewport: GridViewport) {
     let pos = self.position(at: location, kind, viewport)
     if SheetGrid.isExtending {
-      self.select(GridSelection(self.selection.active, kind).extended(to: pos), false)
+      self.select(GridSelection(self.selection.start, kind).extended(to: pos), false)
     } else {
       let selection = GridSelection(pos, kind)
       // A second tap edits the cell
-      self.select(selection, kind == .cells && selection == self.selection)
+      let isSelected = selection.adjusted(to: self.mergedAreas).isEquivalent(to: self.selection)
+      self.select(selection, kind == .cells && isSelected)
     }
   }
 
@@ -659,7 +673,7 @@ struct SheetGrid: View {
   }
 
   private func extend(_ selection: GridSelection) {
-    if selection != self.selection {
+    if !selection.adjusted(to: self.mergedAreas).isEquivalent(to: self.selection) {
       self.select(selection, false)
     }
   }
@@ -686,7 +700,7 @@ struct SheetGrid: View {
     let frame = geometry.frame(of: self.selection)
       .intersection(area.insetBy(dx: -8, dy: -8))
     if !frame.isNull && !self.visible.isEmpty {
-      let active = geometry.frame(of: self.selection.active).intersection(frame)
+      let active = self.frame(of: self.selection.active, geometry).intersection(frame)
       ZStack {
         if !self.selection.isSingleCell {
           // The active cell keeps its color
@@ -706,6 +720,11 @@ struct SheetGrid: View {
       .allowsHitTesting(false)
       .accessibilityHidden(true)
     }
+  }
+
+  /// Returns the frame of a cell, which can be a merged one.
+  private func frame(of pos: CellPosition, _ geometry: GridGeometry) -> CGRect {
+    return geometry.frame(of: self.mergedAreas[pos].map { StyleArea($0) } ?? StyleArea(pos))
   }
 
   /// Shows which cells Paste is going to move.
@@ -763,14 +782,31 @@ struct SheetGrid: View {
   @ViewBuilder
   private func handles(_ viewport: GridViewport) -> some View {
     if self.selection.kind != .sheet {
-      self.handle(at: self.selection.active, opposite: self.selection.end, viewport) { pos in
+      let (start, end) = self.handleCells
+      self.handle(at: start, opposite: end, viewport) { pos in
         GridSelection(pos, self.selection.kind).extended(to: self.selection.end)
       }
-      self.handle(at: self.selection.end, opposite: self.selection.active, isEnd: true,
-                  viewport) { pos in
+      self.handle(at: end, opposite: start, isEnd: true, viewport) { pos in
         self.selection.extended(to: pos)
       }
     }
+  }
+
+  /// The cells in the two corners with handles. With merged cells, they can be further apart than
+  /// where the user has started and ended to select.
+  private var handleCells: (start: CellPosition, end: CellPosition) {
+    var (start, end) = (self.selection.start, self.selection.end)
+    if let columns = self.selection.columns {
+      let isForward = start.column <= end.column
+      start.column = isForward ? columns.lowerBound : columns.upperBound
+      end.column = isForward ? columns.upperBound : columns.lowerBound
+    }
+    if let rows = self.selection.rows {
+      let isForward = start.row <= end.row
+      start.row = isForward ? rows.lowerBound : rows.upperBound
+      end.row = isForward ? rows.upperBound : rows.lowerBound
+    }
+    return (start, end)
   }
 
   private func handle(at pos: CellPosition,
@@ -895,27 +931,28 @@ struct SheetGrid: View {
     let area = viewport.area(of: part)
     let columns = viewport.columns(of: part)
     let rows = viewport.rows(of: part)
+    let merged = self.mergedAreas.touching(StyleArea(columns: columns, rows: rows))
     return ZStack(alignment: .topLeading) {
       ForEach(rows, id: \.self) { row in
         ForEach(columns, id: \.self) { column in
           let pos = CellPosition(column: column, row: row)
-          let frame = geometry.frame(of: pos)
-          CellView(position: pos,
-                   state: self.model.state(of: pos, sheet: self.sheet.id),
-                   status: self.model.status(of: pos, sheet: self.sheet.id),
-                   style: self.sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style),
-                   locale: settings.locale,
-                   isSelected: self.selection.contains(pos))
-            .frame(width: frame.width, height: frame.height)
-            .offset(x: frame.minX, y: frame.minY)
+          if merged[pos] == nil {
+            self.cell(pos, name: pos.description, geometry.frame(of: pos), settings)
+          }
         }
+      }
+      // Each has its full size, also where only some of its cells are visible. So the parts of the
+      // grid fit together.
+      ForEach(merged.areas, id: \.self) { area in
+        self.cell(area.first, name: String(localized: "\(area.description), merged"),
+                  geometry.frame(of: StyleArea(area)), settings)
       }
       BorderLayer(sheet: self.sheet, workbookStyle: settings.style, geometry: geometry,
                   columns: columns, rows: rows)
       self.selectedArea(area, geometry)
       self.cutArea(area, geometry)
       if let target = self.dropTarget {
-        let frame = geometry.frame(of: target)
+        let frame = self.frame(of: target, geometry)
         Rectangle()
           .strokeBorder(.tint, lineWidth: 3)
           .frame(width: frame.width, height: frame.height)
@@ -924,6 +961,20 @@ struct SheetGrid: View {
           .accessibilityHidden(true)
       }
     }
+  }
+
+  private func cell(_ pos: CellPosition,
+                    name: String,
+                    _ frame: CGRect,
+                    _ settings: WorkbookSettings) -> some View {
+    CellView(name: name,
+             state: self.model.state(of: pos, sheet: self.sheet.id),
+             status: self.model.status(of: pos, sheet: self.sheet.id),
+             style: self.sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style),
+             locale: settings.locale,
+             isSelected: self.selection.contains(pos))
+      .frame(width: frame.width, height: frame.height)
+      .offset(x: frame.minX, y: frame.minY)
   }
 }
 
@@ -1075,7 +1126,8 @@ private struct FreezeSlider: View {
 /// A single cell
 ///
 private struct CellView: View {
-  let position: CellPosition
+  /// What VoiceOver calls the cell
+  let name: String
   let state: CellState?
   let status: WorkbookModel.Status
   let style: CellStyle
@@ -1100,7 +1152,7 @@ private struct CellView: View {
       .background(self.style.background.map { Color($0) } ?? .clear)
       .clipped()
       .accessibilityElement()
-      .accessibilityLabel(self.position.description)
+      .accessibilityLabel(self.name)
       .accessibilityValue(self.state?.error ?? (text.image != nil ? "Image" : text.text))
       .accessibilityAddTraits(self.isSelected ? [.isButton, .isSelected] : .isButton)
   }
@@ -1197,6 +1249,8 @@ private struct BorderLayer: View {
     let last = self.geometry.frame(of: CellPosition(column: self.columns.upperBound,
                                                     row: self.rows.upperBound))
     let area = first.union(last)
+    let merged = self.sheet.layout.mergedAreas.touching(StyleArea(columns: self.columns,
+                                                                  rows: self.rows))
     Canvas { context, _ in
       context.translateBy(x: -area.minX, y: -area.minY)
       // Lines with the same style are filled together, since a transparent color, such as the
@@ -1207,7 +1261,8 @@ private struct BorderLayer: View {
         for column in self.columns {
           let pos = CellPosition(column: column, row: row)
           let frame = self.geometry.frame(of: pos)
-          for side in CellBorders.Side.allCases {
+          let mergedArea = merged[pos]
+          for side in CellBorders.Side.allCases where mergedArea?.isEdge(side, of: pos) ?? true {
             // The other sides belong to the cells before
             if side == .bottom || side == .right || side == .top && row == self.rows.lowerBound ||
                 side == .left && column == self.columns.lowerBound {

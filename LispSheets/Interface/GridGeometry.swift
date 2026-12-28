@@ -117,6 +117,10 @@ nonisolated struct GridGeometry: Hashable, Sendable {
       last.column = max(last.column, pos.column)
       last.row = max(last.row, pos.row)
     }
+    for area in sheet.layout.mergedAreas.areas {
+      last.column = max(last.column, area.columns.upperBound)
+      last.row = max(last.row, area.rows.upperBound)
+    }
     self.columns = Axis(count: min(max(26, last.column + 10), CellPosition.maxColumn + 1),
                         defaultSize: GridGeometry.defaultColumnWidth,
                         sizes: sheet.layout.columnWidths)

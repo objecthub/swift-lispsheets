@@ -17,18 +17,29 @@ nonisolated struct GridSelection: Hashable, Sendable {
 
   let kind: Kind
 
-  /// The cell where the selection starts. The formula bar shows it, and typing changes it.
-  let active: CellPosition
+  /// The cell where the user has started to select
+  let start: CellPosition
 
-  /// The cell in the opposite corner; for whole columns, it is in the row of the active cell, and
-  /// for whole rows in its column
+  /// The cell in the opposite corner; for whole columns, it is in the row of the first one, and for
+  /// whole rows in its column
   private(set) var end: CellPosition
+
+  /// The cell that the formula bar shows, and that typing changes. If the selection starts in a
+  /// merged cell, this is the first one of its cells (see `adjusted`).
+  private(set) var active: CellPosition
+
+  /// The merged cell to which the active cell belongs
+  private(set) var activeArea: CellArea? = nil
+
+  /// The selected rectangle if merged cells make it larger than the one from `start` to `end`
+  private var grown: CellArea? = nil
 
   /// Selects `active`, or the columns, the rows or the sheet to which it belongs.
   init(_ active: CellPosition, _ kind: Kind = .cells) {
     self.kind = kind
-    self.active = active
+    self.start = active
     self.end = active
+    self.active = active
   }
 
   /// Selects all cells in `area`.
@@ -100,7 +111,8 @@ nonisolated struct GridSelection: Hashable, Sendable {
   var columns: ClosedRange<Int>? {
     switch self.kind {
       case .cells, .columns:
-        return min(self.active.column, self.end.column)...max(self.active.column, self.end.column)
+        return self.grown?.columns ??
+          min(self.start.column, self.end.column)...max(self.start.column, self.end.column)
       case .rows, .sheet:
         return nil
     }
@@ -110,7 +122,8 @@ nonisolated struct GridSelection: Hashable, Sendable {
   var rows: ClosedRange<Int>? {
     switch self.kind {
       case .cells, .rows:
-        return min(self.active.row, self.end.row)...max(self.active.row, self.end.row)
+        return self.grown?.rows ??
+          min(self.start.row, self.end.row)...max(self.start.row, self.end.row)
       case .columns, .sheet:
         return nil
     }
@@ -135,21 +148,73 @@ nonisolated struct GridSelection: Hashable, Sendable {
 
   /// The last column and row that the grid needs for showing both ends
   var last: CellPosition {
-    return CellPosition(column: max(self.active.column, self.end.column),
-                        row: max(self.active.row, self.end.row))
+    return CellPosition(column: max(self.active.column, self.columns?.upperBound ?? 0),
+                        row: max(self.active.row, self.rows?.upperBound ?? 0))
   }
 
+  /// Is a single cell selected, which can be a merged one?
   var isSingleCell: Bool {
-    return self.kind == .cells && self.active == self.end
+    return self.kind == .cells &&
+      (self.activeArea.map { $0 == self.area } ?? (self.start == self.end))
+  }
+
+  /// Can the selected cells be merged?
+  var canMerge: Bool {
+    return self.kind == .cells && !self.isSingleCell
+  }
+
+  /// Does a merged cell belong to the selection, so that it can be split?
+  func canUnmerge(_ merged: MergedAreas) -> Bool {
+    return !merged.starting(in: self.styleArea).isEmpty
+  }
+
+  /// Is the same selected, regardless of where the user has started?
+  func isEquivalent(to other: GridSelection) -> Bool {
+    return self.kind == other.kind && self.active == other.active &&
+      self.columns == other.columns && self.rows == other.rows
   }
 
   func contains(_ pos: CellPosition) -> Bool {
     return (self.columns?.contains(pos.column) ?? true) && (self.rows?.contains(pos.row) ?? true)
   }
 
-  /// Returns the selection from the active cell to `pos`.
+  /// Returns the selection for a sheet with merged cells. A rectangle grows until it contains all
+  /// merged cells that it touches. Whole columns and rows do not grow; a merged cell belongs to the
+  /// ones of its first cell.
+  func adjusted(to merged: MergedAreas) -> GridSelection {
+    var selection = GridSelection(self.start, self.kind)
+    selection.end = self.end
+    guard !merged.isEmpty else {
+      return selection
+    }
+    if let area = selection.area {
+      let expanded = merged.expanded(area)
+      selection.grown = expanded == area ? nil : expanded
+    }
+    var pos = self.start
+    while let area = merged[pos] {
+      if selection.contains(area.first) {
+        selection.activeArea = area
+        pos = area.first
+        break
+      }
+      // It belongs to another column or row, so the next cell is the active one
+      if self.kind == .columns {
+        pos.row = area.rows.upperBound + 1
+      } else if area.columns.upperBound < CellPosition.maxColumn {
+        pos.column = area.columns.upperBound + 1
+      } else {
+        break
+      }
+    }
+    selection.active = pos
+    return selection
+  }
+
+  /// Returns the selection from its start to `pos`. It is not adjusted to merged cells.
   func extended(to pos: CellPosition) -> GridSelection {
-    var selection = self
+    var selection = GridSelection(self.start, self.kind)
+    selection.end = self.end
     if self.columns != nil {
       selection.end.column = pos.column
     }
@@ -164,9 +229,33 @@ nonisolated struct GridSelection: Hashable, Sendable {
     return self.extended(to: GridSelection.moved(self.end, columns, rows))
   }
 
-  /// Returns the selection of a single cell next to the active one.
+  /// Returns the selection after its end was moved until other cells are selected. Within a merged
+  /// cell, a single step would change nothing.
+  func extended(_ columns: Int, _ rows: Int, in merged: MergedAreas) -> GridSelection {
+    let old = self.adjusted(to: merged)
+    var selection = old
+    while true {
+      let new = selection.extended(columns, rows).adjusted(to: merged)
+      if new.end == selection.end || !new.isEquivalent(to: old) {
+        return new
+      }
+      selection = new
+    }
+  }
+
+  /// Returns the selection of a single cell next to the active one. Through a merged cell, the user
+  /// moves in a straight line: below a wide one, the column is the same as above it.
   func moved(_ columns: Int, _ rows: Int) -> GridSelection {
-    return GridSelection(GridSelection.moved(self.active, columns, rows))
+    var pos = self.kind == .cells ? self.start : self.active
+    if let area = self.activeArea {
+      if columns != 0 {
+        pos.column = columns > 0 ? area.columns.upperBound : area.columns.lowerBound
+      }
+      if rows != 0 {
+        pos.row = rows > 0 ? area.rows.upperBound : area.rows.lowerBound
+      }
+    }
+    return GridSelection(GridSelection.moved(pos, columns, rows))
   }
 
   private static func moved(_ pos: CellPosition, _ columns: Int, _ rows: Int) -> CellPosition {

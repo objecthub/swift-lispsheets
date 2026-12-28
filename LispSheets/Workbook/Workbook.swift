@@ -262,6 +262,7 @@ nonisolated struct SheetLayout: Hashable, Sendable {
   var rowHeights: [Int: Double] = [:]
   var frozenColumns = 0
   var frozenRows = 0
+  var mergedAreas = MergedAreas()
 }
 
 ///

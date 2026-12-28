@@ -259,6 +259,9 @@ nonisolated struct ProtoSheet: Sendable {
 
   var tables: [ProtoTable] = []
 
+  /// The merged cells, e.g. A1:D1. The areas do not overlap.
+  var mergedAreas: [String] = []
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -2018,7 +2021,7 @@ nonisolated extension ProtoSettings.TableRefresh: SwiftProtobuf._ProtoNameProvid
 
 nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Sheet"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0\u{3}merged_areas\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2039,6 +2042,7 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 11: try { try decoder.decodeRepeatedMessageField(value: &self.cellStyles) }()
       case 12: try { try decoder.decodeRepeatedMessageField(value: &self.rows) }()
       case 13: try { try decoder.decodeRepeatedMessageField(value: &self.tables) }()
+      case 14: try { try decoder.decodeRepeatedStringField(value: &self.mergedAreas) }()
       default: break
       }
     }
@@ -2088,6 +2092,9 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if !self.tables.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.tables, fieldNumber: 13)
     }
+    if !self.mergedAreas.isEmpty {
+      try visitor.visitRepeatedStringField(value: self.mergedAreas, fieldNumber: 14)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2105,6 +2112,7 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.cellStyles != rhs.cellStyles {return false}
     if lhs.rows != rhs.rows {return false}
     if lhs.tables != rhs.tables {return false}
+    if lhs.mergedAreas != rhs.mergedAreas {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

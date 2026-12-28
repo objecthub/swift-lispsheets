@@ -12,6 +12,8 @@
           cell-set! cell-clear! cell-formula cell-formula-set! cell-input cell-input-set!
           ;; Ranges
           range-set! range-clear! range-fill!
+          ;; Merged cells
+          range-merge! range-unmerge! merged-ranges cell-merged-range
           ;; Rows and columns
           rows-insert! rows-delete! columns-insert! columns-delete!
           column-width column-width-set! row-height row-height-set!

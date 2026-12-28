@@ -15,6 +15,20 @@ nonisolated struct CellMove: Hashable, Sendable {
   let columns: Int
   let rows: Int
 
+  init(source: SheetID, area: StyleArea, target: SheetID, columns: Int, rows: Int) {
+    self.source = source
+    self.area = area
+    self.target = target
+    self.columns = columns
+    self.rows = rows
+  }
+
+  /// Moves a single cell within its sheet, e.g. into the first one of cells that are merged.
+  init(movingContentAt source: CellPosition, to target: CellPosition, ofSheet sheet: SheetID) {
+    self.init(source: sheet, area: StyleArea(source), target: sheet,
+              columns: target.column - source.column, rows: target.row - source.row)
+  }
+
   /// Were all cells moved to which `reference` refers? Otherwise, it stays as it is.
   func contains(_ reference: CSReference) -> Bool {
     func contains(_ indices: ClosedRange<Int>?, _ first: Int?, _ last: Int?) -> Bool {

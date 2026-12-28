@@ -141,6 +141,8 @@ enum CellAction {
   case paste(CellClip.Part)
   case insertImage
   case clear
+  case merge
+  case unmerge
   case selectAll
   /// Leaves the cells that were cut where they are
   case cancelCut
@@ -152,6 +154,8 @@ enum CellAction {
 struct CellMenu: View {
   let isEditable: Bool
   let hasCut: Bool
+  let canMerge: Bool
+  let canUnmerge: Bool
   let perform: (CellAction) -> Void
 
   var body: some View {
@@ -181,6 +185,19 @@ struct CellMenu: View {
       Divider()
       Button("Clear Cells", systemImage: "delete.left") {
         self.perform(.clear)
+      }
+      if self.canMerge || self.canUnmerge {
+        Divider()
+        if self.canMerge {
+          Button("Merge Cells", systemImage: "arrow.right.and.line.vertical.and.arrow.left") {
+            self.perform(.merge)
+          }
+        }
+        if self.canUnmerge {
+          Button("Unmerge Cells", systemImage: "arrow.left.and.line.vertical.and.arrow.right") {
+            self.perform(.unmerge)
+          }
+        }
       }
     }
   }

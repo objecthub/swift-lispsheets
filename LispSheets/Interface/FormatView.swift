@@ -38,6 +38,8 @@ struct FormatView: View {
   let selection: GridSelection
   @FocusState.Binding var focus: WorkbookView.Field?
   let isEditable: Bool
+  /// Puts what was typed into the cell. Returns false if it is not valid.
+  let commit: () -> Bool
   let close: () -> Void
 
   /// Identifies a color, which the user may change many times while trying out colors
@@ -58,11 +60,14 @@ struct FormatView: View {
   @State private var borderWidth: Double? = 1
   @State private var borderColor: StyleColor? = nil
   @State private var error: String? = nil
+  /// Cells that are merged if the user confirms it
+  @State private var merge: WorkbookModel.Merge? = nil
 
   var body: some View {
     let area = self.selection.styleArea
-    let styles = self.sheet.value.effectiveStyles(in: area,
-                                                  workbookStyle: self.model.workbook.settings.style)
+    let styles = self.selection.isSingleCell ? [self.activeStyle] :
+      self.sheet.value.effectiveStyles(in: area,
+                                       workbookStyle: self.model.workbook.settings.style)
     ScrollViewReader { proxy in
       Form {
         self.textSection(styles)
@@ -118,6 +123,10 @@ struct FormatView: View {
       Button("OK") {}
     } message: {
       Text(self.error ?? "")
+    }
+    // On an iPhone, this view is a sheet, and nothing else could show the question
+    .confirmsMerging(self.$merge) { merge in
+      self.mergeCells(in: merge.area, ofSheet: merge.sheet)
     }
   }
 
@@ -218,6 +227,36 @@ struct FormatView: View {
         (true, String(localized: "Yes")), (false, String(localized: "No"))
       ]) { wrap in
         self.change { $0.wrap = wrap }
+      }
+      if self.selection.canUnmerge(self.sheet.layout.mergedAreas) {
+        Button("Unmerge Cells") {
+          self.perform {
+            if self.commit() {
+              try self.model.unmergeCells(in: self.selection.styleArea, ofSheet: self.sheet.id)
+            }
+          }
+        }
+      } else {
+        Button("Merge Cells") {
+          if self.commit() {
+            let (area, id) = (self.selection.styleArea, self.sheet.id)
+            self.merge = self.model.lossOfMerging(area, ofSheet: id)
+            if self.merge == nil {
+              self.mergeCells(in: area, ofSheet: id)
+            }
+          }
+        }
+        .disabled(!self.selection.canMerge)
+      }
+    }
+  }
+
+  private func mergeCells(in area: StyleArea, ofSheet id: SheetID) {
+    Task {
+      do {
+        try await self.model.mergeCells(in: area, ofSheet: id)
+      } catch {
+        self.error = error.localizedDescription
       }
     }
   }
@@ -601,12 +640,22 @@ extension StyleColor {
 ///
 struct FormatCommands: Commands {
   @FocusedValue(\.toggleStyle) private var toggleStyle
+  @FocusedValue(\.mergeMenu) private var mergeMenu
 
   var body: some Commands {
     CommandMenu("Format") {
       self.button("Bold", \.bold, "b")
       self.button("Italic", \.italic, "i")
       self.button("Underline", \.underline, "u")
+      Divider()
+      Button("Merge Cells") {
+        self.mergeMenu?.perform(.merge)
+      }
+      .disabled(!(self.mergeMenu?.canMerge ?? false))
+      Button("Unmerge Cells") {
+        self.mergeMenu?.perform(.unmerge)
+      }
+      .disabled(!(self.mergeMenu?.canUnmerge ?? false))
     }
   }
 
@@ -621,7 +670,56 @@ struct FormatCommands: Commands {
   }
 }
 
+///
+/// What the menu Format can do with merged cells
+///
+struct MergeMenu {
+  let canMerge: Bool
+  let canUnmerge: Bool
+  let perform: (CellAction) -> Void
+}
+
+extension View {
+
+  /// Asks whether to merge cells although some of them lose their content.
+  func confirmsMerging(_ merge: Binding<WorkbookModel.Merge?>,
+                       perform: @escaping (WorkbookModel.Merge) -> Void) -> some View {
+    return self.alert("Merge these cells?", isPresented: Binding {
+      merge.wrappedValue != nil
+    } set: { _ in
+      merge.wrappedValue = nil
+    }, presenting: merge.wrappedValue) { merge in
+      Button("Cancel", role: .cancel) {}
+      Button("Merge", role: .destructive) {
+        perform(merge)
+      }
+    } message: { merge in
+      if merge.clearedCount == 1 {
+        Text("""
+          Only the content of \(merge.kept.description) stays. The content of 1 other cell is \
+          deleted.
+          """)
+      } else {
+        Text("""
+          Only the content of \(merge.kept.description) stays. The contents of \
+          \(merge.clearedCount) other cells are deleted.
+          """)
+      }
+    }
+  }
+}
+
 extension FocusedValues {
+  private struct MergeMenuKey: FocusedValueKey {
+    typealias Value = MergeMenu
+  }
+
+  /// Merges and splits the selected cells
+  var mergeMenu: MergeMenu? {
+    get { self[MergeMenuKey.self] }
+    set { self[MergeMenuKey.self] = newValue }
+  }
+
   private struct ToggleStyleKey: FocusedValueKey {
     typealias Value = (WritableKeyPath<CellStyle, Bool?>) -> Void
   }

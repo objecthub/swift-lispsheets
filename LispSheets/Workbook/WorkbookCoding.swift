@@ -478,6 +478,7 @@ nonisolated extension WorkbookSheet {
     }
     self.layout.frozenColumns = Int(message.frozenColumns)
     self.layout.frozenRows = Int(message.frozenRows)
+    self.layout.mergedAreas = MergedAreas(message.mergedAreas.compactMap { CellArea($0) })
     self.styles.sheet = CellStyle(message.style)
     for column in message.columnStyles {
       self.styles.columns[Int(column.column)] = CellStyle(column.style)
@@ -518,6 +519,7 @@ nonisolated extension WorkbookSheet {
     }
     message.frozenColumns = UInt32(self.layout.frozenColumns)
     message.frozenRows = UInt32(self.layout.frozenRows)
+    message.mergedAreas = self.layout.mergedAreas.areas.map(\.description)
     if let style = self.styles.sheet.messageUnlessEmpty {
       message.style = style
     }

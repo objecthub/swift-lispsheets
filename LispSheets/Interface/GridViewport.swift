@@ -165,7 +165,8 @@ nonisolated struct GridViewport: Hashable, Sendable {
   /// that the user has moved becomes visible.
   func scrollPoint(from old: GridSelection, to new: GridSelection) -> CGPoint? {
     let pos = new.end != old.end ? new.end : new.active
-    guard new.kind != .sheet, var point = self.scrollPoint(toShow: pos) else {
+    let area = new.isSingleCell ? new.styleArea : StyleArea(pos)
+    guard new.kind != .sheet, var point = self.scrollPoint(toShow: area) else {
       return nil
     }
     // All rows of a column are selected, so there is no need to go to one of them
@@ -180,15 +181,23 @@ nonisolated struct GridViewport: Hashable, Sendable {
   /// Returns where to scroll so that `pos` is visible, or nil if it is visible already. Frozen
   /// columns and rows always are.
   func scrollPoint(toShow pos: CellPosition) -> CGPoint? {
-    let frame = self.geometry.frame(of: pos)
+    return self.scrollPoint(toShow: StyleArea(pos))
+  }
+
+  /// Returns where to scroll so that a cell, which can be a merged one, is visible. If it is larger
+  /// than the view, its start becomes visible.
+  private func scrollPoint(toShow area: StyleArea) -> CGPoint? {
+    let frame = self.geometry.frame(of: area)
     var point = self.visible.origin
-    if pos.column >= self.frozenColumns {
-      point.x = GridViewport.scrollOffset(toShow: frame.minX, frame.maxX,
+    if let columns = area.columns, columns.upperBound >= self.frozenColumns {
+      point.x = GridViewport.scrollOffset(toShow: max(frame.minX, self.frozenSize.width),
+                                          frame.maxX,
                                           in: self.visible.minX, self.visible.maxX,
                                           frozen: self.frozenSize.width)
     }
-    if pos.row >= self.frozenRows {
-      point.y = GridViewport.scrollOffset(toShow: frame.minY, frame.maxY,
+    if let rows = area.rows, rows.upperBound >= self.frozenRows {
+      point.y = GridViewport.scrollOffset(toShow: max(frame.minY, self.frozenSize.height),
+                                          frame.maxY,
                                           in: self.visible.minY, self.visible.maxY,
                                           frozen: self.frozenSize.height)
     }
