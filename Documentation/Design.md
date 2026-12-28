@@ -881,9 +881,10 @@ moved and saved like every formula, and the format of the document has nothing s
   command can serve the buttons of many rows. It is `#f` if the program was started in another way,
   and in formulas.
 - **Clicks.** The grid handles them (`SheetGrid.useControl`), as frozen cells do not get any. A
-  click runs the program and does not select the cell. While a program that can write runs, clicks
-  do nothing, so a double click runs a command once. What the user is typing is entered first; if
-  the button depends on it, it is computed before it runs.
+  click runs the program and does not select the cell. While a program that can write runs, clicks do
+  nothing, so a double click runs a slow command only once. A quick one has ended before the second
+  click and runs twice, as with other buttons of the system. What the user is typing is entered
+  first; if the button depends on it, it is computed before it runs.
 - **Dimmed buttons.** A button is dimmed if there is no such command, if the document cannot be
   edited, or while a program runs for longer than a moment. In the first two cases, a click selects
   the cell, so that the user can look at the formula.
