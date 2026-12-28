@@ -5,6 +5,7 @@
 
 #if os(macOS)
 import SwiftUI
+import UniformTypeIdentifiers
 
 ///
 /// Something that the user can do with the parts of a workbook, from the sidebar, the toolbar or
@@ -12,7 +13,11 @@ import SwiftUI
 ///
 enum WorkbookAction {
   case addSheet
+  case duplicate(WorkbookItem)
   case deleteSheet(SheetID)
+  case rename(WorkbookItem, String)
+  /// Moves an item to a position among its siblings (see `WorkbookModel.move`).
+  case move(WorkbookItem, Int)
   /// Without a sheet, it is the one that was visible last.
   case importTable(SheetID? = nil)
   case addTableFromCells(SheetID? = nil)
@@ -48,6 +53,9 @@ struct SidebarView: View {
   /// The sheets whose initializer and tables are hidden
   @State private var collapsedIDs: Set<SheetID> = []
   @State private var keys = SidebarKeys()
+  /// The item whose name is a text field
+  @State private var renamedItem: WorkbookItem? = nil
+  @State private var drag = SidebarDrag()
 
   /// What the sidebar shows of a sheet. It must not contain the cells (see `SheetSnapshot`).
   private struct Sheet: Identifiable, Equatable {
@@ -169,6 +177,13 @@ struct SidebarView: View {
       Group {
         self.tableButtons(sheet.id)
         Divider()
+        Button("Rename Sheet") {
+          self.rename(.sheet(sheet.id))
+        }
+        Button("Duplicate Sheet") {
+          self.perform(.duplicate(.sheet(sheet.id)))
+        }
+        Divider()
         Button("Delete Sheet", role: .destructive) {
           self.perform(.deleteSheet(sheet.id))
         }
@@ -187,6 +202,13 @@ struct SidebarView: View {
         }
         .contextMenu {
           Group {
+            Button("Rename Table") {
+              self.rename(.table(table.id, sheet.id))
+            }
+            Button("Duplicate Table") {
+              self.perform(.duplicate(.table(table.id, sheet.id)))
+            }
+            Divider()
             Button("Delete Table", role: .destructive) {
               self.perform(.deleteTable(table.id, sheet.id, includingAsset: false))
             }
@@ -212,14 +234,26 @@ struct SidebarView: View {
       row
     } else {
       row.contextMenu {
-        Button(code.isLibrary ? "Delete Library" : "Delete Program", role: .destructive) {
-          self.perform(.deleteCode(code.id))
+        Group {
+          if !code.isLibrary {
+            Button("Rename Program") {
+              self.rename(.code(code.id))
+            }
+          }
+          Button(code.isLibrary ? "Duplicate Library" : "Duplicate Program") {
+            self.perform(.duplicate(.code(code.id)))
+          }
+          Divider()
+          Button(code.isLibrary ? "Delete Library" : "Delete Program", role: .destructive) {
+            self.perform(.deleteCode(code.id))
+          }
         }
         .disabled(!self.isEditable)
       }
     }
   }
 
+  @ViewBuilder
   private func row(_ item: WorkbookItem,
                    _ title: String,
                    systemImage: String,
@@ -227,13 +261,42 @@ struct SidebarView: View {
                    isExpanded: Bool? = nil,
                    toggle: @escaping () -> Void = {},
                    @ViewBuilder status: () -> some View) -> some View {
+    let isRenamed = self.renamedItem == item
     SidebarRow(title: title, systemImage: systemImage, depth: depth,
                highlight: item != self.item ? .none : self.assetID == nil ? .selected : .visible,
                isExpanded: isExpanded, toggle: toggle, select: {
       self.assetID = nil
       self.open(item, true)
-    }, status: status)
-      .id(item)
+    }, nameField: !isRenamed ? nil :
+      ItemNameField(name: title, hasExtension: false, isSelected: true, focus: self.$focus) {
+        self.finishRenaming(item, title, $0)
+      }, status: status)
+    .modifier(SidebarDragging(item: item, model: self.model, drag: self.drag,
+                              isEnabled: self.isEditable && !isRenamed,
+                              lastRow: { self.lastRow(of: $0) }, move: { item, index in
+      self.perform(.move(item, index))
+    }))
+    .id(item)
+  }
+
+  // MARK: - Names
+
+  /// Shows a text field instead of the name.
+  private func rename(_ item: WorkbookItem) {
+    self.commit()
+    self.renamedItem = item
+  }
+
+  /// `new` is nil if the user has cancelled this.
+  private func finishRenaming(_ item: WorkbookItem, _ old: String, _ new: String?) {
+    // The user may have started to rename something else
+    if self.renamedItem == item {
+      self.renamedItem = nil
+    }
+    let name = new?.trimmingCharacters(in: .whitespaces) ?? ""
+    if !name.isEmpty && name != old {
+      self.perform(.rename(item, name))
+    }
   }
 
   @ViewBuilder
@@ -268,6 +331,15 @@ struct SidebarView: View {
     } + programs.map { .code($0.id) }
   }
 
+  /// The last visible row that belongs to an item: for a sheet, its last table or its initializer
+  private func lastRow(of item: WorkbookItem) -> WorkbookItem {
+    guard case .sheet(let id) = item, !self.collapsedIDs.contains(id) else {
+      return item
+    }
+    return self.model.workbook[sheet: id]?.tables.last.map { .table($0.id, id) } ??
+      .code(.sheetInitializer(id))
+  }
+
   /// The sheet to which an initializer or a table belongs
   private func parent(of item: WorkbookItem) -> SheetID? {
     switch item {
@@ -281,8 +353,17 @@ struct SidebarView: View {
   /// Handles a key while the sidebar has the focus.
   private func handle(_ key: KeyEquivalent, _ sheets: [Sheet],
                       _ programs: [Code]) -> KeyPress.Result {
+    // The text field for a name needs the keys
+    guard self.renamedItem == nil else {
+      return .ignored
+    }
     guard self.assetID == nil else {
       return self.keys.assetAction(key)
+    }
+    if key == .return, self.isEditable, let item = self.item,
+       self.model.workbook.canRename(item) {
+      self.rename(item)
+      return .handled
     }
     guard [.upArrow, .downArrow, .leftArrow, .rightArrow].contains(key) else {
       return .ignored
@@ -389,6 +470,8 @@ struct SidebarRow<Status: View>: View {
   let isExpanded: Bool?
   let toggle: () -> Void
   let select: () -> Void
+  /// The text field for a new name; nil if the user is not changing the name
+  let nameField: ItemNameField?
   let status: Status
 
   init(title: String,
@@ -398,6 +481,7 @@ struct SidebarRow<Status: View>: View {
        isExpanded: Bool?,
        toggle: @escaping () -> Void,
        select: @escaping () -> Void,
+       nameField: ItemNameField?,
        @ViewBuilder status: () -> Status) {
     self.title = title
     self.systemImage = systemImage
@@ -406,6 +490,7 @@ struct SidebarRow<Status: View>: View {
     self.isExpanded = isExpanded
     self.toggle = toggle
     self.select = select
+    self.nameField = nameField
     self.status = status()
   }
 
@@ -422,26 +507,44 @@ struct SidebarRow<Status: View>: View {
         Color.clear
           .frame(width: SidebarMetrics.chevronWidth, height: SidebarMetrics.iconSize)
       }
-      Button(action: self.select) {
+      if let nameField = self.nameField {
         HStack(spacing: SidebarMetrics.spacing) {
-          Image(systemName: self.systemImage)
-            .foregroundStyle(.tint)
-            .frame(width: SidebarMetrics.iconSize, height: SidebarMetrics.iconSize)
-          Text(verbatim: self.title)
-            .lineLimit(1)
-            .truncationMode(.middle)
-          Spacer(minLength: 0)
-          self.status
+          self.icon
+          nameField
         }
         .padding(.vertical, SidebarMetrics.padding)
         .padding(.trailing, 8)
-        .contentShape(Rectangle())
+      } else {
+        self.label
       }
-      .buttonStyle(.plain)
-      .accessibilityAddTraits(self.highlight == .none ? [] : .isSelected)
     }
     .padding(.leading, CGFloat(self.depth) * SidebarMetrics.indentation)
     .background(self.background, in: .rect(cornerRadius: 6))
+  }
+
+  private var icon: some View {
+    Image(systemName: self.systemImage)
+      .foregroundStyle(.tint)
+      .frame(width: SidebarMetrics.iconSize, height: SidebarMetrics.iconSize)
+  }
+
+  /// This is not a button, since the user could not drag it.
+  private var label: some View {
+    HStack(spacing: SidebarMetrics.spacing) {
+      self.icon
+      Text(verbatim: self.title)
+        .lineLimit(1)
+        .truncationMode(.middle)
+      Spacer(minLength: 0)
+      self.status
+    }
+    .padding(.vertical, SidebarMetrics.padding)
+    .padding(.trailing, 8)
+    .contentShape(Rectangle())
+    .accessibilityElement(children: .combine)
+    .accessibilityAddTraits(self.highlight == .none ? .isButton : [.isButton, .isSelected])
+    .accessibilityAction(.default, self.select)
+    .onTapGesture(perform: self.select)
   }
 
   private var background: AnyShapeStyle {
@@ -453,6 +556,134 @@ struct SidebarRow<Status: View>: View {
       case .selected:
         return AnyShapeStyle(.tint.opacity(0.2))
     }
+  }
+}
+
+///
+/// What the user drags in the sidebar, and where it would go
+///
+@Observable
+final class SidebarDrag {
+
+  struct Target: Equatable {
+    /// The row over which the pointer is
+    let pointed: WorkbookItem
+    /// The new position
+    let index: Int
+    /// The row at which the line is, and whether the line is above or below it
+    let row: WorkbookItem
+    let isAbove: Bool
+  }
+
+  /// The drag that has started last in any window. The item of a cancelled drag stays, and must not
+  /// move when something from another window arrives.
+  private static weak var last: SidebarDrag? = nil
+
+  @ObservationIgnored private var draggedItem: WorkbookItem? = nil
+  var target: Target? = nil
+
+  var item: WorkbookItem? {
+    return SidebarDrag.last === self ? self.draggedItem : nil
+  }
+
+  func start(_ item: WorkbookItem) {
+    self.draggedItem = item
+    SidebarDrag.last = self
+  }
+
+  func end() {
+    self.draggedItem = nil
+    self.target = nil
+  }
+}
+
+///
+/// Lets the user drag a row of the sidebar to another place among its siblings. A line shows where
+/// it goes.
+///
+private struct SidebarDragging: ViewModifier {
+  let item: WorkbookItem
+  let model: WorkbookModel
+  let drag: SidebarDrag
+  let isEnabled: Bool
+  /// Returns the last visible row that belongs to an item
+  let lastRow: (WorkbookItem) -> WorkbookItem
+  let move: (WorkbookItem, Int) -> Void
+
+  @State private var height: CGFloat = 0
+
+  @ViewBuilder
+  func body(content: Content) -> some View {
+    let target = self.drag.target.flatMap { $0.row == self.item ? $0 : nil }
+    let row = content
+      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+        self.height = $0
+      }
+      .overlay(alignment: target?.isAbove ?? true ? .top : .bottom) {
+        if target != nil {
+          Capsule()
+            .fill(.tint)
+            .frame(height: 2)
+            .padding(.horizontal, 4)
+            .allowsHitTesting(false)
+        }
+      }
+      .onDrop(of: self.isEnabled ? [.lispSheetsItem] : [], delegate: self)
+    if self.isEnabled && self.model.workbook.siblings(of: self.item) != nil {
+      row.onDrag {
+        self.drag.start(self.item)
+        let provider = NSItemProvider()
+        provider.registerDataRepresentation(for: .lispSheetsItem, visibility: .ownProcess) {
+          $0(Data(), nil)
+          return nil
+        }
+        return provider
+      }
+    } else {
+      row
+    }
+  }
+}
+
+extension SidebarDragging: DropDelegate {
+
+  private func target(_ info: DropInfo) -> SidebarDrag.Target? {
+    let workbook = self.model.workbook
+    // Something from another window has no item here
+    guard let item = self.drag.item, let siblings = workbook.siblings(of: item),
+          let index = workbook.dropIndex(of: item, onto: self.item,
+                                         isUpperHalf: info.location.y < self.height / 2) else {
+      return nil
+    }
+    let isAbove = index < siblings.count
+    return SidebarDrag.Target(pointed: self.item, index: index,
+                              row: isAbove ? siblings[index] : self.lastRow(siblings[index - 1]),
+                              isAbove: isAbove)
+  }
+
+  func dropUpdated(info: DropInfo) -> DropProposal? {
+    let target = self.target(info)
+    if target != self.drag.target {
+      self.drag.target = target
+    }
+    return DropProposal(operation: target == nil ? .forbidden : .move)
+  }
+
+  func dropExited(info: DropInfo) {
+    if self.drag.target?.pointed == self.item {
+      self.drag.target = nil
+    }
+  }
+
+  func performDrop(info: DropInfo) -> Bool {
+    let target = self.target(info)
+    let item = self.drag.item
+    self.drag.end()
+    guard let target, let item else {
+      return false
+    }
+    self.move(item, target.index)
+    return true
   }
 }
 

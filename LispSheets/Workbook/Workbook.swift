@@ -144,6 +144,13 @@ nonisolated struct WorkbookProgram: Identifiable, Hashable, Sendable {
     self.syntax = syntax
     self.source = source
   }
+
+  /// Returns a copy with a new identifier.
+  func copy(named name: String) -> WorkbookProgram {
+    var copy = WorkbookProgram(name: name, syntax: self.syntax, source: self.source)
+    copy.unknown = self.unknown
+    return copy
+  }
 }
 
 nonisolated struct WorkbookLibrary: Identifiable, Hashable, Sendable {
@@ -182,6 +189,19 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
   init(id: SheetID = SheetID(), name: String) {
     self.id = id
     self.name = name
+  }
+
+  /// Returns a copy with new identifiers.
+  func copy(named name: String) -> WorkbookSheet {
+    var copy = WorkbookSheet(name: name)
+    copy.cells = self.cells
+    copy.layout = self.layout
+    copy.styles = self.styles
+    copy.initializer = self.initializer.copy(named: self.initializer.name)
+    copy.isPopulated = self.isPopulated
+    copy.tables = self.tables.map { $0.copy(named: $0.name) }
+    copy.unknown = self.unknown
+    return copy
   }
 
   /// Returns the smallest area around `pos` that is surrounded by empty cells, e.g. for a table. It is

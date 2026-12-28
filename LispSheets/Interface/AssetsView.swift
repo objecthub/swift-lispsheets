@@ -54,7 +54,7 @@ struct AssetsView: View {
   @State private var importsFiles = false
   @State private var commands = AssetCommands()
   /// Where the old name of a renamed asset is still mentioned
-  @State private var leftUses: [AssetUse] = []
+  @State private var leftUses: [NameUse] = []
 
   var body: some View {
     let assets = self.model.workbook.assets
@@ -372,12 +372,15 @@ struct AssetsView: View {
       if self.renamedID == node.id {
         HStack(spacing: AssetsView.spacing) {
           self.icon(node)
-          AssetNameField(name: node.name, isFolder: node.isFolder,
-                         isSelected: self.selectedID == node.id, focus: self.$focus) { name in
+          ItemNameField(name: node.name, hasExtension: !node.isFolder,
+                        isSelected: self.selectedID == node.id, focus: self.$focus) { name in
             self.finishRenaming(node, name)
           }
         }
         .padding(.vertical, AssetsView.rowPadding)
+        #if os(macOS)
+        .padding(.trailing, 8)
+        #endif
       } else {
         self.label(node)
       }
@@ -652,10 +655,11 @@ struct AssetsView: View {
   @ViewBuilder
   private func menu(for node: AssetNode) -> some View {
     Group {
-      Button("Rename", systemImage: "pencil") {
+      Button(node.isFolder ? "Rename Folder" : "Rename File", systemImage: "pencil") {
         self.rename(node.id)
       }
-      Button("Duplicate", systemImage: "plus.square.on.square") {
+      Button(node.isFolder ? "Duplicate Folder" : "Duplicate File",
+             systemImage: "plus.square.on.square") {
         self.attempt {
           self.show(try self.model.duplicateAsset(at: node.path))
         }
@@ -707,7 +711,8 @@ struct AssetsView: View {
       }
     }
     Divider()
-    Button("Delete", systemImage: "trash", role: .destructive) {
+    Button(node.isFolder ? "Delete Folder" : "Delete File", systemImage: "trash",
+           role: .destructive) {
       self.commands.delete(node, self.model)
     }
     .disabled(!self.isEditable)
@@ -848,12 +853,13 @@ private enum AssetItem: Identifiable {
 }
 
 ///
-/// The text field for the name of a file or folder in the list. The Return key and a click
-/// elsewhere change the name, and the Escape key cancels this.
+/// The text field for a name in the list of the assets or in the sidebar. The Return key and a
+/// click elsewhere change the name, and the Escape key cancels this. On macOS, the text is exactly
+/// where the label was, and the frame of the field is around it.
 ///
-private struct AssetNameField: View {
+struct ItemNameField: View {
   @State var name: String
-  let isFolder: Bool
+  let hasExtension: Bool
   let isSelected: Bool
   @FocusState.Binding var focus: WorkbookView.Field?
   let finish: (String?) -> Void
@@ -864,16 +870,45 @@ private struct AssetNameField: View {
   @State private var hadFocus = false
   @State private var isFinished = false
 
+  #if os(macOS)
   var body: some View {
+    // This gives the row the height that it has with the label
+    Text(verbatim: " ")
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityHidden(true)
+      .overlay(alignment: .leadingFirstTextBaseline) {
+        self.field
+          .textFieldStyle(.plain)
+          .focusEffectDisabled()
+          // A long name must not go over the frame when it scrolls
+          .padding(.horizontal, 2)
+          .clipped()
+          .padding(.horizontal, -2)
+      }
+      .background {
+        RoundedRectangle(cornerRadius: 4)
+          .fill(.background)
+          .strokeBorder(.tint)
+          .padding(.horizontal, -4)
+          .padding(.vertical, -2)
+      }
+  }
+  #else
+  var body: some View {
+    self.field
+      .textFieldStyle(.roundedBorder)
+  }
+  #endif
+
+  private var field: some View {
     TextField("Name", text: self.$name, selection: self.$selection)
       .labelsHidden()
-      .textFieldStyle(.roundedBorder)
       .autocorrectionDisabled()
       #if os(iOS)
       .textInputAutocapitalization(.never)
       #endif
       .focused(self.$isFocused)
-      .focused(self.$focus, equals: .assetName)
+      .focused(self.$focus, equals: .itemName)
       .onSubmit {
         self.end(self.name)
       }
@@ -920,7 +955,7 @@ private struct AssetNameField: View {
 
   /// Selects the name without its extension.
   private func selectName() {
-    let base = self.isFolder ? self.name : (self.name as NSString).deletingPathExtension
+    let base = self.hasExtension ? (self.name as NSString).deletingPathExtension : self.name
     Task {
       // macOS selects the whole text when the field gets the focus
       if self.name.hasPrefix(base) {
@@ -949,7 +984,7 @@ struct AssetDetails: View {
   private static let maxCount = 200
 
   /// Nil until they are known
-  @State private var uses: [AssetUse]? = nil
+  @State private var uses: [NameUse]? = nil
 
   /// The functions of this view must not capture the workbook. Otherwise, SwiftUI compares all
   /// cells with the previous ones after each edit.
@@ -1103,7 +1138,7 @@ struct AssetIcon: View {
 extension Workbook {
 
   /// Describes the place for the user.
-  func title(of use: AssetUse) -> String {
+  func title(of use: NameUse) -> String {
     let table = { (sheet: SheetID, table: TableID) -> String in
       let sheet = self[sheet: sheet]
       let table = sheet?.tables.first { $0.id == table }

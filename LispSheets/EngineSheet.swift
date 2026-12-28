@@ -29,7 +29,9 @@ nonisolated final class EngineSheet: CSSheet {
 
   let id: SheetID
   let env: Env
-  private let sheetName: String
+  /// The name, which is also the variable for the sheet in all environments. `EngineWorkbook`
+  /// changes it together with this variable.
+  var sheetName: String
   private unowned let workbook: EngineWorkbook
   private var contents: [CellPosition: Content] = [:]
 

@@ -260,6 +260,33 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
   }
 
+  /// Takes over the names of the sheets of the document. Code that uses an old name fails from now
+  /// on. Returns true if a name has changed.
+  func renameSheets(like sheets: [WorkbookSheet]) -> Bool {
+    let renamed = sheets.compactMap { sheet in
+      self.sheet(sheet.id).flatMap { $0.name == sheet.name ? nil : ($0, sheet.name) }
+    }
+    // Two sheets can have swapped their names, so the old names go first
+    for (sheet, _) in renamed {
+      let old = self.symbol(sheet.name)
+      for env in self.environments {
+        self.bind(old, to: .uninit(old), in: env)
+      }
+    }
+    for (sheet, name) in renamed {
+      sheet.sheetName = name
+      for env in self.environments {
+        self.bind(self.symbol(name), to: .object(sheet), in: env)
+      }
+    }
+    return !renamed.isEmpty
+  }
+
+  /// Puts the sheets into the order of the document.
+  func sortSheets(like sheets: [WorkbookSheet]) {
+    self.sheets = sheets.compactMap { self.sheet($0.id) }
+  }
+
   /// Copies what the programs of the workbook defined and imported into the environment of a
   /// sheet, since environments of LispKit have no parent. The names of sheets stay as they are.
   private func copyDefinitions(to sheet: EngineSheet) {

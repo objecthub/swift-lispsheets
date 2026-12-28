@@ -3,6 +3,8 @@
 //  LispSheets
 //
 
+import Foundation
+
 ///
 /// A part of a workbook that the main view can show
 ///
@@ -106,6 +108,79 @@ nonisolated struct WorkbookNavigation: Equatable {
 }
 
 nonisolated extension Workbook {
+
+  /// The items among which the user can move `item`, in their order. Nil if it has a fixed place,
+  /// like the initializers.
+  func siblings(of item: WorkbookItem) -> [WorkbookItem]? {
+    let siblings: [WorkbookItem]
+    switch item {
+      case .sheet:
+        siblings = self.sheets.map { .sheet($0.id) }
+      case .table(_, let sheet):
+        siblings = self[sheet: sheet]?.tables.map { .table($0.id, sheet) } ?? []
+      case .code(.program):
+        siblings = self.programs.map { .code(.program($0.id)) }
+      case .code(.library):
+        siblings = self.libraries.map { .code(.library($0.id)) }
+      case .code, .asset:
+        siblings = []
+    }
+    return siblings.contains(item) ? siblings : nil
+  }
+
+  /// Returns the position among its siblings that `item` gets when it is dropped onto the row of
+  /// `target`: it goes before the sibling that is there now. Nil if it cannot be dropped there, or
+  /// if it would stay where it is.
+  func dropIndex(of item: WorkbookItem, onto target: WorkbookItem, isUpperHalf: Bool) -> Int? {
+    guard let siblings = self.siblings(of: item),
+          let position = siblings.firstIndex(of: item) else {
+      return nil
+    }
+    let index: Int
+    if let row = siblings.firstIndex(of: target) {
+      index = isUpperHalf ? row : row + 1
+    } else if case .sheet = item, let sheet = target.sheet,
+              let row = siblings.firstIndex(of: .sheet(sheet)) {
+      // The initializer and the tables are below their sheet
+      index = row + 1
+    } else if case .table(_, let sheet) = item, target == .code(.sheetInitializer(sheet)) {
+      index = 0
+    } else if case .code(.program) = item, target == .code(.program(self.initializer.id)) {
+      index = 0
+    } else {
+      return nil
+    }
+    return index == position || index == position + 1 ? nil : index
+  }
+
+  /// Returns the cells with a name such as `B3`, `B2:C9` or `Data.B3`. Without a sheet, they belong
+  /// to `sheet`.
+  func selection(named name: String, sheet: SheetID) -> (SheetID, GridSelection)? {
+    if let selection = GridSelection(name) {
+      return (sheet, selection)
+    }
+    guard let dot = name.lastIndex(where: { $0 == "." || $0 == "!" }),
+          let selection = GridSelection(String(name[name.index(after: dot)...])) else {
+      return nil
+    }
+    let sheetName = name[..<dot].trimmingCharacters(in: CharacterSet(charactersIn: "`' "))
+    let found = self.sheets.first { $0.name == sheetName } ??
+      self.sheets.first { $0.name.lowercased() == sheetName.lowercased() }
+    return found.map { ($0.id, selection) }
+  }
+
+  /// Can the user give the item another name in the sidebar? The name of a library is part of its
+  /// source.
+  func canRename(_ item: WorkbookItem) -> Bool {
+    switch item {
+      case .sheet, .table:
+        return true
+      case .code(.program(let id)):
+        return id != self.initializer.id
+      case .code, .asset:
+        return false
+    }
+  }
 
   func contains(_ item: WorkbookItem) -> Bool {
     switch item {

@@ -71,8 +71,10 @@ struct WorkbookView: View {
     case program
     /// A text field of the format
     case format
-    /// The name of an asset in the list of the assets
-    case assetName
+    /// The name of something in the sidebar, or of an asset in the list of the assets
+    case itemName
+    /// The names of the selected cells beside the formula bar, which only macOS can edit
+    case position
     /// The sidebar, which only macOS has
     case sidebar
     /// The text of an asset, which only macOS can edit
@@ -270,6 +272,11 @@ struct WorkbookView: View {
       self.formulaBar(sheet)
       Divider()
       self.grid(sheet)
+        #if os(macOS)
+        .overlay(alignment: .bottomTrailing) {
+          SelectionSummary(model: self.model, sheet: sheet.id, selection: self.selection(sheet))
+        }
+        #endif
       self.message(sheet)
     } else {
       ContentUnavailableView("No Sheets", systemImage: "tablecells",
@@ -342,6 +349,16 @@ struct WorkbookView: View {
         }
       }
     }
+    .alert("Some code still contains the old name.",
+           isPresented: Binding {
+      !self.model.leftUses.isEmpty
+    } set: { _ in
+      self.model.leftUses = []
+    }, presenting: self.model.leftUses) { _ in
+      Button("OK") {}
+    } message: { uses in
+      Text("Check whether it has to be changed: \(self.model.workbook.summary(uses))")
+    }
     .alert("New Program", isPresented: self.$namesProgram) {
       TextField("Name", text: self.$programName)
       Button("Cancel", role: .cancel) {}
@@ -400,9 +417,7 @@ struct WorkbookView: View {
     }) {
       AssetInspector(model: self.model, node: node, isEditable: self.isEditable) { sheet, pos in
         if self.commit() {
-          self.show(.sheet(sheet))
-          self.cellInput.selections[sheet] = GridSelection(pos)
-          self.requestFocus(.grid)
+          self.select(GridSelection(pos), ofSheet: sheet)
         }
       }
       .id(node.id)
@@ -490,13 +505,34 @@ struct WorkbookView: View {
       case .table(let id, let sheet):
         self.show(.table(id, sheet))
       case .cell(let pos, let sheet):
-        self.show(.sheet(sheet))
-        // The grid scrolls to a new selection only if it is visible already
-        Task {
-          self.cellInput.selections[sheet] = GridSelection(pos)
-          self.requestFocus(.grid)
-        }
+        self.select(GridSelection(pos), ofSheet: sheet)
     }
+  }
+
+  /// Shows cells and selects them.
+  private func select(_ selection: GridSelection, ofSheet id: SheetID) {
+    if self.item != .sheet(id) {
+      self.show(.sheet(id))
+    }
+    // The grid scrolls to a new selection only if it is visible already
+    Task {
+      self.cellInput.selections[id] = selection
+      self.requestFocus(.grid)
+    }
+  }
+
+  /// Jumps to the cells that the user has typed beside the formula bar, e.g. `B3` or `Data.B3`.
+  private func jump(to name: String) -> Bool {
+    guard let current = self.sheet, let (id, selection) = self.model.workbook.selection(
+            named: name, sheet: current.id) else {
+      return false
+    }
+    if self.commit() {
+      // With the grid of another sheet, the text field would keep the focus
+      self.requestFocus(.grid)
+      self.select(selection, ofSheet: id)
+    }
+    return true
   }
 
   /// Runs an expression of the console.
@@ -544,10 +580,22 @@ struct WorkbookView: View {
       case .addSheet:
         self.sheetName = ""
         self.namesSheet = true
+      case .duplicate(let item):
+        self.attempt {
+          if let copy = try self.model.duplicate(item) {
+            self.show(copy)
+          }
+        }
       case .deleteSheet(let id):
         self.perform {
           try self.model.removeSheet(id)
         }
+      case .rename(let item, let name):
+        self.attempt {
+          try self.model.rename(item, to: name)
+        }
+      case .move(let item, let index):
+        self.model.move(item, to: index)
       case .importTable(let id):
         if let sheet = self.target(id) {
           self.targetID = sheet.id
@@ -580,6 +628,15 @@ struct WorkbookView: View {
         break
       case .insertImage:
         self.importsImages = self.showsSheet
+    }
+  }
+
+  /// Performs a change right away, so that the sidebar never shows the old state again.
+  private func attempt(_ action: () throws -> Void) {
+    do {
+      try action()
+    } catch {
+      self.error = error.localizedDescription
     }
   }
 
@@ -936,10 +993,18 @@ struct WorkbookView: View {
     let isPrompt = content != nil && self.model.input(at: pos, sheet: sheet.id) == nil
     let prompt = isPrompt ? String((state?.text ?? "").prefix(WorkbookView.maxPromptLength)) : ""
     return HStack {
+      #if os(macOS)
+      PositionField(name: selection.name, focus: self.$focus, jump: {
+        self.jump(to: $0)
+      }, cancel: {
+        self.requestFocus(.grid)
+      })
+      #else
       Text(verbatim: pos.description)
         .font(.callout.monospaced())
         .foregroundStyle(.secondary)
         .frame(minWidth: 44, alignment: .leading)
+      #endif
       self.formulaField(prompt: prompt)
       if self.showsHandler {
         ProgressView()
@@ -1147,18 +1212,25 @@ struct WorkbookView: View {
 
   private func focusChanged() {
     #if os(macOS)
+    if self.focus == .sidebar, let request = self.focusRequest, request.field == .grid,
+       request.time.duration(to: .now) < .seconds(0.5) {
+      // The sidebar gets the focus when the grid of another sheet disappears
+      self.focusRequest = nil
+      self.focus = .grid
+      return
+    }
     switch self.focus {
-      case .grid, .formula, .program, .asset:
+      case .grid, .formula, .position, .program, .asset:
         // The inspector belongs to what has the focus
         self.assetID = self.item?.assetID
-      case .format, .sidebar, .assetName, .console, nil:
+      case .format, .sidebar, .itemName, .console, nil:
         break
     }
     #endif
     switch self.focus {
       case .formula:
         self.moveCursorToEnd()
-      case .program, .format, .assetName, .sidebar, .asset, .console:
+      case .program, .format, .itemName, .position, .sidebar, .asset, .console:
         _ = self.commit(takesFocus: false)
       case .grid:
         break
@@ -1473,7 +1545,7 @@ struct WorkbookView: View {
     }
     .onAppear {
       // With the arrow keys, the user can go through the sidebar
-      if self.focus != .sidebar && self.focus != .assetName {
+      if self.focus != .sidebar && self.focus != .itemName {
         self.focus = .grid
       }
     }
@@ -1505,6 +1577,12 @@ struct WorkbookView: View {
             .accessibilityAddTraits(isSelected ? .isSelected : [])
             .contextMenu {
               if self.isEditable {
+                #if os(macOS)
+                Button("Duplicate Sheet") {
+                  self.perform(.duplicate(.sheet(sheet.id)))
+                }
+                Divider()
+                #endif
                 Button("Delete Sheet", role: .destructive) {
                   self.perform {
                     // What was typed into a cell of this sheet is no longer needed

@@ -1,5 +1,5 @@
 //
-//  AssetUse.swift
+//  NameUse.swift
 //  LispSheets
 //
 
@@ -7,9 +7,9 @@ import Foundation
 import LispKitCS
 
 ///
-/// A place in a workbook that refers to an asset
+/// A place in a workbook that contains the name of an asset, a sheet, a table or a program
 ///
-nonisolated enum AssetUse: Hashable, Sendable {
+nonisolated enum NameUse: Hashable, Sendable {
   /// The formula in a cell contains the name
   case cell(SheetID, CellPosition)
   /// The table is read from the asset
@@ -24,12 +24,12 @@ nonisolated extension Workbook {
 
   /// Returns where the workbook uses assets. In code, a use is the name of an asset in quotes, so
   /// names that code computes are not found. `data` returns the data of an asset.
-  func uses(ofAssets names: [String], data: (String) -> Data?) -> [AssetUse] {
+  func uses(ofAssets names: [String], data: (String) -> Data?) -> [NameUse] {
     let keys = Set(names.map { AssetCatalog.key($0) })
     guard !keys.isEmpty else {
       return []
     }
-    var uses: [AssetUse] = []
+    var uses: [NameUse] = []
     for sheet in self.sheets {
       for (pos, cell) in sheet.cells.sorted(by: { $0.key < $1.key }) {
         if case .formula(let source, _) = cell.content,
@@ -55,20 +55,24 @@ nonisolated extension Workbook {
   /// Returns the programs and libraries that contain the name of an asset in quotes. `keys` are the
   /// keys of the names (see `AssetCatalog.key`).
   func programs(usingAssets keys: Set<String>, data: (String) -> Data?) -> [WorkbookBundle.Part] {
+    return self.programs(where: { AssetReference.isMentioned(keys, in: $0) }, data: data)
+  }
+
+  /// Returns the programs and libraries whose source satisfies `condition`, also those in assets.
+  func programs(where condition: (String) -> Bool,
+                data: (String) -> Data?) -> [WorkbookBundle.Part] {
     var parts: [WorkbookBundle.Part] = []
-    for program in [self.initializer] + self.programs
-        where AssetReference.isMentioned(keys, in: program.source) {
+    for program in [self.initializer] + self.programs where condition(program.source) {
       parts.append(.program(program.id))
     }
-    for sheet in self.sheets where AssetReference.isMentioned(keys, in: sheet.initializer.source) {
+    for sheet in self.sheets where condition(sheet.initializer.source) {
       parts.append(.sheetInitializer(sheet.id))
     }
-    for library in self.libraries where AssetReference.isMentioned(keys, in: library.source) {
+    for library in self.libraries where condition(library.source) {
       parts.append(.library(library.id))
     }
     for asset in self.assets.entries where EngineWorkbook.syntax(ofAsset: asset.name) != nil {
-      if let data = data(asset.name),
-         AssetReference.isMentioned(keys, in: String(decoding: data, as: UTF8.self)) {
+      if let data = data(asset.name), condition(String(decoding: data, as: UTF8.self)) {
         parts.append(.asset(asset.name))
       }
     }
@@ -100,8 +104,8 @@ nonisolated extension Workbook {
 
 nonisolated extension TableSource {
 
-  /// The code of the source, in which an asset can be mentioned
-  fileprivate var code: String? {
+  /// The code of the source, in which a name can be mentioned
+  var code: String? {
     switch self {
       case .program(let source, _):
         return source

@@ -102,22 +102,13 @@ nonisolated extension CSFormula {
                                 _ sheet: String,
                                 _ syntax: CSSyntax,
                                 isBarred: Bool) -> String {
-    let isIdentifier = (sheet.utf8.first.map { !(UInt8(ascii: "0")...UInt8(ascii: "9") ~= $0) } ??
-      false) && sheet.unicodeScalars.allSatisfy {
-      $0.isASCII && $0.properties.isAlphabetic || "0"..."9" ~= $0 || $0 == "_"
-    }
     switch syntax {
       case .cs:
-        if isIdentifier && !CSScanner.keywords.contains(sheet) &&
-            CSReferenceName.parse(sheet) == nil {
-          return sheet + "." + reference
-        }
-        let name = sheet.replacing("\\", with: "\\\\").replacing("`", with: "\\`")
-        return "`" + name + "`." + reference
+        return CodeName.identifier(sheet) + "." + reference
       case .lispkit:
         let name = sheet.replacing("\\", with: "\\\\").replacing("|", with: "\\|")
         let symbol = name + "." + reference
-        return isBarred || isIdentifier ? symbol : "|" + symbol + "|"
+        return isBarred || CodeName.isPlain(sheet) ? symbol : "|" + symbol + "|"
     }
   }
 }

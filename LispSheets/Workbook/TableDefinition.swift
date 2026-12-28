@@ -34,6 +34,15 @@ nonisolated struct TableDefinition: Identifiable, Hashable, Sendable {
     self.invariant = invariant
     self.source = source
   }
+
+  /// Returns a copy with a new identifier.
+  func copy(named name: String) -> TableDefinition {
+    var copy = TableDefinition(name: name, columns: self.columns, invariant: self.invariant,
+                               source: self.source)
+    copy.unknownSource = self.unknownSource
+    copy.unknown = self.unknown
+    return copy
+  }
 }
 
 nonisolated struct TableColumn: Hashable, Sendable {
