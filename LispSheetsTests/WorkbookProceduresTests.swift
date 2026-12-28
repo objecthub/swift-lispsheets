@@ -239,6 +239,26 @@ struct WorkbookProceduresTests {
     #expect(try self.input("D3", model) == "#DDEBF7")
   }
 
+  @Test func stylesAcceptColorObjects() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(initializer: """
+      (import (lispkit draw))
+      (add-command! "Test"
+        (lambda ()
+          (cell-style-set! #f "A1"
+            (list (cons 'color (color 0.2 0.4 0.6)) (cons 'background "DDEBF780")
+                  (list 'borders (list 'top (cons 'color (color 1 0 0 0.5))))))
+          (cell-set! #f "B1" (cdr (assq 'color (cell-style #f "A1"))))))
+      """))
+    #expect(model.outcome.sheets.values.compactMap(\.error) == [])
+    try await self.runCommand(model)
+    #expect(model.commandError == nil)
+    let style = try #require(model.workbook.sheets[0].cells[try self.position("A1")]?.style)
+    let edge = CellBorders.Edge(color: StyleColor("#FF000080"))
+    #expect(style == CellStyle(color: StyleColor("#336699"), background: StyleColor("#DDEBF780"),
+                               borders: CellBorders(top: edge)))
+    #expect(try self.input("B1", model) == "#336699")
+  }
+
   @Test func theLastStyleOfARangeWins() async throws {
     let model = try await self.run("""
       (range-style-update! #f "*2" '((background . "#0000FF")))
@@ -478,6 +498,35 @@ struct WorkbookProceduresTests {
     #expect(states.prefix(4).map { $0?.button?.color } ==
               [nil, StyleColor("#2F6FDE"), StyleColor("#2F6FDE80"), nil])
     #expect(states.suffix(2).allSatisfy { $0?.button == nil && $0?.error != nil })
+  }
+
+  @Test func buttonsHaveColorsOfPrograms() async throws {
+    let colors = [
+      "\"2F6FDE\"": "#2F6FDE", "\"2f6fde80\"": "#2F6FDE80", "\"#2F6FDE80\"": "#2F6FDE80",
+      "blue": "#0000FF", "accent": "#336699", "color(0.2, 0.4, 0.6)": "#336699",
+      "color(1, 0, 0, 0.5)": "#FF000080", "color(2, -1, 0.5)": "#FF0080", "B1": "#336699"
+    ]
+    let invalid = ["\"\"", "\"#\"", "\"##2F6FDE\"", "\"FFF\"", "\"2F6FD\"", "\"2F6FDE8\"",
+                   "\"+2F6FD\"", "\"GGGGGG\"", "\"blue\"", "true", "[1, 0, 0]", "A1"]
+    let arguments = colors.keys.sorted() + invalid
+    var cells = ["B1": "=accent"]
+    for (row, argument) in arguments.enumerated() {
+      cells["A\(row + 1)"] = "=button(\"x\", \"Test\", \(argument))"
+    }
+    // It must not refer to itself
+    cells["A\(arguments.count)"] = "=button(\"x\", \"Test\", button(\"y\"))"
+    let model = try await self.makeModel(try self.makeWorkbook(cells, initializer: """
+      (import (lispkit draw))
+      (define accent (color 0.2 0.4 0.6))
+      (add-command! "Test" (lambda () 1))
+      """))
+    #expect(model.outcome.sheets.values.compactMap(\.error) == [])
+    for (row, argument) in arguments.enumerated() {
+      let state = model.state(of: CellPosition(column: 0, row: row),
+                              sheet: model.workbook.sheets[0].id)
+      #expect(state?.button?.color?.description == colors[argument], "\(argument)")
+      #expect((state?.error == nil) == (colors[argument] != nil), "\(argument)")
+    }
   }
 
   @Test func buttonsKeepTheirProcedures() async throws {

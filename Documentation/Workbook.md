@@ -105,11 +105,15 @@ A style is an association list. A hash table works, too.
 | --- | --- |
 | `font`, `size` | The name of the font; the size in points |
 | `bold`, `italic`, `underline`, `strikethrough`, `wrap` | `#t` or `#f` |
-| `color`, `background` | `"#RRGGBB"` or `"#RRGGBBAA"` |
+| `color`, `background` | A color, see below |
 | `align` | `left`, `center` or `right` |
 | `valign` | `top`, `middle` or `bottom` |
 | `format` | `number`, `percent`, `scientific`, `currency` or `date`; or a list with one of these and its properties `decimals`, `grouping`, `currency` and `pattern`, e.g. `(number (decimals . 2) (grouping . #t))`, `(currency (currency . "CHF"))` or `(date (pattern . "dd.MM.yyyy"))` |
 | `borders` | A list with `top`, `left`, `bottom`, `right` or `all`, and for each `#t` or a list with `color` and `width`, e.g. `((top . #t) (bottom . ((color . "#C00000") (width . 2))))`. A border with the width 0 hides that of a default. Two neighbors share the border between them, so changing it in one cell also changes it in the other |
+
+A color is a string with hexadecimal digits, `"#RRGGBB"` or `"#RRGGBBAA"`, where `#` can be left out, or
+a color object of `(lispkit draw)`, e.g. `(color 0.2 0.4 0.9)` or `blue`. `cell-style` always returns
+strings.
 
 The value `default` removes a property, so that the cell gets it from its row, its column, the sheet or
 the workbook.
@@ -244,15 +248,19 @@ which can change the workbook.
 
 | Procedure | Description |
 | --- | --- |
-| `(button title [action [color]])` | Returns a button. _action_ is the name of a command, or a procedure without parameters. Without it, _title_ is also the name of the command. _color_ is `"#RRGGBB"` or `"#RRGGBBAA"`; without it, or with `#f`, the button is gray |
+| `(button title [action [color]])` | Returns a button. _action_ is the name of a command, or a procedure without parameters. Without it, _title_ is also the name of the command. _color_ is a color as in [styles](#styles); without it, or with `#f`, the button is gray |
 | `(button-cell)` | The identifier of the cell with the button that has started the running program, or `#f` |
 
 ```
 =button("Approve", "Approve order")
 =button("Next month", => move-month(1))
 =button("Delete", "Delete order", "#F4B6B6")
+=button("Ship", "Ship order", color(0.7, 0.9, 0.7))
 =if D3 == "open" then button("Approve", "Approve order") else "Done"
 ```
+
+The last button needs `(import (lispkit draw))` in an initializer. This can also define colors for many
+buttons, e.g. `(define accent (color 0.2 0.4 0.9))`.
 
 With `button-cell`, one command can serve the buttons of many rows:
 

@@ -846,6 +846,18 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   }
 }
 
+nonisolated extension StyleColor {
+
+  /// Components that are not between 0 and 1 are replaced with the closest valid value.
+  fileprivate init(_ color: LispKit.Color) {
+    func byte(_ value: Double) -> UInt8 {
+      return value > 0 ? UInt8((min(value, 1) * 255).rounded()) : 0
+    }
+    self.init(red: byte(Double(color.red)), green: byte(Double(color.green)),
+              blue: byte(Double(color.blue)), alpha: byte(Double(color.alpha)))
+  }
+}
+
 ///
 /// Converts styles to association lists and back, e.g. `((bold . #t) (color . "#C00000"))`
 ///
@@ -955,11 +967,23 @@ nonisolated struct StyleCoder {
     return number
   }
 
+  /// A color is a color object of `(lispkit draw)`, or a string with 6 or 8 hexadecimal digits,
+  /// with or without `#`.
   func color(_ expr: Expr) throws -> StyleColor {
-    guard case .string(let text) = expr, let color = StyleColor(text as String) else {
-      throw self.failure("$0 is not a color; use e.g. \"#C00000\"", expr)
+    switch expr {
+      case .object(let object):
+        if let color = object as? LispKit.Color {
+          return StyleColor(color)
+        }
+      case .string(let string):
+        let text = string as String
+        if let color = StyleColor(text.hasPrefix("#") ? text : "#" + text) {
+          return color
+        }
+      default:
+        break
     }
-    return color
+    throw self.failure("$0 is not a color; use e.g. \"#C00000\" or a color object", expr)
   }
 
   private func choice<T>(_ expr: Expr, _ make: (String) -> T?) throws -> T {

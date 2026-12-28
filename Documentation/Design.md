@@ -897,8 +897,10 @@ moved and saved like every formula, and the format of the document has nothing s
 - **Style.** The button fills its cell, also a merged one, except for a small margin, where the
   background of the cell is visible. Font, color and alignment apply to the title, which is in the
   center by default. The border of the button has the color of the title.
-- **Color.** The third argument is the color of the button, written as in styles. Without it, or
-  with `#f`, the button is gray. It does not depend on the background of the cell.
+- **Color.** The third argument is the color of the button: a string such as `"#2F6FDE"`, also
+  without `#`, or a color object, e.g. `color(0.2, 0.4, 0.9)`, if an initializer imports
+  `(lispkit draw)`. The same is possible for the colors of styles in programs. Without the argument,
+  or with `#f`, the button is gray. It does not depend on the background of the cell.
 - **Trust.** In a workbook that is not trusted, the cell shows the title as text.
 - **Inserting.** Insert > Button… and the menu of the cells ask for a command and a title, and enter
   the formula into the active cell.
