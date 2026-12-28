@@ -35,8 +35,8 @@ single undo step. If the program fails or is stopped, nothing changes.
 
 ## Arguments
 
-- _sheet_: a sheet, or `#f` for the current sheet. In a command or change handler of a sheet, this is
-  that sheet; in a command of the workbook, it is the sheet that the user sees.
+- _sheet_: a sheet, or `#f` for the current sheet. In a command or change handler of a sheet, this
+  is that sheet; in a command of the workbook, it is the sheet that the user sees.
 - _cell_: a name such as `"B3"`, or a cell identifier of `(lispkit cs)`
 - _range_: a name such as `"A1:C9"`, `"B*"` (a column) or `"*3"` (a row), or a range of
   `(lispkit cs)`
@@ -172,12 +172,12 @@ always need `asset-path`:
 ```
 
 - **Programs that can write** can change the file. They also get the path of a file that does not
-  exist yet if there is no such asset, and can create it. When the program has succeeded, all changed
-  and new files become assets. For SQLite databases, this includes all changes that are committed, even
-  if the database is still open. If the program deletes a file, the asset stays. The files are
-  removed when the program has ended, so each run has to call `asset-path` again. A command that
-  uses a database opens it each time, and should close it at the end. For a database that stays open,
-  use `live-asset-path`.
+  exist yet if there is no such asset, and can create it. When the program has succeeded, all
+  changed and new files become assets. For SQLite databases, this includes all changes that are
+  committed, even if the database is still open. If the program deletes a file, the asset stays. The
+  files are removed when the program has ended, so each run has to call `asset-path` again. A
+  command that uses a database opens it each time, and should close it at the end. For a database
+  that stays open, use `live-asset-path`.
 - **All other code** gets a file that is only for reading. It is replaced when the asset changes.
 
 ### Live files
@@ -194,23 +194,24 @@ use:
     (process-statement (prepare-statement db "INSERT INTO orders VALUES (1, 'Tea')"))))
 ```
 
-- Initializers and programs that can write can call it. If there is no such asset, they can create the
-  file.
-- Changes count at once, even if the program fails later. Undo does not take them back. Changes of an
-  open transaction do not count until it is committed.
-- All code reads the current content of the file. Tables and formulas that use the asset are computed
-  again when the program has ended, or when the program reads them.
-- The workbook gets the changes when it is saved. A command that only changes a live file is still an
-  undo step, since the system would otherwise not save the workbook. Undoing it has no effect on the
-  file.
+- Initializers and programs that can write can call it. If there is no such asset, they can create
+  the file.
+- Changes count at once, even if the program fails later. Undo does not take them back. Changes of
+  an open transaction do not count until it is committed.
+- All code reads the current content of the file. Tables and formulas that use the asset are
+  computed again when the program has ended, or when the program reads them.
+- The workbook gets the changes when it is saved. A command that only changes a live file is still
+  an undo step, since the system would otherwise not save the workbook. Undoing it has no effect on
+  the file.
 - Commands should end their transactions. While one is open that locks the whole database, as with
   `BEGIN EXCLUSIVE`, the app cannot read the file. If the workbook is saved then, it gets an earlier
-  version of the database, and the app shows a message. The next save after the `COMMIT` is complete.
+  version of the database, and the app shows a message. The next save after the `COMMIT` is
+  complete.
 - While an asset has a live file, `write-asset!` and `delete-asset!` fail for it, and `asset-path`
   returns the live file to programs that can write. A program that has already changed an asset, or
   has called `asset-path` for it, cannot get a live file for it.
-- If the user locks, renames, moves, replaces or deletes the asset in the app, the workbook keeps the
-  changes made so far, and ignores later ones. The programs have to run again.
+- If the user locks, renames, moves, replaces or deletes the asset in the app, the workbook keeps
+  the changes made so far, and ignores later ones. The programs have to run again.
 
 ### Locked assets
 
@@ -267,11 +268,11 @@ With `button-cell`, one command can serve the buttons of many rows:
 - The name of the command is looked up when the user clicks: first among the commands of the sheet
   with the button, then among those of the workbook. If there is none, the button is dimmed.
 - The current sheet is the one with the button.
-- `button-cell` returns the cell in which the button was when the user clicked, also after the program
-  has inserted or deleted rows or columns.
+- `button-cell` returns the cell in which the button was when the user clicked, also after the
+  program has inserted or deleted rows or columns.
 - The style of the cell applies to the button: its background is the color of the button.
-- On the Mac, a click with the Option key selects the cell instead. On iPhone and iPad, hold a finger
-  on the button.
+- On the Mac, a click with the Option key selects the cell instead. On iPhone and iPad, hold a
+  finger on the button.
 
 ## Change handlers
 
@@ -296,10 +297,10 @@ workbook:
 
 - Only direct edits call handlers: the user types into a cell, clears cells, pastes cells, or moves
   them. If several cells change at once, a handler is called once, with those in its range whose
-  content is different now. Changes by programs, new results of formulas, changed styles, inserted or deleted rows and
-  columns, undo and redo do not call handlers.
-- An edit and everything that its handlers write are one undo step. If a handler fails or is stopped,
-  the edit stays, but the changes of all of its handlers are discarded.
+  content is different now. Changes by programs, new results of formulas, changed styles, inserted
+  or deleted rows and columns, undo and redo do not call handlers.
+- An edit and everything that its handlers write are one undo step. If a handler fails or is
+  stopped, the edit stays, but the changes of all of its handlers are discarded.
 - If the user edits several cells before the handlers can run, e.g. while the initializers run, what
   the handlers write are separate undo steps.
 - What the user enters while a handler is running is put into the sheet when it has ended, and then

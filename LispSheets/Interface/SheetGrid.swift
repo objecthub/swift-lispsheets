@@ -687,7 +687,7 @@ struct SheetGrid: View {
 
   // MARK: - Controls in cells
 
-  /// Is the Option key pressed, so that a click selects a cell with a button instead of pressing it?
+  /// Is the Option key pressed, so that a click selects a cell instead of pressing its button?
   private static var isSelectingControls: Bool {
     #if os(macOS)
     return NSEvent.modifierFlags.contains(.option)
