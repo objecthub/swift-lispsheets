@@ -259,8 +259,8 @@ which can change the workbook.
 =if D3 == "open" then button("Approve", "Approve order") else "Done"
 ```
 
-The last button needs `(import (lispkit draw))` in an initializer. This can also define colors for many
-buttons, e.g. `(define accent (color 0.2 0.4 0.9))`.
+The procedure `color` needs `(import (lispkit draw))` in an initializer. This can also define colors for
+many buttons, e.g. `(define accent (color 0.2 0.4 0.9))`.
 
 With `button-cell`, one command can serve the buttons of many rows:
 
