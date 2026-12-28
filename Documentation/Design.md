@@ -303,7 +303,8 @@ Users select a range and change its style in a panel. Programs can do the same w
 - **Cell.** Background, horizontal and vertical alignment, wrapping, borders (all, outside, inside,
   or single edges, with color and width, and a button that clears all).
 - **Value.** Automatic, number, percent, scientific, currency, date or checkbox, with decimals,
-  thousands separators, currency and date pattern, and a preview with the active cell.
+  thousands separators, currency and date pattern, and a preview with the active cell. Checkbox only
+  sets the format; empty cells stay empty.
 - **What it shows.** How the selected cells look, including the defaults of their row, column, sheet
   and workbook. If they differ in a property, it is shown as mixed.
 - **What it changes.** Only the property that the user touches. For cells, this is their own style;
@@ -950,7 +951,7 @@ A checkbox is a format for booleans, not another kind of cell. So formulas and p
 | Anything else, or an error | The same as without the format |
 
 - **Look.** The checkbox is in the center of the cell unless the style aligns it. Its size and color
-  follow the font. Without the format, booleans are shown as `true` and `false`.
+  follow the font. Without the format, booleans are shown as `true` and `false`, also in the center.
 - **Clicks.** A click on the box changes it and selects the cell. A click on the rest of the cell
   only selects it. Option-click, or holding a finger on the box, selects the cell without a change.
 - **Keyboard.** The space bar changes the checkbox in the active cell. If the cell is empty, it gets

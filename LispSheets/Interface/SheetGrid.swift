@@ -1400,9 +1400,9 @@ private struct CellView: View {
       case .right:
         horizontal = .trailing
       case nil:
-        let isCheckbox = self.style.format?.kind == .checkbox && self.state?.boolean != nil
-        horizontal = isImage || isCheckbox || self.state?.button != nil ? .center :
-          self.isNumber ? .trailing : .leading
+        // Booleans are in the center with and without a checkbox
+        let isCentered = isImage || self.state?.boolean != nil || self.state?.button != nil
+        horizontal = isCentered ? .center : self.isNumber ? .trailing : .leading
     }
     switch self.style.valign {
       case .top:
