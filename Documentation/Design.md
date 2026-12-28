@@ -25,7 +25,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Tables: sources, types, invariants, refresh, definitions in the app | Implemented |
 | Editing the records of CSV and SQLite tables in the app | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
-| Console for expressions and errors | Yes, on macOS |
+| Console for expressions and errors | Implemented on macOS |
 | Buttons for commands in sheets | Not implemented |
 | Change handlers, listing and removing commands | Implemented |
 | [Reading, writing](#programs-and-asset-files) and locking assets | Implemented |
@@ -36,7 +36,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Managing assets](#assets) with folders | Implemented |
 | [Window on macOS](#window-on-macos): both sidebars, Back and Forward | Implemented |
 | Window on macOS: changing tables and assets in the inspector, editing text assets | Implemented |
-| Window on macOS: code editor and console | Yes |
+| Window on macOS: code editor and console | Implemented |
 | Window on macOS: reordering and renaming | Not implemented |
 
 ### Decisions
