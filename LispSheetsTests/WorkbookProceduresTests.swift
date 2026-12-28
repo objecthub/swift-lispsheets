@@ -459,6 +459,27 @@ struct WorkbookProceduresTests {
     #expect(try self.text("A3", model) == "-")
   }
 
+  @Test func buttonsHaveColors() async throws {
+    var workbook = try self.makeWorkbook([
+      "A1": "=button(\"Test\")", "A2": "=button(\"x\", \"Test\", \"#2F6FDE\")",
+      "A3": "=button(\"x\", => 1, \"#2f6fde80\")", "A4": "@=(button \"x\" \"Test\" #f)",
+      "A5": "=button(\"x\", \"Test\", \"blue\")", "A6": "=button(\"x\", \"Test\", 1)"
+    ], initializer: "(add-command! \"Test\" (lambda () 1))")
+    // The background belongs to the cell and not to the button
+    for name in ["A1", "A2"] {
+      workbook.sheets[0].cells[try self.position(name)]?.style =
+        CellStyle(background: StyleColor("#C00000"))
+    }
+    let model = try await self.makeModel(workbook)
+    let states = try ["A1", "A2", "A3", "A4", "A5", "A6"].map {
+      model.state(of: try self.position($0), sheet: model.workbook.sheets[0].id)
+    }
+    #expect(states.prefix(4).allSatisfy { $0?.button != nil && $0?.error == nil })
+    #expect(states.prefix(4).map { $0?.button?.color } ==
+              [nil, StyleColor("#2F6FDE"), StyleColor("#2F6FDE80"), nil])
+    #expect(states.suffix(2).allSatisfy { $0?.button == nil && $0?.error != nil })
+  }
+
   @Test func buttonsKeepTheirProcedures() async throws {
     let model = try await self.makeModel(try self.makeWorkbook([
       "A1": "=button(\"Set\", let n := [1, 2] in => cell-set!(self, \"B1\", n))"

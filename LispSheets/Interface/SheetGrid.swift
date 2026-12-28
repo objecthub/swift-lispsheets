@@ -1272,8 +1272,7 @@ private struct CellView: View {
       .multilineTextAlignment(alignment.horizontal == .center ? .center :
                                 alignment.horizontal == .trailing ? .trailing : .leading)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
-      // It is the color of a button
-      .background(text.isButton ? .clear : self.style.background.map { Color($0) } ?? .clear)
+      .background(self.style.background.map { Color($0) } ?? .clear)
       .clipped()
       .accessibilityElement()
       .accessibilityLabel(text.isButton ? text.text : self.name)
@@ -1295,7 +1294,7 @@ private struct CellView: View {
         .padding(CellText.imagePadding)
     } else if text.isButton {
       ButtonFace(title: Text(verbatim: text.text), alignment: alignment,
-                 background: self.style.background.map { Color($0) }, isEnabled: self.isEnabled,
+                 color: self.state?.button?.color.map { Color($0) }, isEnabled: self.isEnabled,
                  isPressed: self.isPressed)
     } else {
       self.text(text.text)

@@ -871,6 +871,7 @@ moved and saved like every formula, and the format of the document has nothing s
 | `=button("Mark large totals")` | Runs the command with this name |
 | `=button("Approve", "Approve order")` | Runs the command “Approve order” |
 | `=button("Next month", => move-month(1))` | Calls a procedure without parameters. The menu needs no command for this |
+| `=button("Approve", "Approve order", "#2F6FDE")` | The same as the second one, but the button is blue |
 | `=if D3 == "open" then button("Approve", approve) else "Done"` | The button only exists while the order is open |
 
 - **Rules of a run.** They are those of commands: the program can write, everything is one undo
@@ -893,8 +894,11 @@ moved and saved like every formula, and the format of the document has nothing s
   button.
 - **Keyboard and VoiceOver.** The space bar presses the button in the active cell. VoiceOver reads
   the title, and has an action for selecting the cell.
-- **Style.** The button fills its cell, also a merged one. The background of the cell is the color
-  of the button; font, color and alignment apply to the title, which is in the center by default.
+- **Style.** The button fills its cell, also a merged one, except for a small margin, where the
+  background of the cell is visible. Font, color and alignment apply to the title, which is in the
+  center by default. The border of the button has the color of the title.
+- **Color.** The third argument is the color of the button, written as in styles. Without it, or
+  with `#f`, the button is gray. It does not depend on the background of the cell.
 - **Trust.** In a workbook that is not trusted, the cell shows the title as text.
 - **Inserting.** Insert > Button… and the menu of the cells ask for a command and a title, and enter
   the formula into the active cell.

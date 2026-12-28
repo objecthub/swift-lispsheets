@@ -780,18 +780,20 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
 
   // MARK: - Buttons
 
-  /// `(button title [action])`, where the action is the name of a command or a procedure without
-  /// parameters. Without it, the title is the name of the command.
-  private func button(_ title: Expr, _ action: Expr?) throws -> Expr {
+  /// `(button title [action [color]])`, where the action is the name of a command or a procedure
+  /// without parameters. Without it, the title is the name of the command. The color is written as
+  /// in styles; without one or with `#f`, the button is gray.
+  private func button(_ title: Expr, _ action: Expr?, _ color: Expr?) throws -> Expr {
     let text = try title.asString()
     guard !text.allSatisfy(\.isWhitespace) else {
       throw self.failure("$0 cannot be the title of a button", title)
     }
+    let color = try color.flatMap { try $0.isFalse ? nil : StyleCoder(self.context).color($0) }
     switch action ?? title {
       case .procedure(let procedure):
-        return .object(ButtonObject(title: text, action: .procedure(procedure)))
+        return .object(ButtonObject(title: text, action: .procedure(procedure), color: color))
       case .string(let name):
-        return .object(ButtonObject(title: text, action: .command(name as String)))
+        return .object(ButtonObject(title: text, action: .command(name as String), color: color))
       case let other:
         throw RuntimeError.type(other, expected: [.strType, .procedureType])
     }
@@ -953,7 +955,7 @@ nonisolated struct StyleCoder {
     return number
   }
 
-  private func color(_ expr: Expr) throws -> StyleColor {
+  func color(_ expr: Expr) throws -> StyleColor {
     guard case .string(let text) = expr, let color = StyleColor(text as String) else {
       throw self.failure("$0 is not a color; use e.g. \"#C00000\"", expr)
     }

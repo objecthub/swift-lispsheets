@@ -244,12 +244,13 @@ which can change the workbook.
 
 | Procedure | Description |
 | --- | --- |
-| `(button title [action])` | Returns a button. _action_ is the name of a command, or a procedure without parameters. Without it, _title_ is also the name of the command |
+| `(button title [action [color]])` | Returns a button. _action_ is the name of a command, or a procedure without parameters. Without it, _title_ is also the name of the command. _color_ is `"#RRGGBB"` or `"#RRGGBBAA"`; without it, or with `#f`, the button is gray |
 | `(button-cell)` | The identifier of the cell with the button that has started the running program, or `#f` |
 
 ```
 =button("Approve", "Approve order")
 =button("Next month", => move-month(1))
+=button("Delete", "Delete order", "#F4B6B6")
 =if D3 == "open" then button("Approve", "Approve order") else "Done"
 ```
 
@@ -269,7 +270,8 @@ With `button-cell`, one command can serve the buttons of many rows:
 - The current sheet is the one with the button.
 - `button-cell` returns the cell in which the button was when the user clicked, also after the
   program has inserted or deleted rows or columns.
-- The style of the cell applies to the button: its background is the color of the button.
+- The style of the cell applies to the title. The color of the text is also that of the border of the
+  button. The background is that of the cell and not of the button.
 - On the Mac, a click with the Option key selects the cell instead. On iPhone and iPad, hold a
   finger on the button.
 

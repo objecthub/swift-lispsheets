@@ -14,10 +14,13 @@ import LispKitCS
 nonisolated struct CellButton: Hashable, Sendable {
   /// The name of the command that the button runs, or nil if it calls a procedure
   let command: String?
+
+  /// Without a color, the button is gray.
+  let color: StyleColor?
 }
 
 ///
-/// A button as the interpreter sees it: the result of `(button title action)`
+/// A button as the interpreter sees it: the result of `(button title action color)`
 ///
 nonisolated final class ButtonObject: NativeObject {
 
@@ -32,10 +35,12 @@ nonisolated final class ButtonObject: NativeObject {
 
   let title: String
   let action: Action
+  let color: StyleColor?
 
-  init(title: String, action: Action) {
+  init(title: String, action: Action, color: StyleColor? = nil) {
     self.title = title
     self.action = action
+    self.color = color
   }
 
   override var type: Type {
@@ -57,9 +62,9 @@ nonisolated final class ButtonObject: NativeObject {
   var button: CellButton {
     switch self.action {
       case .command(let name):
-        return CellButton(command: name)
+        return CellButton(command: name, color: self.color)
       case .procedure:
-        return CellButton(command: nil)
+        return CellButton(command: nil, color: self.color)
     }
   }
 }

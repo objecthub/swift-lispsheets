@@ -20,7 +20,7 @@ struct ButtonFace: View {
   let title: Text
   let alignment: Alignment
   /// Without a color, the button is gray.
-  let background: Color?
+  let color: Color?
   let isEnabled: Bool
   let isPressed: Bool
 
@@ -29,13 +29,25 @@ struct ButtonFace: View {
     self.title
       .padding(.horizontal, ButtonFace.padding)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: self.alignment)
-      .background(self.background.map { AnyShapeStyle($0) } ?? AnyShapeStyle(.fill), in: shape)
+      .background {
+        if let color = self.color {
+          shape.fill(color)
+        } else {
+          // The gray is translucent, and the background of the cell should not change it
+          shape.fill(.background)
+          shape.fill(.fill)
+        }
+      }
       .overlay {
         if self.isPressed {
           shape.fill(.primary.opacity(0.2))
         }
       }
       .clipShape(shape)
+      .overlay {
+        // The color of the title
+        shape.strokeBorder(.foreground)
+      }
       .padding(ButtonFace.margin)
       .opacity(self.isEnabled ? 1 : 0.4)
       // Most programs end at once, and the buttons should not flicker then
