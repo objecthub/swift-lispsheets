@@ -203,15 +203,19 @@ nonisolated struct GridViewport: Hashable, Sendable {
     let x = selection.columns == nil ? nil :
       GridViewport.scrollOffset(toCenter: frame.minX, frame.maxX,
                                 in: self.visible.minX, self.visible.maxX,
-                                frozen: self.frozenSize.width, length: size.width)
+                                frozen: self.frozenSize.width)
     let y = selection.rows == nil ? nil :
       GridViewport.scrollOffset(toCenter: frame.minY, frame.maxY,
                                 in: self.visible.minY, self.visible.maxY,
-                                frozen: self.frozenSize.height, length: size.height)
+                                frozen: self.frozenSize.height)
     guard x?.isVisible == false || y?.isVisible == false else {
       return nil
     }
-    let point = CGPoint(x: x?.offset ?? self.visible.minX, y: y?.offset ?? self.visible.minY)
+    // The grid can be smaller than before the jump, and then the old offset is behind its end
+    let point = CGPoint(x: max(0, min(x?.offset ?? self.visible.minX,
+                                      size.width - self.visible.width)),
+                        y: max(0, min(y?.offset ?? self.visible.minY,
+                                      size.height - self.visible.height)))
     return point == self.visible.origin ? nil : point
   }
 
@@ -222,16 +226,14 @@ nonisolated struct GridViewport: Hashable, Sendable {
                                    _ end: CGFloat,
                                    in visibleStart: CGFloat,
                                    _ visibleEnd: CGFloat,
-                                   frozen: CGFloat,
-                                   length: CGFloat) -> (offset: CGFloat, isVisible: Bool) {
+                                   frozen: CGFloat) -> (offset: CGFloat, isVisible: Bool) {
     guard end > frozen else {
       return (visibleStart, true)
     }
     let start = max(start, frozen)
     let room = visibleEnd - visibleStart - frozen
     let offset = start - frozen - max(0, (room - (end - start)) / 2)
-    return (max(0, min(offset, length - (visibleEnd - visibleStart))),
-            start >= visibleStart + frozen && end <= visibleEnd)
+    return (offset, start >= visibleStart + frozen && end <= visibleEnd)
   }
 
   private static func scrollOffset(toShow start: CGFloat,

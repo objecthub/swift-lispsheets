@@ -126,7 +126,11 @@ struct SheetGrid: View {
         .contentMargins(.leading, viewport.frozenSize.width, for: .scrollIndicators)
         .contentMargins(.top, viewport.frozenSize.height, for: .scrollIndicators)
         .onScrollGeometryChange(for: CGRect.self) { scroll in
-          scroll.visibleRect
+          // The scroll view extends below the inspector, where the cells are not visible
+          let (rect, insets) = (scroll.visibleRect, scroll.contentInsets)
+          return CGRect(x: rect.minX + insets.leading, y: rect.minY + insets.top,
+                        width: max(0, rect.width - insets.leading - insets.trailing),
+                        height: max(0, rect.height - insets.top - insets.bottom))
         } action: { _, visible in
           self.visible = visible
         }

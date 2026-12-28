@@ -159,6 +159,12 @@ struct GridGeometryTests {
     // Whole columns and rows keep the other direction
     #expect(try point("M:M") == CGPoint(x: 804, y: 100))
     #expect(try point("51:51") == CGPoint(x: 300, y: 1000))
+    // The grid has become smaller, so the horizontal offset has to change, too
+    let old = GridViewport(viewport.geometry,
+                           visible: CGRect(x: 4000, y: 100, width: 600, height: 400),
+                           frozenColumns: 2, frozenRows: 1)
+    #expect(old.scrollPoint(toCenter: try #require(GridSelection("A51"))) ==
+              CGPoint(x: 26 * 96 - 600, y: 1000))
     // There is not enough room for all of it, so the start is visible
     #expect(try point("M51:Z90") == CGPoint(x: 960, y: 1176))
   }
