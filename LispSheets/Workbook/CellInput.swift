@@ -28,9 +28,11 @@ nonisolated extension CellContent {
   ///
   /// - a formula in LispKit CS after `=`, or in LispKit syntax after `@=`
   /// - the value of a LispKit expression after `@`, which is read and not evaluated, e.g.
-  ///   `@sym`, `@3/7` or `@(1 2 3)`. The symbol `=` is written `@ =` or `@|=|`.
+  ///   `@sym` or `@(1 2 3)`. The symbol `=` is written `@ =` or `@|=|`.
   /// - the text after `'`
-  /// - a number or a boolean (`true`, `false`, in any case)
+  /// - a number, boolean, character or date as in LispKit CS, e.g. `42`, `4/5`, `#xFF`, `#t`,
+  ///   `#\a` or `#date[2026-12-25]`; numbers can have a sign
+  /// - `true` or `false` in any case
   /// - a date in ISO 8601 format, e.g. `2026-12-25` or `2026-12-25T08:30:00`
   /// - any other input as text
   ///
@@ -121,9 +123,90 @@ nonisolated extension CellValue {
     } else if let date = CellDate(text: input), date.exists, let dateTime = date.dateTime {
       try self.init(copying: .object(dateTime))
     } else {
-      try self.init(copying: CSGridSheet.value(of: input))
+      try self.init(copying: CellValue.literal(input) ?? .makeString(input))
     }
   }
+
+  /// Returns the value of an input that consists of a single number, boolean, character or date
+  /// of LispKit CS. Nil for all others, which are text; this includes strings in quotes.
+  private static func literal(_ input: String) -> Expr? {
+    if let number = Int64(input) {
+      // The scanner gives the same, but this is faster for large tables
+      return .fixnum(number)
+    }
+    switch input.lowercased() {
+      case "true":
+        return .true
+      case "false":
+        return .false
+      default:
+        break
+    }
+    guard let first = input.unicodeScalars.first,
+          "0"..."9" ~= first || "+-−.#".unicodeScalars.contains(first) else {
+      return nil
+    }
+    let diagnostics = CSDiagnostics()
+    let scanner = CSScanner(source: input, symbols: CellValue.symbols, diagnostics: diagnostics)
+    // The last token is the end of the input
+    var tokens = scanner.scan().dropLast()
+    var isNegative = false
+    var sign = ""
+    if let token = tokens.first, token.isPunct("-") || token.isPunct("+") {
+      isNegative = token.isPunct("-")
+      sign = token.lexeme
+      tokens = tokens.dropFirst()
+    }
+    // Text with spaces or comments around a literal is still text
+    guard let token = tokens.first, tokens.count == 1, !diagnostics.hasErrors,
+          sign + token.lexeme == input else {
+      return nil
+    }
+    switch token.kind {
+      case .number:
+        return isNegative ? CellValue.negated(token.lexeme) : token.value
+      case .boolean, .char:
+        return sign.isEmpty ? token.value : nil
+      case .date:
+        return sign.isEmpty ? token.date.flatMap { CellDate($0)?.dateTime }.map { .object($0) } :
+          nil
+      default:
+        return nil
+    }
+  }
+
+  /// Returns the negation of a number that is written as in LispKit CS.
+  private static func negated(_ number: String) -> Expr? {
+    // The sign is behind prefixes such as `#x`
+    var digits = number[...]
+    while digits.hasPrefix("#") {
+      digits = digits.dropFirst(2)
+    }
+    let prefix = number[..<digits.startIndex]
+    let magnitude: Substring
+    let sign: String
+    if digits.hasPrefix("-") {
+      (sign, magnitude) = ("+", digits.dropFirst())
+    } else {
+      (sign, magnitude) = ("-", digits.hasPrefix("+") ? digits.dropFirst() : digits)
+    }
+    return try? CellValue.parse(String(prefix) + sign + String(magnitude),
+                                symbols: CellValue.symbols, name: "A number")
+  }
+
+  /// Is this text that would be another value if it were typed without an apostrophe, such as
+  /// `4/5` or `true`?
+  var looksLikeValue: Bool {
+    guard let string = self.string, let first = string.first, !"'=@".contains(first),
+          // Longer numbers are improbable, and checking every long text would take time
+          string.utf16.count <= CellValue.maxCheckedLength,
+          let value = try? CellValue(input: string) else {
+      return false
+    }
+    return value.string == nil
+  }
+
+  private static let maxCheckedLength = 100
 
   /// The standard form of the value: the text that gives it when it is typed. Nil for a value
   /// that cannot be typed, or whose literal is longer than `maxLiteralLength`.
@@ -142,7 +225,7 @@ nonisolated extension CellValue {
     } else if let string {
       return "'" + string
     }
-    // Only booleans have a text that is not their literal, but these were returned above
+    // Only booleans and dates have a text that is not their literal, but these were returned above
     let literal = plain
     guard literal.utf16.count <= CellValue.maxLiteralLength else {
       return nil

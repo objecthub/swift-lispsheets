@@ -109,6 +109,10 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
     self.storage = .simple(.makeNumber(number))
   }
 
+  init(_ boolean: Bool) {
+    self.storage = .simple(.makeBoolean(boolean))
+  }
+
   /// Returns a copy for code that runs in `context`.
   func expr(in context: Context) -> Expr {
     var copier = Copier(symbols: context.symbols)
@@ -179,6 +183,11 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
       return nil
     }
     return CellDate(dateTime.value)
+  }
+
+  /// The value if it is a boolean
+  var boolean: Bool? {
+    return self.expr.boolean
   }
 
   var isNumber: Bool {
@@ -294,6 +303,18 @@ nonisolated private final class ValueObjects: @unchecked Sendable {
 }
 
 nonisolated extension Expr {
+
+  /// The value if it is a boolean
+  var boolean: Bool? {
+    switch self {
+      case .true:
+        return true
+      case .false:
+        return false
+      default:
+        return nil
+    }
+  }
 
   /// Frees expressions to which nothing else refers. Swift frees a list recursively, with a call
   /// for each element, which overflows the stack for long lists. This takes them apart, one pair
@@ -610,6 +631,28 @@ nonisolated extension CellDate {
     calendar.timeZone = .gmt
     return DateComponents(year: self.year, month: self.month, day: self.day)
       .isValidDate(in: calendar)
+  }
+
+  /// The date of a literal of LispKit CS, e.g. `#date[2026-12-25T08:30 Europe/Zurich]`. Without a
+  /// zone, it is in the current one. Nil if the zone is unknown.
+  init?(_ date: CSDate) {
+    var components = DateComponents()
+    components.year = date.year
+    components.month = date.month
+    components.day = date.day
+    if date.hour != nil || date.zone != nil {
+      components.hour = date.hour ?? 0
+      components.minute = date.minute
+      components.second = date.second
+      components.nanosecond = date.nanosecond
+    }
+    if let zone = date.zone {
+      guard let timeZone = TimeZone(identifier: zone) ?? TimeZone(abbreviation: zone) else {
+        return nil
+      }
+      components.timeZone = timeZone
+    }
+    self.init(components)
   }
 
   /// A date-time object of `(lispkit date-time)`. These always have a time and a time zone; a

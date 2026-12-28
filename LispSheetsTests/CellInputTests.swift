@@ -15,14 +15,17 @@ struct CellInputTests {
 
   /// Inputs in the standard form, and what a cell shows for them
   @Test(arguments: [
-    ("Hello", "Hello"), (" 1", " 1"), ("inf", "inf"), ("1/3", "1/3"), ("42", "42"), ("-1", "-1"),
-    ("3.5", "3.5"), ("3.0", "3.0"), ("true", "true"), ("false", "false"), ("'42", "42"),
+    ("Hello", "Hello"), (" 1", " 1"), ("inf", "inf"), ("1/3", "1/3"), ("-4/5", "-4/5"),
+    ("42", "42"), ("-1", "-1"), ("3.5", "3.5"), ("3.0", "3.0"), ("true", "true"), ("false", "false"), ("'42", "42"),
     ("'=x", "=x"), ("''", "'"), ("'2026-12-25", "2026-12-25"), ("'true", "true"),
     ("'@home", "@home"), ("'", ""), ("me@home", "me@home"), ("2026-13-25", "2026-13-25"),
-    ("2026-02-30", "2026-02-30"), ("@sym", "sym"), ("@3/7", "3/7"), ("@(1 2 3)", "(1 2 3)"),
-    ("@ =", "="), ("@ =>", "=>"), ("@#\\a", "#\\a"), ("@()", "()"),
+    ("2026-02-30", "2026-02-30"), ("@sym", "sym"), ("'3/7", "3/7"), ("@(1 2 3)", "(1 2 3)"),
+    ("@ =", "="), ("@ =>", "=>"), ("#\\a", "#\\a"), ("@()", "()"),
     ("@(a \"b c\" (1 . 2))", "(a \"b c\" (1 . 2))"), ("@#u8(1 2)", "#u8(1 2)"),
-    ("@123456789012345678901", "123456789012345678901")
+    ("123456789012345678901", "123456789012345678901"), ("'#t", "#t"),
+    ("4 / 5", "4 / 5"), ("1/2/2026", "1/2/2026"), ("5/0", "5/0"), ("#hello", "#hello"),
+    ("0x1F", "0x1F"), ("\"x y\"", "\"x y\""), ("[1, 2]", "[1, 2]"), ("1 // one", "1 // one"),
+    ("+#t", "+#t"), ("- 5", "- 5"), ("-", "-"), ("#", "#"), ("...", "...")
   ])
   func values(input: String, text: String) throws {
     guard case .value(let value, let typed) = try CellContent(input: input) else {
@@ -37,7 +40,10 @@ struct CellInputTests {
   /// The text that the user typed is kept if it is not the standard form.
   @Test(arguments: [
     ("1e3", "1000.0"), ("TRUE", "true"), ("'plain", "plain"), ("@|=|", "@ ="), ("@ sym", "@sym"),
-    ("@'x", "@(quote x)"), ("@6/14", "@3/7"), ("@42", "42"), ("@\"text\"", "text"),
+    ("@'x", "@(quote x)"), ("@6/14", "3/7"), ("6/14", "3/7"), ("-6/14", "-3/7"), ("4/2", "2"),
+    ("@42", "42"), ("+5", "5"), ("−5", "-5"), ("#xFF", "255"), ("-#xFF", "-255"), ("#b101", "5"),
+    ("#t", "true"), ("#false", "false"), ("1.50", "1.5"), ("#date[2026-12-25]", "2026-12-25"),
+    ("@\"text\"", "text"),
     ("@#t", "true"), ("@( 1  2 )", "@(1 2)")
   ])
   func otherForms(input: String, standard: String) throws {
@@ -59,13 +65,32 @@ struct CellInputTests {
       }
       return value
     }
-    #expect(try value("1/3").string == "1/3")
-    #expect(try value("@1/3").isNumber && value("42").isNumber && value("@1+2i").isNumber)
+    #expect(try value("'1/3").string == "1/3")
+    #expect(try value("1/3").isNumber && value("42").isNumber && value("@1+2i").isNumber)
     #expect(try value("@sym").string == nil)
     #expect(try value("@|=|") == value("@ ="))
     #expect(try value("true") != value("'true"))
     #expect(try value("3") != value("3.0"))
+    #expect(try value("1/3") == value("@1/3") && value("#e1.5") == value("3/2"))
+    #expect(try value("2i") == value("@+2i") && value("-2i") == value("@-2i"))
+    #expect(try value("#t").boolean == true && value("FALSE").boolean == false)
+    #expect(try value("'true").boolean == nil && value("0").boolean == nil)
     #expect(try CellContent(input: "") == nil)
+  }
+
+  @Test(arguments: ["4/5", "true", "FALSE", "#t", "1e5", "-1", "2026-12-25", "#xFF", "#\\a"])
+  func looksLikeValue(text: String) {
+    #expect(CellValue(text).looksLikeValue)
+  }
+
+  @Test(arguments: ["", "Hello", "1/2/2026", "'42", "=A1", "@sym", "trueish", "5 apples", "#hello",
+                    "\"x\""])
+  func looksLikeText(text: String) {
+    #expect(!CellValue(text).looksLikeValue)
+  }
+
+  @Test func onlyTextLooksLikeValue() {
+    #expect(!CellValue(5).looksLikeValue && !CellValue(true).looksLikeValue)
   }
 
   /// Long literals cannot be edited as text, because generating and parsing them takes long.
@@ -112,6 +137,17 @@ struct CellInputTests {
       return
     }
     #expect(value.text == "2026-07-01 08:30")
+    // Literals of LispKit CS
+    guard case .value(let zoned, _) =
+            try CellContent(input: "#date[2026-07-01T08:30 Europe/Zurich]"),
+          case .value(let local, _) = try CellContent(input: "#date[2026-12-25]") else {
+      Issue.record("not a date")
+      return
+    }
+    #expect(zoned == value)
+    #expect(local == day)
+    #expect(try CellContent(input: "#date[2026-02-30]") ==
+              .value(CellValue("#date[2026-02-30]")))
   }
 
   @Test func formulas() throws {
