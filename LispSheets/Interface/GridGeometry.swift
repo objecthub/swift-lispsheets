@@ -88,6 +88,20 @@ nonisolated struct GridGeometry: Hashable, Sendable {
       let first = self.index(at: start)
       return first...max(first, self.index(at: end))
     }
+
+    /// Returns the number of columns or rows before the border that is closest to `offset`.
+    func count(closestTo offset: CGFloat) -> Int {
+      let index = self.index(at: offset)
+      return offset - self.offset(of: index) < self.size(of: index) / 2 ? index : index + 1
+    }
+
+    /// Returns how many of the first `count` columns or rows can be frozen in a view with the given
+    /// length. A third of it has to remain for the ones that scroll.
+    func frozenCount(_ count: Int, in length: CGFloat) -> Int {
+      let limit = length * 2 / 3
+      let count = max(0, min(count, self.count - 1))
+      return self.offset(of: count) <= limit ? count : min(count, self.index(at: limit))
+    }
   }
 
   static let defaultColumnWidth: CGFloat = 96
@@ -134,38 +148,5 @@ nonisolated struct GridGeometry: Hashable, Sendable {
 
   func position(at point: CGPoint) -> CellPosition {
     return CellPosition(column: self.columns.index(at: point.x), row: self.rows.index(at: point.y))
-  }
-
-  /// Returns where to scroll after a selection was changed, or nil if this is not needed. The end
-  /// that the user has moved becomes visible.
-  func scrollPoint(from old: GridSelection,
-                   to new: GridSelection,
-                   in visible: CGRect) -> CGPoint? {
-    let pos = new.end != old.end ? new.end : new.active
-    guard new.kind != .sheet, var point = self.scrollPoint(toShow: pos, in: visible) else {
-      return nil
-    }
-    // All rows of a column are selected, so there is no need to go to one of them
-    if new.kind == .columns {
-      point.y = visible.minY
-    } else if new.kind == .rows {
-      point.x = visible.minX
-    }
-    return point == visible.origin ? nil : point
-  }
-
-  /// Returns where to scroll so that `pos` is visible, or nil if it is visible already.
-  func scrollPoint(toShow pos: CellPosition, in visible: CGRect) -> CGPoint? {
-    let frame = self.frame(of: pos)
-    var point = visible.origin
-    if frame.maxX > visible.maxX {
-      point.x = frame.maxX - visible.width
-    }
-    if frame.maxY > visible.maxY {
-      point.y = frame.maxY - visible.height
-    }
-    point.x = max(0, min(point.x, frame.minX))
-    point.y = max(0, min(point.y, frame.minY))
-    return visible.contains(frame) ? nil : point
   }
 }

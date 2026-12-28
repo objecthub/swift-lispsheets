@@ -98,6 +98,31 @@ struct WorkbookModelTests {
     #expect(model.workbook == changed)
   }
 
+  @Test func freezingIsAnUndoStep() async throws {
+    let undoManager = UndoManager()
+    undoManager.groupsByEvent = false
+    let model = try await self.makeModel()
+    model.undoManager = undoManager
+    let id = model.workbook.sheets[0].id
+    let original = model.workbook
+    func step(_ change: () throws -> Void) rethrows {
+      undoManager.beginUndoGrouping()
+      try change()
+      undoManager.endUndoGrouping()
+    }
+    try step { try model.setFrozenColumns(2, ofSheet: id) }
+    #expect(undoManager.undoActionName == "Freeze Columns")
+    try step { try model.setFrozenRows(1, ofSheet: id) }
+    #expect(undoManager.undoActionName == "Freeze Rows")
+    #expect(model.workbook.sheets[0].layout.frozenColumns == 2)
+    #expect(model.workbook.sheets[0].layout.frozenRows == 1)
+    try step { try model.setFrozenColumns(0, ofSheet: id) }
+    #expect(undoManager.undoActionName == "Unfreeze Columns")
+    #expect(model.workbook.sheets[0].layout.frozenColumns == 0)
+    (1...3).forEach { _ in undoManager.undo() }
+    #expect(model.workbook == original)
+  }
+
   @Test func tryingOutColorsIsOneStep() async throws {
     let undoManager = UndoManager()
     let model = try await self.makeModel()

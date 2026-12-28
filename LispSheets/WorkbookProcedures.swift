@@ -69,6 +69,10 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("column-width-set!", self.columnWidthSet))
     self.define(Procedure("row-height", self.rowHeight))
     self.define(Procedure("row-height-set!", self.rowHeightSet))
+    self.define(Procedure("frozen-columns", self.frozenColumns))
+    self.define(Procedure("frozen-columns-set!", self.frozenColumnsSet))
+    self.define(Procedure("frozen-rows", self.frozenRows))
+    self.define(Procedure("frozen-rows-set!", self.frozenRowsSet))
     self.define(Procedure("cell-style", self.cellStyle))
     self.define(Procedure("cell-effective-style", self.cellEffectiveStyle))
     self.define(Procedure("cell-style-set!", self.cellStyleSet))
@@ -486,6 +490,29 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     let row = try self.index(row, isColumn: false)
     let height = try self.size(height)
     try run.change(self.sheet(sheet)) { $0.layout.rowHeights[row] = height }
+    return .void
+  }
+
+  private func frozenColumns(_ sheet: Expr) throws -> Expr {
+    return .makeNumber(try self.documentSheet(sheet).layout.frozenColumns)
+  }
+
+  private func frozenColumnsSet(_ sheet: Expr, _ count: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    // One column has to remain that can scroll
+    let count = try count.asInt(above: 0, below: CellPosition.maxColumn + 1)
+    try run.change(self.sheet(sheet)) { $0.layout.frozenColumns = count }
+    return .void
+  }
+
+  private func frozenRows(_ sheet: Expr) throws -> Expr {
+    return .makeNumber(try self.documentSheet(sheet).layout.frozenRows)
+  }
+
+  private func frozenRowsSet(_ sheet: Expr, _ count: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let count = try count.asInt(above: 0, below: GridSelection.maxRow)
+    try run.change(self.sheet(sheet)) { $0.layout.frozenRows = count }
     return .void
   }
 

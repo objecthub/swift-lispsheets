@@ -15,6 +15,7 @@
           ;; Rows and columns
           rows-insert! rows-delete! columns-insert! columns-delete!
           column-width column-width-set! row-height row-height-set!
+          frozen-columns frozen-columns-set! frozen-rows frozen-rows-set!
           ;; Styles
           cell-style cell-effective-style cell-style-set! cell-style-update! range-style-update!
           ;; Tables
