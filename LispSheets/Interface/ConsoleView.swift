@@ -123,16 +123,17 @@ struct ConsoleView: View {
 
   /// The sheets in which expressions can run
   private var sheetMenu: some View {
-    Picker("Sheet", selection: Binding { self.sheet } set: { self.input.sheet = $0 }) {
-      ForEach(self.sheets) { sheet in
-        Text(verbatim: sheet.name).tag(Optional(sheet.id))
+    WidthLimit(maxWidth: 160) {
+      Picker("Sheet", selection: Binding { self.sheet } set: { self.input.sheet = $0 }) {
+        ForEach(self.sheets) { sheet in
+          Text(verbatim: sheet.name).tag(Optional(sheet.id))
+        }
       }
+      .pickerStyle(.menu)
+      .buttonStyle(.borderless)
+      .labelsHidden()
+      .controlSize(.small)
     }
-    .pickerStyle(.menu)
-    .buttonStyle(.borderless)
-    .labelsHidden()
-    .controlSize(.small)
-    .fixedSize()
     .help("The sheet in which expressions run")
   }
 
@@ -178,6 +179,30 @@ struct ConsoleView: View {
       self.input.history.add(text)
       self.input.text = ""
     }
+  }
+}
+
+///
+/// Gives a view its ideal width, but not more than `maxWidth`. A frame would always be that wide.
+///
+private struct WidthLimit: Layout {
+  let maxWidth: CGFloat
+
+  func sizeThatFits(proposal: ProposedViewSize,
+                    subviews: Subviews,
+                    cache: inout ()) -> CGSize {
+    guard let view = subviews.first else {
+      return .zero
+    }
+    let size = view.sizeThatFits(.unspecified)
+    return CGSize(width: min(size.width, self.maxWidth), height: size.height)
+  }
+
+  func placeSubviews(in bounds: CGRect,
+                     proposal: ProposedViewSize,
+                     subviews: Subviews,
+                     cache: inout ()) {
+    subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
   }
 }
 
@@ -396,6 +421,14 @@ nonisolated private final class SeparatorAttachment: NSTextAttachment {
   init() {
     super.init(data: nil, ofType: nil)
     self.allowsTextAttachmentView = false
+    // TextKit 2 draws nothing without an image. It stretches this one to the bounds, and draws it
+    // anew when the appearance changes.
+    let size = NSSize(width: 1, height: SeparatorAttachment.height)
+    self.image = NSImage(size: size, flipped: false) { rect in
+      NSColor.separatorColor.setFill()
+      NSRect(x: rect.minX, y: rect.midY.rounded(.down), width: rect.width, height: 1).fill()
+      return true
+    }
   }
 
   required init?(coder: NSCoder) {
@@ -410,18 +443,6 @@ nonisolated private final class SeparatorAttachment: NSTextAttachment {
     let width = textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ??
       proposedLineFragment.width
     return CGRect(x: 0, y: 0, width: max(0, width), height: SeparatorAttachment.height)
-  }
-
-  override func image(for bounds: CGRect,
-                      attributes: [NSAttributedString.Key: Any],
-                      location: any NSTextLocation,
-                      textContainer: NSTextContainer?) -> NSImage? {
-    // The color follows the appearance, since the image is drawn anew
-    return NSImage(size: bounds.size, flipped: false) { rect in
-      NSColor.separatorColor.setFill()
-      NSRect(x: rect.minX, y: rect.midY.rounded(.down), width: rect.width, height: 1).fill()
-      return true
-    }
   }
 }
 #endif
