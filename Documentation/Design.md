@@ -31,6 +31,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Reading, writing](#programs-and-asset-files) and locking assets | Implemented |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
 | Fixed columns and rows | Implemented |
+| [Merged cells](#merged-cells) | Implemented |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
@@ -86,7 +87,7 @@ struct WorkbookSheet: Identifiable, Sendable {
   let id: SheetID
   var name: String                 // unique; formulas refer to it, e.g. Data.A1
   var cells: [CellPosition: Cell]  // sparse
-  var layout: SheetLayout          // column widths, row heights, frozen rows and columns
+  var layout: SheetLayout          // sizes, frozen rows and columns, merged cells
   var styles: SheetStyles          // defaults of the sheet, its columns and its rows
   var initializer: WorkbookProgram // run as part of the sheet population process
   var isPopulated: Bool            // has `populate` run successfully?
@@ -323,6 +324,42 @@ Users select a range and change its style in a panel. Programs can do the same w
 
 Not part of this step: conditional formats, named styles, and editing the default style of the
 workbook.
+
+### Merged cells
+
+*This section is implemented.*
+
+A merged cell is a rectangle that looks and behaves like its first cell, the one at the top left. The
+other cells are covered: they stay in the grid, but they are empty. So formulas and tables need no
+special rules, and a table that contains covered cells has missing values there. The layout of a sheet
+stores the rectangles.
+
+- **Commands.** Merge Cells and Unmerge Cells are in the menu Format, in the context menu of the
+  cells, and in the format panel. Merging needs a rectangle, not whole columns or rows. Merged cells
+  in it become part of the new one. Each command is one undo step.
+- **Content.** The first content, row by row, stays. If it was in another cell, it moves to the first
+  cell together with its style, and formulas follow it, as after cut and paste. The app asks before
+  other contents are deleted. After unmerging, the content stays in the first cell.
+- **Look.** All cells get the style of the first one. The borders at the edge stay, those inside
+  disappear.
+- **Selecting.** A click anywhere selects the whole merged cell. Its name is that of the first cell. A
+  selected rectangle grows until it contains each merged cell that it touches. Whole columns and rows
+  do not grow: a merged cell belongs to the column and row of its first cell. The arrow keys treat a
+  merged cell as one stop. Below a wide one, the column is the same as above it.
+- **Inserting and deleting.** Rows and columns that are inserted inside make the merged cell larger;
+  at its edge, they stay outside. Deleting makes it smaller, and if only one cell is left, it is a
+  normal one. Deleting the row or column of the first cell also deletes the content.
+- **Copying.** Merged cells are copied, cut and pasted, with whole columns or rows only if they are
+  completely inside. They replace merged cells at the target. If only a part of one would be replaced,
+  nothing is pasted, and the app says why. A single cell that is pasted into a merged one keeps it
+  merged. The commands of "Paste special" and text from other apps leave merged cells as they are, and
+  fail if a covered cell would get content.
+- **Fitting.** For the width of a column, cells that are merged across several columns do not count,
+  and the same applies to rows.
+- **Fixed columns and rows.** A merged cell can cross the edge. Each side shows its part.
+- **Programs** get an error if they write content into a covered cell. `range-fill!` leaves these
+  cells out. Merging with `range-merge!` follows the same rules, but does not ask.
+- **Change handlers** are called for contents that were moved or deleted, not for merging itself.
 
 ### Cut, copy and paste
 
@@ -708,8 +745,9 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Workbook | `workbook-sheets`, `workbook-sheet` |
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
 | Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!` |
+| Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
-| Styles | `cell-style` (own), `cell-effective-style` (merged), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
+| Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |
 | Commands | `add-command!` (a name for the menu and a procedure without arguments); procedures for listing and removing commands, and for change handlers: see below |
