@@ -131,6 +131,7 @@ struct ConsoleView: View {
 ///
 struct ConsoleBorder: View {
   @Binding var height: Double
+  let visibleHeight: Double
 
   /// The height when the user started to drag
   @State private var start: Double? = nil
@@ -145,7 +146,7 @@ struct ConsoleBorder: View {
           .contentShape(Rectangle())
           .pointerStyle(.rowResize)
           .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global).onChanged { drag in
-            let start = self.start ?? self.height
+            let start = self.start ?? self.visibleHeight
             self.start = start
             let height = (start - drag.translation.height).rounded()
             self.height = min(max(height, ConsoleBorder.heights.lowerBound),
@@ -251,6 +252,10 @@ private struct ConsoleText: NSViewRepresentable {
       }
       storage.endEditing()
       if scrolls {
+        // The height is only an estimate for text without a layout
+        if let layout = view.textLayoutManager {
+          layout.ensureLayout(for: NSTextRange(location: layout.documentRange.endLocation))
+        }
         view.scrollToEndOfDocument(nil)
       }
     }

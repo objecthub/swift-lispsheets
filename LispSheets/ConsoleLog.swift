@@ -4,7 +4,7 @@
 //
 
 import Foundation
-import LispKitCS
+@preconcurrency import LispKitCS
 
 ///
 /// What the console shows: the expressions that the user has typed, their values and errors, and

@@ -114,6 +114,8 @@ struct WorkbookView: View {
   @AppStorage("ShowsInspector") private var showsInspector = true
   @AppStorage("ShowsConsole") private var showsConsole = false
   @AppStorage("ConsoleHeight") private var consoleHeight = 180.0
+  /// In a small window, the console is smaller than `consoleHeight`
+  @State private var visibleConsoleHeight = 180.0
   @State private var consoleInput = ConsoleInput()
   @State private var assetDraft = AssetDraft()
   @State private var tableEdits = TableEdits()
@@ -297,10 +299,13 @@ struct WorkbookView: View {
         }
         .frame(minHeight: 120, maxHeight: .infinity)
         if self.showsConsole {
-          ConsoleBorder(height: self.$consoleHeight)
+          ConsoleBorder(height: self.$consoleHeight, visibleHeight: self.visibleConsoleHeight)
           self.console
             // In a small window, the console gets smaller first
             .frame(minHeight: ConsoleBorder.heights.lowerBound, maxHeight: self.consoleHeight)
+            .onGeometryChange(for: Double.self) { $0.size.height } action: {
+              self.visibleConsoleHeight = $0
+            }
             .layoutPriority(1)
         }
       }
@@ -471,8 +476,11 @@ struct WorkbookView: View {
         self.show(.table(id, sheet))
       case .cell(let pos, let sheet):
         self.show(.sheet(sheet))
-        self.cellInput.selections[sheet] = GridSelection(pos)
-        self.requestFocus(.grid)
+        // The grid scrolls to a new selection only if it is visible already
+        Task {
+          self.cellInput.selections[sheet] = GridSelection(pos)
+          self.requestFocus(.grid)
+        }
     }
   }
 
@@ -1131,6 +1139,11 @@ struct WorkbookView: View {
         #if os(macOS)
         if self.cellInput.draft != nil && !self.isPresenting {
           self.focus = .formula
+          return
+        }
+        if NSApp.keyWindow?.firstResponder is CodeTextView {
+          // The user has clicked into the editor for code
+          self.focusRequest = nil
           return
         }
         #else
