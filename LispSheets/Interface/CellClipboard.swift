@@ -141,7 +141,7 @@ enum CellAction {
   case paste(CellClip.Part)
   case insertImage
   case clear
-  case merge
+  case merge(MergeDirection)
   case unmerge
   case selectAll
   /// Leaves the cells that were cut where they are
@@ -154,7 +154,7 @@ enum CellAction {
 struct CellMenu: View {
   let isEditable: Bool
   let hasCut: Bool
-  let canMerge: Bool
+  let mergeDirections: [MergeDirection]
   let canUnmerge: Bool
   let perform: (CellAction) -> Void
 
@@ -186,11 +186,13 @@ struct CellMenu: View {
       Button("Clear Cells", systemImage: "delete.left") {
         self.perform(.clear)
       }
-      if self.canMerge || self.canUnmerge {
+      if !self.mergeDirections.isEmpty || self.canUnmerge {
         Divider()
-        if self.canMerge {
-          Button("Merge Cells", systemImage: "arrow.right.and.line.vertical.and.arrow.left") {
-            self.perform(.merge)
+        // In a single column or row, the other commands would do the same
+        ForEach(self.mergeDirections.count == 3 ? self.mergeDirections :
+                  Array(self.mergeDirections.prefix(1)), id: \.self) { direction in
+          Button(direction.title, systemImage: direction.systemImage) {
+            self.perform(.merge(direction))
           }
         }
         if self.canUnmerge {
@@ -199,6 +201,30 @@ struct CellMenu: View {
           }
         }
       }
+    }
+  }
+}
+
+extension MergeDirection {
+  var title: LocalizedStringKey {
+    switch self {
+      case .all:
+        return "Merge Cells"
+      case .horizontal:
+        return "Merge Horizontally"
+      case .vertical:
+        return "Merge Vertically"
+    }
+  }
+
+  var systemImage: String {
+    switch self {
+      case .all:
+        return "arrow.down.right.and.arrow.up.left"
+      case .horizontal:
+        return "arrow.right.and.line.vertical.and.arrow.left"
+      case .vertical:
+        return "arrow.down.and.line.horizontal.and.arrow.up"
     }
   }
 }

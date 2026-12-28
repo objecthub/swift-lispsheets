@@ -427,14 +427,28 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
 
   // MARK: - Merged cells
 
-  private func rangeMerge(_ sheet: Expr, _ range: Expr) throws -> Expr {
+  private func rangeMerge(_ sheet: Expr, _ range: Expr, _ direction: Expr?) throws -> Expr {
     let run = try self.writingRun()
     let area = try self.area(sheet, range)
-    guard try self.cells(of: area, range).count > 1, let cells = area.cells,
-          cells.columns.upperBound <= CellPosition.maxColumn else {
-      throw self.failure("$0 is a single cell, but merging needs several ones", range)
+    let mergeDirection: MergeDirection
+    switch direction.map({ self.name($0) ?? "" }) ?? "all" {
+      case "all":
+        mergeDirection = .all
+      case "horizontal":
+        mergeDirection = .horizontal
+      case "vertical":
+        mergeDirection = .vertical
+      default:
+        throw self.failure("$0 is not a direction; use all, horizontal or vertical",
+                           direction ?? .false)
     }
-    try run.merge(cells, of: area.sheet)
+    // This throws an error if the range has no end or too many cells
+    _ = try self.cells(of: area, range)
+    guard let cells = area.cells, cells.columns.upperBound <= CellPosition.maxColumn,
+          mergeDirection.applies(to: cells) else {
+      throw self.failure("$0 has no cells that could be merged in this way", range)
+    }
+    try run.merge(cells, mergeDirection, of: area.sheet)
     return .void
   }
 

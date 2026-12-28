@@ -248,6 +248,50 @@ struct MergedCellTests {
                                     ofSheet: model.workbook.sheets[0].id) == nil)
   }
 
+  @Test func mergesRowsAndColumns() async throws {
+    let model = try await self.makeModel(["B1": "1", "C1": "2", "B2": "3", "A3": "4",
+                                          "E1": "=B1 + B2"])
+    let original = model.workbook
+    let id = original.sheets[0].id
+    let area = try self.styleArea("A1:C3")
+    let loss = try #require(model.lossOfMerging(area, .horizontal, ofSheet: id))
+    #expect(loss.kept == nil && loss.clearedCount == 1)
+    try await model.mergeCells(in: area, .horizontal, ofSheet: id)
+    await model.waitUntilIdle()
+    #expect(self.names(model) == ["A1:C1", "A2:C2", "A3:C3"])
+    #expect(try self.input("A1", model) == "1" && self.input("C1", model) == nil)
+    #expect(try self.input("A2", model) == "3" && self.input("A3", model) == "4")
+    // Both references of the same formula follow
+    #expect(try self.input("E1", model) == "=A1 + A2" && self.text("E1", model) == "4")
+    await self.undo(model)
+    #expect(model.workbook == original)
+    #expect(!self.undoManager.canUndo)
+    try await model.mergeCells(in: area, .vertical, ofSheet: id)
+    await model.waitUntilIdle()
+    #expect(self.names(model) == ["A1:A3", "B1:B3", "C1:C3"])
+    #expect(try self.input("A1", model) == "4" && self.input("B1", model) == "1")
+    #expect(try self.input("B2", model) == nil && self.input("C1", model) == "2")
+  }
+
+  @Test func mergedCellsAreDividedIntoRows() async throws {
+    let model = try await self.makeModel(["A1": "1", "C2": "2"], merged: ["A1:B2"])
+    try await model.mergeCells(in: self.styleArea("A1:C1"), .horizontal,
+                               ofSheet: model.workbook.sheets[0].id)
+    await model.waitUntilIdle()
+    #expect(self.names(model) == ["A1:C1", "A2:C2"])
+    #expect(try self.input("A1", model) == "1" && self.input("A2", model) == "2")
+  }
+
+  @Test func offersOnlyUsefulDirections() throws {
+    let merged = try self.merged(["F1:G2"])
+    #expect(try self.selection("A1:B2", merged).mergeDirections == [.all, .horizontal, .vertical])
+    #expect(try self.selection("A1:B1", merged).mergeDirections == [.all, .horizontal])
+    #expect(try self.selection("A1:A2", merged).mergeDirections == [.all, .vertical])
+    for name in ["A1", "F1", "A:B"] {
+      #expect(try self.selection(name, merged).mergeDirections == [])
+    }
+  }
+
   @Test func bordersInsideDisappear() async throws {
     let model = try await self.makeModel {
       try $0.setBorders(.all, self.line, in: self.styleArea("A1:B2"), workbookStyle: CellStyle())
@@ -382,7 +426,20 @@ struct MergedCellTests {
     #expect(try self.input("A1", model) == nil && self.input("B1", model) == nil)
   }
 
-  @Test(arguments: ["(range-merge! #f \"A1\")", "(range-merge! #f \"A*\")"])
+  @Test func programsMergeRowsAndColumns() async throws {
+    let model = try await self.run("""
+      (range-merge! #f "A1:B2" 'horizontal)
+      (range-merge! #f "D1:E2" 'vertical)
+      """, ["B1": "1", "B2": "2", "F9": "=B1 + B2"], merged: ["A1:A2"])
+    #expect(model.commandError == nil)
+    #expect(self.names(model) == ["A1:B1", "D1:D2", "E1:E2", "A2:B2"])
+    #expect(try self.input("F9", model) == "=A1 + A2" && self.text("F9", model) == "3")
+  }
+
+  @Test(arguments: [
+    "(range-merge! #f \"A1\")", "(range-merge! #f \"A*\")",
+    "(range-merge! #f \"A1:A2\" 'horizontal)", "(range-merge! #f \"A1:B2\" 'diagonal)"
+  ])
   func programsMergeOnlyRectangles(_ code: String) async throws {
     let model = try await self.run(code)
     #expect(model.commandError != nil)

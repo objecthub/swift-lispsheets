@@ -417,15 +417,15 @@ nonisolated final class EngineSheet: CSSheet {
     return .formula(relocated, syntax: syntax)
   }
 
-  /// Returns the new sources of the formulas that change when cells are moved, for their old
-  /// positions. The sheet itself does not change.
-  func sources(after move: CellMove, from source: String, to target: String)
+  /// Returns the new sources of the formulas that change when cells are moved at once, for their
+  /// old positions. The sheet itself does not change.
+  func sources(after moves: [CellMove], from source: String, to target: String)
       -> [CellPosition: String] {
     var sources: [CellPosition: String] = [:]
     for (pos, content) in self.contents {
       if case .formula(let formula, _) = content {
-        let isMoved = move.source == self.id && move.area.contains(pos)
-        sources[pos] = formula.source(after: move, from: source, to: target, sheet: self.name,
+        let isMoved = moves.contains { $0.source == self.id && $0.area.contains(pos) }
+        sources[pos] = formula.source(after: moves, from: source, to: target, sheet: self.name,
                                       newSheet: isMoved ? target : self.name)
       }
     }

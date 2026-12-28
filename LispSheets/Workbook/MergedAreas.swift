@@ -196,6 +196,100 @@ nonisolated enum MergedCellError: LocalizedError, Equatable {
 
 // MARK: - Merging
 
+///
+/// Which cells of a rectangle are merged with each other
+///
+nonisolated enum MergeDirection: CaseIterable, Sendable {
+  /// All cells become a single one
+  case all
+  /// The cells of each row become one
+  case horizontal
+  /// The cells of each column become one
+  case vertical
+
+  /// Is there anything to merge in `area`?
+  func applies(to area: CellArea) -> Bool {
+    switch self {
+      case .all:
+        return area.columns.count > 1 || area.rows.count > 1
+      case .horizontal:
+        return area.columns.count > 1
+      case .vertical:
+        return area.rows.count > 1
+    }
+  }
+
+  /// The merged cells into which `area` is divided
+  func areas(of area: CellArea) -> [CellArea] {
+    switch self {
+      case .all:
+        return [area]
+      case .horizontal:
+        return area.rows.map { CellArea(columns: area.columns, rows: $0...$0) }
+      case .vertical:
+        return area.columns.map { CellArea(columns: $0...$0, rows: area.rows) }
+    }
+  }
+}
+
+///
+/// What happens to the contents of cells that are merged
+///
+nonisolated struct MergePlan: Sendable {
+
+  /// The rectangle with all cells
+  let area: CellArea
+
+  /// The new merged cells
+  let areas: [CellArea]
+
+  /// The first contents that are not yet in the first cells
+  private(set) var moved: [(source: CellPosition, target: CellPosition)] = []
+
+  /// The cells that are empty afterwards, including those whose content moves
+  private(set) var emptied: [CellPosition] = []
+
+  /// The cells whose content stays
+  private(set) var kept: [CellPosition] = []
+
+  /// Merged cells in `area` become part of the new ones as a whole.
+  init(_ area: CellArea, _ direction: MergeDirection, in sheet: WorkbookSheet) {
+    self.area = sheet.layout.mergedAreas.expanded(area)
+    self.areas = direction.areas(of: self.area)
+    let contents = Dictionary(grouping: sheet.contents(in: self.area)) { pos in
+      switch direction {
+        case .all:
+          return 0
+        case .horizontal:
+          return pos.row
+        case .vertical:
+          return pos.column
+      }
+    }
+    for area in self.areas {
+      let key = direction == .all ? 0 :
+        direction == .horizontal ? area.first.row : area.first.column
+      guard let cells = contents[key], let first = cells.first else {
+        continue
+      }
+      self.kept.append(first)
+      if first != area.first {
+        self.moved.append((first, area.first))
+      }
+      self.emptied += cells.filter { $0 != area.first }
+    }
+  }
+
+  /// The number of cells whose content gets lost
+  var lostCount: Int {
+    return self.emptied.count - self.moved.count
+  }
+
+  func moves(ofSheet id: SheetID) -> [CellMove] {
+    return self.moved.map { CellMove(movingContentAt: $0.source, to: $0.target, ofSheet: id) }
+  }
+}
+
 nonisolated extension WorkbookSheet {
 
   /// Returns the cells in `area` that have content, row by row.
@@ -203,11 +297,21 @@ nonisolated extension WorkbookSheet {
     return self.cells.filter { $0.value.content != nil && area.contains($0.key) }.keys.sorted()
   }
 
-  /// Merges the cells in `area`, which must not cut through a merged cell. Only the first cell may
-  /// have content. All cells get its style. The borders at the edge stay, and those inside
-  /// disappear.
-  mutating func merge(_ area: CellArea, workbookStyle: CellStyle) {
-    self.layout.mergedAreas.remove(self.layout.mergedAreas.inside(StyleArea(area)))
+  /// Merges cells after their contents were moved. The old merged cells were split before.
+  mutating func merge(_ plan: MergePlan, workbookStyle: CellStyle) {
+    for area in plan.areas {
+      self.merge(area, workbookStyle: workbookStyle)
+    }
+  }
+
+  /// Splits the merged cells that become part of new ones.
+  mutating func split(for plan: MergePlan) {
+    self.layout.mergedAreas.remove(self.layout.mergedAreas.inside(StyleArea(plan.area)))
+  }
+
+  /// Merges the cells in `area`. Only the first cell may have content. All cells get its style. The
+  /// borders at the edge stay, and those inside disappear.
+  private mutating func merge(_ area: CellArea, workbookStyle: CellStyle) {
     guard self.layout.mergedAreas.insert(area) else {
       return
     }

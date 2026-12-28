@@ -362,7 +362,7 @@ struct SheetGrid: View {
   private func menu(for selection: GridSelection) -> CellMenu {
     let selection = selection.adjusted(to: self.mergedAreas)
     return CellMenu(isEditable: self.isEditable, hasCut: self.model.cut != nil,
-                    canMerge: selection.canMerge,
+                    mergeDirections: selection.mergeDirections,
                     canUnmerge: selection.canUnmerge(self.mergedAreas)) { action in
       self.perform(action, selection)
     }

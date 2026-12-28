@@ -126,7 +126,7 @@ struct FormatView: View {
     }
     // On an iPhone, this view is a sheet, and nothing else could show the question
     .confirmsMerging(self.$merge) { merge in
-      self.mergeCells(in: merge.area, ofSheet: merge.sheet)
+      self.mergeCells(in: merge.area, merge.direction, ofSheet: merge.sheet)
     }
   }
 
@@ -236,25 +236,37 @@ struct FormatView: View {
             }
           }
         }
-      } else {
-        Button("Merge Cells") {
-          if self.commit() {
-            let (area, id) = (self.selection.styleArea, self.sheet.id)
-            self.merge = self.model.lossOfMerging(area, ofSheet: id)
-            if self.merge == nil {
-              self.mergeCells(in: area, ofSheet: id)
+      }
+      let directions = self.selection.mergeDirections
+      if !directions.isEmpty || !self.selection.canUnmerge(self.sheet.layout.mergedAreas) {
+        Menu("Merge Cells") {
+          ForEach(MergeDirection.allCases, id: \.self) { direction in
+            Button(direction.title, systemImage: direction.systemImage) {
+              self.mergeSelection(direction)
             }
+            .disabled(!directions.contains(direction))
           }
         }
-        .disabled(!self.selection.canMerge)
+        .disabled(directions.isEmpty)
       }
     }
   }
 
-  private func mergeCells(in area: StyleArea, ofSheet id: SheetID) {
+  /// Merges the selected cells, or asks first if contents would be deleted.
+  private func mergeSelection(_ direction: MergeDirection) {
+    if self.commit() {
+      let (area, id) = (self.selection.styleArea, self.sheet.id)
+      self.merge = self.model.lossOfMerging(area, direction, ofSheet: id)
+      if self.merge == nil {
+        self.mergeCells(in: area, direction, ofSheet: id)
+      }
+    }
+  }
+
+  private func mergeCells(in area: StyleArea, _ direction: MergeDirection, ofSheet id: SheetID) {
     Task {
       do {
-        try await self.model.mergeCells(in: area, ofSheet: id)
+        try await self.model.mergeCells(in: area, direction, ofSheet: id)
       } catch {
         self.error = error.localizedDescription
       }
@@ -648,10 +660,12 @@ struct FormatCommands: Commands {
       self.button("Italic", \.italic, "i")
       self.button("Underline", \.underline, "u")
       Divider()
-      Button("Merge Cells") {
-        self.mergeMenu?.perform(.merge)
+      ForEach(MergeDirection.allCases, id: \.self) { direction in
+        Button(direction.title) {
+          self.mergeMenu?.perform(.merge(direction))
+        }
+        .disabled(!(self.mergeMenu?.directions.contains(direction) ?? false))
       }
-      .disabled(!(self.mergeMenu?.canMerge ?? false))
       Button("Unmerge Cells") {
         self.mergeMenu?.perform(.unmerge)
       }
@@ -674,7 +688,7 @@ struct FormatCommands: Commands {
 /// What the menu Format can do with merged cells
 ///
 struct MergeMenu {
-  let canMerge: Bool
+  let directions: [MergeDirection]
   let canUnmerge: Bool
   let perform: (CellAction) -> Void
 }
@@ -694,15 +708,21 @@ extension View {
         perform(merge)
       }
     } message: { merge in
-      if merge.clearedCount == 1 {
+      let count = merge.clearedCount
+      if let kept = merge.kept {
         Text("""
-          Only the content of \(merge.kept.description) stays. The content of 1 other cell is \
-          deleted.
+          Only the content of \(kept.description) stays. Number of other cells whose content is \
+          deleted: \(count).
+          """)
+      } else if merge.direction == .horizontal {
+        Text("""
+          In each row, only the first content stays. Number of other cells whose content is \
+          deleted: \(count).
           """)
       } else {
         Text("""
-          Only the content of \(merge.kept.description) stays. The contents of \
-          \(merge.clearedCount) other cells are deleted.
+          In each column, only the first content stays. Number of other cells whose content is \
+          deleted: \(count).
           """)
       }
     }

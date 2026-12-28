@@ -177,7 +177,7 @@ struct WorkbookView: View {
     .focusedSceneValue(\.mergeMenu, self.mergeMenu)
     .confirmsMerging(self.$merge) { merge in
       self.perform {
-        try await self.model.mergeCells(in: merge.area, ofSheet: merge.sheet)
+        try await self.model.mergeCells(in: merge.area, merge.direction, ofSheet: merge.sheet)
       }
     }
     .toolbar {
@@ -280,7 +280,7 @@ struct WorkbookView: View {
       return nil
     }
     let selection = self.selection(sheet)
-    return MergeMenu(canMerge: selection.canMerge,
+    return MergeMenu(directions: selection.mergeDirections,
                      canUnmerge: selection.canUnmerge(sheet.layout.mergedAreas)) {
       self.perform($0)
     }
@@ -1393,12 +1393,12 @@ struct WorkbookView: View {
         if self.isEditable {
           self.clear(sheet)
         }
-      case .merge:
-        if self.isEditable && self.selection(sheet).canMerge {
-          self.merge = self.model.lossOfMerging(area, ofSheet: sheet.id)
+      case .merge(let direction):
+        if self.isEditable && self.selection(sheet).mergeDirections.contains(direction) {
+          self.merge = self.model.lossOfMerging(area, direction, ofSheet: sheet.id)
           if self.merge == nil {
             self.perform {
-              try await self.model.mergeCells(in: area, ofSheet: sheet.id)
+              try await self.model.mergeCells(in: area, direction, ofSheet: sheet.id)
             }
           }
         }

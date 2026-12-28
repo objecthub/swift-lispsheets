@@ -163,6 +163,14 @@ nonisolated struct GridSelection: Hashable, Sendable {
     return self.kind == .cells && !self.isSingleCell
   }
 
+  /// The ways in which the selected cells can be merged
+  var mergeDirections: [MergeDirection] {
+    guard self.canMerge, let area = self.area else {
+      return []
+    }
+    return MergeDirection.allCases.filter { $0.applies(to: area) }
+  }
+
   /// Does a merged cell belong to the selection, so that it can be split?
   func canUnmerge(_ merged: MergedAreas) -> Bool {
     return !merged.starting(in: self.styleArea).isEmpty

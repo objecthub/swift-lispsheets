@@ -80,7 +80,7 @@ range are empty. Setting one of them to a value or a formula is an error; `range
 
 | Procedure | Description |
 | --- | --- |
-| `(range-merge! sheet range)` | Merges the cells. The first content, row by row, stays and gets into the first cell; formulas follow it. All other contents are deleted. Merged cells that _range_ touches become part of the new one. This needs a range with an end and at least two cells |
+| `(range-merge! sheet range [direction])` | Merges the cells. _direction_ is `all` (default), `horizontal` for one merged cell in each row, or `vertical` for one in each column. The first content, row by row, stays and gets into the first cell; formulas follow it. All other contents are deleted. Merged cells that _range_ touches become part of the new one. This needs a range with an end and at least two cells in the direction |
 | `(range-unmerge! sheet range)` | Splits all merged cells that _range_ touches. Their contents stay in the first cells |
 | `(merged-ranges sheet)` | A list with the names of all merged ranges, e.g. `("A1:D1" "B3:B4")` |
 | `(cell-merged-range sheet cell)` | The name of the merged range to which the cell belongs, or `#f` |
