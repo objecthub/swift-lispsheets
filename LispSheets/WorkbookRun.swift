@@ -307,6 +307,28 @@ nonisolated final class WorkbookRun {
 }
 
 ///
+/// An expression of the console and its value. Read the value only after the run has ended.
+///
+nonisolated final class ExpressionRun: @unchecked Sendable {
+  let expression: ConsoleExpression
+
+  /// The value in the syntax of the expression, or nil if there is none
+  private(set) var value: String? = nil
+
+  /// Was the expression evaluated without an error?
+  private(set) var hasSucceeded = false
+
+  init(_ expression: ConsoleExpression) {
+    self.expression = expression
+  }
+
+  func succeed(_ value: String?) {
+    self.value = value
+    self.hasSucceeded = true
+  }
+}
+
+///
 /// Calls procedures in the way in which LispKitCS computes formulas: there is a current sheet, what
 /// the code reads is recorded, and errors are part of the result.
 ///
@@ -317,6 +339,8 @@ nonisolated final class ProcedureCall {
     case procedure(Procedure, Exprs = [])
     /// The procedure gets the sheet and a list with the identifiers of the cells.
     case handler(Procedure, sheet: EngineSheet, cells: [CellPosition])
+    /// `body` compiles the expression.
+    case expression(ExpressionRun, body: () throws -> (Procedure, Exprs))
   }
 
   private let cs: CSContext
@@ -356,6 +380,8 @@ nonisolated final class ProcedureCall {
           let cells = cells.map { Expr.pair(.makeNumber($0.column), .makeNumber($0.row)) }
           return (self.handlerCall,
                   [.procedure(procedure), .object(sheet), .makeList(Exprs(cells))])
+        case .expression(_, let body):
+          return try body()
       }
     }
   }

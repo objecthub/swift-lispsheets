@@ -454,7 +454,12 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
         sheet = own
         self.scope = .sheet(own.id)
       }
-      error = self.procedureCall.evaluate(call, sheet: sheet).error
+      let result = self.procedureCall.evaluate(call, sheet: sheet)
+      error = result.error
+      if case .expression(let expression, _) = call, let value = result.value {
+        // The interpreter does not keep the value
+        expression.succeed(self.text(of: value, expression.expression.syntax, sheet: sheet))
+      }
     }
     if error == nil && !job.isCancelled {
       do {
@@ -487,6 +492,32 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       throw error
     }
     return run
+  }
+
+  /// Returns the call that evaluates an expression in the environment of a sheet.
+  func call(_ expression: ExpressionRun, sheet: EngineSheet) -> ProcedureCall.Call {
+    let env = sheet.env
+    return .expression(expression, body: { [unowned self] in
+      let syntax = expression.expression.syntax
+      let exprs = try self.engine.cs.compile(program: expression.expression.source,
+                                             options: SchemeEngine.options(syntax))
+      return try self.evaluateNext(exprs[...], in: env)
+    })
+  }
+
+  /// Returns the text of a value for the console, or nil if there is no value.
+  private func text(of value: Expr, _ syntax: CSSyntax, sheet: EngineSheet) -> String? {
+    guard value != .void else {
+      return nil
+    }
+    // Cells of this sheet are written without its name
+    self.engine.cs.defaultSheet = sheet
+    defer {
+      self.engine.cs.defaultSheet = nil
+    }
+    let text = self.engine.cs.write(value, syntax: syntax)
+    return text.count <= ConsoleLog.maxValueLength ? text :
+      text.prefix(ConsoleLog.maxValueLength) + "…"
   }
 
   /// Takes back everything that the last run has changed.

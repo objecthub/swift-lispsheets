@@ -126,8 +126,6 @@ struct ProgramsView: View {
     return .program(self.model.workbook.initializer.id)
   }
 }
-#endif
-
 ///
 /// The errors, the output and the result of the last run of the programs
 ///
@@ -169,6 +167,7 @@ struct ProgramOutcome: View {
     }
   }
 }
+#endif
 
 extension WorkbookModel {
   private static let newLibrary = """
@@ -218,17 +217,57 @@ struct ProgramEditor: View {
   let model: WorkbookModel
   let draft: ProgramDraft
   let part: WorkbookBundle.Part
+  #if os(iOS)
   @FocusState.Binding var focus: WorkbookView.Field?
+  #endif
   let isEditable: Bool
-  /// On macOS, the syntax is in the inspector
-  var showsSyntax = true
+  #if os(macOS)
+  /// Called when the editor gets the focus
+  let focused: () -> Void
+
+  @State private var editorState = CodeEditorState()
+  #endif
 
   @State private var error: String? = nil
 
   var body: some View {
     let program = self.model.workbook.code(of: self.part)
+    self.editor(self.draft.source(of: self.part) ?? program.source, program.syntax)
+      .task(id: self.draft.source(of: self.part)) {
+        guard self.draft.source(of: self.part) != nil,
+              (try? await Task.sleep(for: .milliseconds(500))) != nil else {
+          return
+        }
+        self.commit()
+      }
+      .onDisappear {
+        self.commit()
+      }
+  }
+
+  #if os(macOS)
+  /// The syntax is in the inspector.
+  private func editor(_ source: String, _ syntax: CSSyntax?) -> some View {
+    VStack(spacing: 0) {
+      CodeBar(title: self.model.workbook.title(of: self.part), state: self.editorState,
+              needsRun: self.model.needsRun, error: self.error)
+      Divider()
+      // Libraries, which have no other syntax, cannot refer to cells
+      CodeEditor(text: source, options: syntax.map { SchemeEngine.options($0) } ??
+                   CSOptions(syntax: .lispkit, referencesEnabled: false),
+                 isEditable: self.isEditable, state: self.editorState,
+                 isReady: CodeAnalyzer.shared.isReady, undoManager: self.model.undoManager,
+                 change: { self.draft.set($0, of: self.part) }, commit: { self.commit() },
+                 focused: self.focused)
+    }
+    .task {
+      await CodeAnalyzer.shared.start()
+    }
+  }
+  #else
+  private func editor(_ source: String, _ syntax: CSSyntax?) -> some View {
     VStack(alignment: .leading, spacing: 8) {
-      if self.showsSyntax, let syntax = program.syntax {
+      if let syntax {
         Picker("Syntax", selection: Binding { syntax } set: { self.commit(syntax: $0) }) {
           Text(verbatim: "CS").tag(CSSyntax.cs)
           Text(verbatim: "LispKit").tag(CSSyntax.lispkit)
@@ -236,18 +275,18 @@ struct ProgramEditor: View {
         .pickerStyle(.segmented)
         .disabled(!self.isEditable)
       }
-      TextEditor(text: Binding { self.draft.source(of: self.part) ?? program.source } set: { text in
-        if text != self.draft.source(of: self.part) ?? program.source {
+      TextEditor(text: Binding {
+        self.draft.source(of: self.part) ?? source
+      } set: { text in
+        if text != self.draft.source(of: self.part) ?? source {
           self.draft.set(text, of: self.part)
         }
       })
       .font(.body.monospaced())
       .autocorrectionDisabled()
-      #if os(iOS)
       .textInputAutocapitalization(.never)
       // This keyboard types no typographic quotes
       .keyboardType(.asciiCapable)
-      #endif
       .focused(self.$focus, equals: .program)
       .disabled(!self.isEditable)
       .frame(minHeight: 120)
@@ -258,17 +297,8 @@ struct ProgramEditor: View {
           .foregroundStyle(.red)
       }
     }
-    .task(id: self.draft.source(of: self.part)) {
-      guard self.draft.source(of: self.part) != nil,
-            (try? await Task.sleep(for: .milliseconds(500))) != nil else {
-        return
-      }
-      self.commit()
-    }
-    .onDisappear {
-      self.commit()
-    }
   }
+  #endif
 
   private func commit(syntax: CSSyntax? = nil) {
     do {

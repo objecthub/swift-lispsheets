@@ -20,6 +20,9 @@ nonisolated final class Console: ContextDelegate, @unchecked Sendable {
   private let lock = NSLock()
   private var text = ""
 
+  /// What was printed since the last call of `takeUnread`
+  private var unread = ""
+
   /// What was printed
   var output: String {
     return self.lock.withLock { self.text }
@@ -27,10 +30,25 @@ nonisolated final class Console: ContextDelegate, @unchecked Sendable {
 
   func print(_ str: String) {
     self.lock.withLock {
-      self.text += str
-      if self.text.utf8.count > 2 * Console.limit {
-        self.text = "…" + String(decoding: self.text.utf8.suffix(Console.limit), as: UTF8.self)
+      Console.append(str, to: &self.text)
+      Console.append(str, to: &self.unread)
+    }
+  }
+
+  private static func append(_ str: String, to text: inout String) {
+    text += str
+    if text.utf8.count > 2 * Console.limit {
+      text = "…" + String(decoding: text.utf8.suffix(Console.limit), as: UTF8.self)
+    }
+  }
+
+  /// Returns what was printed since the last call.
+  func takeUnread() -> String {
+    return self.lock.withLock {
+      defer {
+        self.unread = ""
       }
+      return self.unread
     }
   }
 
