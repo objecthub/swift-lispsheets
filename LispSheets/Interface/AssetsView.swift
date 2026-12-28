@@ -21,6 +21,8 @@ struct AssetsView: View {
   #if os(macOS)
   /// The asset in the main view. It can be another one than the selected one.
   let visibleID: String?
+  /// Gets the keys from the sidebar, which has the focus as a whole
+  let keys: AssetKeys
   /// Called when the user leaves the list with the arrow key at its top
   let leave: () -> Void
   #else
@@ -92,6 +94,13 @@ struct AssetsView: View {
         self.importFiles(result)
       }
       self.list(assets)
+        // The action has the values that the view had then
+        .onChange(of: self.isEditable, initial: true) {
+          self.keys.action = { self.handle($0) }
+        }
+        .onChange(of: self.model.id) {
+          self.keys.action = { self.handle($0) }
+        }
         // Two importers on the same view would hide each other
         .fileImporter(isPresented: self.$commands.importsReplacement,
                       allowedContentTypes: [.item]) { result in
@@ -185,37 +194,9 @@ struct AssetsView: View {
         #endif
       } else {
         #if os(macOS)
-        let rows = self.rows(for: nodes, in: self.expandedIDs)
         self.stack(nodes)
           .onChange(of: self.sliding) {
             self.slide()
-          }
-          .focusable()
-          .focusEffectDisabled()
-          .focused(self.$focus, equals: .assets)
-          .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
-                      phases: [.down, .repeat]) { press in
-            self.moveSelection(with: press.key, in: rows.map(\.node))
-            return .handled
-          }
-          .onKeyPress(keys: [.return, .delete, .deleteForward, "\u{7F}"]) { press in
-            guard self.isEditable, self.renamedID == nil,
-                  let node = rows.first(where: { $0.node.id == self.selectedID })?.node else {
-              return .ignored
-            }
-            if press.key == .return {
-              self.rename(node.id)
-            } else {
-              self.commands.delete(node, self.model)
-            }
-            return .handled
-          }
-          .onKeyPress(.escape) {
-            guard self.selectedID != nil && self.renamedID == nil else {
-              return .ignored
-            }
-            self.selectedID = nil
-            return .handled
           }
         #else
         ScrollViewReader { proxy in
@@ -254,7 +235,7 @@ struct AssetsView: View {
     .onTapGesture {
       self.selectedID = nil
       #if os(macOS)
-      self.focus = .assets
+      self.focus = .sidebar
       #endif
     }
     .contextMenu {
@@ -475,7 +456,7 @@ struct AssetsView: View {
   private func select(_ node: AssetNode) {
     self.selectedID = node.id
     #if os(macOS)
-    self.focus = .assets
+    self.focus = .sidebar
     #endif
   }
 
@@ -571,6 +552,31 @@ struct AssetsView: View {
   /// Does the main view show the asset while something else is selected?
   private func isOnlyVisible(_ node: AssetNode) -> Bool {
     return self.visibleID == node.id && self.highlight(of: node) == 0
+  }
+
+  /// Handles a key while a file or folder is selected.
+  private func handle(_ key: KeyEquivalent) -> KeyPress.Result {
+    // The text field for a name needs the keys
+    guard self.renamedID == nil else {
+      return .ignored
+    }
+    let nodes = self.rows(for: self.model.workbook.assets.tree, in: self.expandedIDs).map(\.node)
+    switch key {
+      case .upArrow, .downArrow, .leftArrow, .rightArrow:
+        self.moveSelection(with: key, in: nodes)
+      case .escape:
+        self.selectedID = nil
+      default:
+        guard self.isEditable, let node = nodes.first(where: { $0.id == self.selectedID }) else {
+          return .ignored
+        }
+        if key == .return {
+          self.rename(node.id)
+        } else {
+          self.commands.delete(node, self.model)
+        }
+    }
+    return .handled
   }
 
   private func moveSelection(with key: KeyEquivalent, in nodes: [AssetNode]) {
@@ -807,6 +813,16 @@ struct AssetsView: View {
   }
 }
 
+#if os(macOS)
+///
+/// Passes keys from the sidebar to the list of the assets, which knows what is visible. A list
+/// that can have the focus itself does not get it inside of the sidebar.
+///
+final class AssetKeys {
+  var action: (KeyEquivalent) -> KeyPress.Result = { _ in .ignored }
+}
+#endif
+
 ///
 /// A folder that is being opened or closed
 ///
@@ -897,7 +913,7 @@ private struct AssetNameField: View {
     }
     self.isFinished = true
     #if os(macOS)
-    self.focus = .assets
+    self.focus = .sidebar
     #else
     self.isFocused = false
     #endif

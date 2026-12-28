@@ -34,7 +34,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Dropping images onto cells, and inserting them from files | Implemented |
 | [Managing assets](#assets) with folders | Implemented |
 | [Window on macOS](#window-on-macos): both sidebars, Back and Forward | Implemented |
-| Window on macOS: changing tables and assets in the inspector, code editor, text assets, console, reordering and renaming | Not implemented |
+| Window on macOS: changing tables and assets in the inspector, editing text assets | Implemented |
+| Window on macOS: code editor, console, reordering and renaming | Not implemented |
 
 ### Decisions
 
@@ -518,11 +519,21 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   has failed, and tables with an error or with rows that are not valid. The arrow keys move through
   all sections.
 - **Main view.** It shows one item: a sheet with the formula bar and the grid, all rows of a table,
-  or the source of a program. The tabs of the sheets are visible only below a sheet. Selecting an
-  asset does not change the main view.
+  the source of a program, or the text of an asset. The tabs of the sheets are visible only below a
+  sheet. Selecting an asset without text does not change the main view.
 - **Inspector.** It belongs to what is selected: the format of the selected cells of a sheet, the
-  settings of a table or a program, or the picture and the uses of an asset. A click into the main
-  view brings its inspector back.
+  definition of a table, the settings of a program, or an asset. A click into the main view brings
+  its inspector back.
+- **Tables in the inspector.** There is no button for saving. What the user types applies when the
+  user leaves the field or presses Return, and other changes at once. Each one is an undo step. If
+  something is not valid, it stays in its field with an error, and the table does not change. A
+  dialog appears only for new tables.
+- **Assets in the inspector.** It has a preview by Quick Look, the kind and size, a switch for
+  locking, the uses, and buttons for replacing, exporting and deleting.
+- **Text of assets.** Files with at most 1 MB of text in UTF-8, such as CSV, JSON or Scheme, can be
+  edited. The app takes over the text when the user pauses typing, and computes again what uses the
+  file. Images and PDF files only have a preview. Locking a file does not keep the user from
+  editing it.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
 - **Commands** run with the sheet that was visible last, also while a table or a program is visible.

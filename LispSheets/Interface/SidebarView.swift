@@ -47,6 +47,7 @@ struct SidebarView: View {
 
   /// The sheets whose initializer and tables are hidden
   @State private var collapsedIDs: Set<SheetID> = []
+  @State private var assetKeys = AssetKeys()
 
   /// What the sidebar shows of a sheet. It must not contain the cells (see `SheetSnapshot`).
   private struct Sheet: Identifiable, Equatable {
@@ -94,47 +95,53 @@ struct SidebarView: View {
     ScrollViewReader { proxy in
       ScrollView {
         VStack(alignment: .leading, spacing: 0) {
-          VStack(alignment: .leading, spacing: 0) {
-            SidebarHeader("Sheets") {
-              Button("New Sheet…") {
-                self.perform(.addSheet)
-              }
-              Divider()
-              self.tableButtons(nil)
+          SidebarHeader("Sheets") {
+            Button("New Sheet…") {
+              self.perform(.addSheet)
             }
-            .disabled(!self.isEditable)
-            ForEach(sheets) { sheet in
-              self.rows(for: sheet)
+            Divider()
+            self.tableButtons(nil)
+          }
+          .disabled(!self.isEditable)
+          ForEach(sheets) { sheet in
+            self.rows(for: sheet)
+          }
+          SidebarHeader("Programs") {
+            Button("New Program…") {
+              self.perform(.addProgram)
             }
-            SidebarHeader("Programs") {
-              Button("New Program…") {
-                self.perform(.addProgram)
-              }
-              Button("New Library") {
-                self.perform(.addLibrary)
-              }
-            }
-            .disabled(!self.isEditable)
-            ForEach(programs) { code in
-              self.row(for: code)
+            Button("New Library") {
+              self.perform(.addLibrary)
             }
           }
-          .focusable()
-          .focusEffectDisabled()
-          .focused(self.$focus, equals: .sidebar)
-          .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
-                      phases: [.down, .repeat]) { press in
-            self.moveSelection(with: press.key, sheets, programs)
-            return .handled
+          .disabled(!self.isEditable)
+          ForEach(programs) { code in
+            self.row(for: code)
           }
           AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
-                     visibleID: self.item?.assetID, leave: {
+                     visibleID: self.item?.assetID, keys: self.assetKeys, leave: {
             self.assetID = nil
-            self.focus = .sidebar
-            if let last = self.items(sheets, programs).last {
+            if let last = self.items(self.sheets, self.programs).last {
               self.open(last, false)
             }
           }, commit: self.commit, focus: self.$focus)
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused(self.$focus, equals: .sidebar)
+        .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow],
+                    phases: [.down, .repeat]) { press in
+          if self.assetID == nil, let id = self.item?.assetID {
+            self.assetID = id
+            return .handled
+          } else if self.assetID != nil {
+            return self.assetKeys.action(press.key)
+          }
+          self.moveSelection(with: press.key, sheets, programs)
+          return .handled
+        }
+        .onKeyPress(keys: [.return, .delete, .deleteForward, .escape, "\u{7F}"]) { press in
+          return self.assetID == nil ? .ignored : self.assetKeys.action(press.key)
         }
         .padding(.horizontal, 8)
       }
@@ -298,7 +305,6 @@ struct SidebarView: View {
           self.open(items[index + 1], false)
         } else if let asset = self.model.workbook.assets.tree.first {
           self.assetID = asset.id
-          self.focus = .assets
         }
       case .leftArrow:
         if let parent {

@@ -71,11 +71,9 @@ struct WorkbookView: View {
     case program
     /// A text field of the format
     case format
-    /// The list of the assets
-    case assets
-    /// The name of an asset in this list
+    /// The name of an asset in the list of the assets
     case assetName
-    /// The sheets and programs in the sidebar, which only macOS has
+    /// The sidebar, which only macOS has
     case sidebar
     /// The text of an asset, which only macOS can edit
     case asset
@@ -1031,17 +1029,17 @@ struct WorkbookView: View {
   private func focusChanged() {
     #if os(macOS)
     switch self.focus {
-      case .grid, .formula, .program, .asset, .sidebar:
+      case .grid, .formula, .program, .asset:
         // The inspector belongs to what has the focus
         self.assetID = self.item?.assetID
-      case .format, .assets, .assetName, nil:
+      case .format, .sidebar, .assetName, nil:
         break
     }
     #endif
     switch self.focus {
       case .formula:
         self.moveCursorToEnd()
-      case .program, .format, .assets, .assetName, .sidebar, .asset:
+      case .program, .format, .assetName, .sidebar, .asset:
         _ = self.commit(takesFocus: false)
       case .grid:
         break
@@ -1351,7 +1349,7 @@ struct WorkbookView: View {
     }
     .onAppear {
       // With the arrow keys, the user can go through the sidebar
-      if self.focus != .sidebar && self.focus != .assets && self.focus != .assetName {
+      if self.focus != .sidebar && self.focus != .assetName {
         self.focus = .grid
       }
     }

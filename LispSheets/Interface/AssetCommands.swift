@@ -4,6 +4,7 @@
 //
 
 import SwiftUI
+import UniformTypeIdentifiers
 
 ///
 /// The commands for a file or folder that need a dialog: replacing, exporting and deleting. A view
