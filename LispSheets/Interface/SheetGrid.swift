@@ -901,7 +901,8 @@ private struct CellDrop: DropDelegate {
 
   func performDrop(info: DropInfo) -> Bool {
     self.target = nil
-    self.drop(info.itemProviders(for: CellDrop.types), self.viewport.position(atContent: info.location))
+    self.drop(info.itemProviders(for: CellDrop.types),
+              self.viewport.position(atContent: info.location))
     return true
   }
 }
