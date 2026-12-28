@@ -337,7 +337,8 @@ stores the rectangles.
 - **Commands.** Merge Cells and Unmerge Cells are in the menu Format, in the context menu of the
   cells, and in the format panel. Merging needs a rectangle, not whole columns or rows. Merged cells
   in it become part of the new one. Merge Horizontally makes one merged cell of each row of the
-  rectangle, and Merge Vertically one of each column; the rules apply to each of them. Each command is one undo step.
+  rectangle, and Merge Vertically one of each column; the rules apply to each of them. Each
+  command is one undo step.
 - **Content.** The first content, row by row, stays. If it was in another cell, it moves to the first
   cell together with its style, and formulas follow it, as after cut and paste. The app asks before
   other contents are deleted. After unmerging, the content stays in the first cell.
