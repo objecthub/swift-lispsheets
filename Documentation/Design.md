@@ -243,6 +243,12 @@ sheet, column and row with the cell's own style; the later one wins.
 | `format` | Number and date format: kind, decimals, grouping, currency, date pattern |
 | `borders` | Color and width for each edge |
 
+A missing property comes from the less specific styles. A property can also be automatic: then it
+hides their values. For booleans, the vertical alignment and borders, this is a value that looks
+like the automatic one (false, middle, the width 0). The other automatic properties are listed in
+the field `automatic` of the style. Styles that come out of the merge do not contain this list, so
+cells that look the same have equal styles.
+
 An unknown font on another device falls back to the system font, but the name stays in the document.
 
 ### Editing styles in the app
@@ -282,8 +288,11 @@ Users select a range and change its style in a panel. Programs can do the same w
 - **What it shows.** How the selected cells look, including the defaults of their row, column, sheet
   and workbook. If they differ in a property, it is shown as mixed.
 - **What it changes.** Only the property that the user touches. For cells, this is their own style;
-  for whole columns, rows or the whole sheet, it is the default style. Clear Format removes the
-  styles of the selection, so that the defaults apply again.
+  for whole columns, rows or the whole sheet, it is the default style.
+- **Resetting.** Going back to the default color, font, size, alignment or number format, and Clear
+  Format for all properties, always give the plain look, also if the row, column, sheet or workbook
+  has a value. Only in this case is it stored that the property is automatic. If the user later changes
+  the column, the cell changes, too, since the last change wins.
 - **A column crosses a formatted row.** The last change wins. The style of a row wins over that of
   its column, so if a row is blue and the user then makes a column red, the app also sets the color
   in their common cell. `range-style-update!` does the same.
@@ -377,8 +386,8 @@ formula bar and in other text fields, the commands apply to the text.
   `=A1+$B$1` is copied one row down, it becomes `=A2+$B$1`. A reference that would leave the sheet
   becomes `#REF`.
 - **Styles.** The pasted cells look like the copied ones, even if the style came from the default of
-  a column or row. A font, color, alignment or number format that the target gets from a default
-  stays if the copied cell has none.
+  a column or row. What the copied cell does not have is automatic in the pasted one if the target
+  would get it from a default.
 - **Whole columns and rows** keep their default style and their width or height. They can only be
   pasted into whole columns or rows, or at a cell in the first row or column. The same applies to a
   whole sheet.

@@ -177,6 +177,55 @@ struct CellClipTests {
     #expect(model.workbook.sheets[0].cells[try self.position("A2")]?.style?.background == nil)
   }
 
+  @Test func plainCellsStayPlain() async throws {
+    let model = try await self.makeModel(["B1": "1"]) { sheet in
+      sheet.styles.columns[0] = CellStyle(size: 20, color: StyleColor("#0000FF"),
+                                          background: self.red.background, align: .right)
+    }
+    // The column has properties that the copied cell does not have
+    try await self.copy("B1", to: "A1", model)
+    #expect(try self.style("A1", model) == CellStyle())
+    #expect(try self.style("A2", model).background == self.red.background)
+    // A cell that was reset is also plain elsewhere
+    let id = model.workbook.sheets[0].id
+    try model.resetStyles(.all, in: self.area("A3"), ofSheet: id)
+    #expect(try self.style("A3", model) == CellStyle())
+    try await self.copy("A3", to: "A4", model)
+    #expect(try self.style("A4", model) == CellStyle())
+    try await self.copy("A3", to: "C3", model)
+    #expect(model.workbook.sheets[0].cells[try self.position("C3")] == nil)
+  }
+
+  @Test func resettingIsOneUndoStep() async throws {
+    let model = try await self.makeModel([:])
+    let id = model.workbook.sheets[0].id
+    func undo() async throws {
+      await self.undo(model)
+      #expect(try self.style("A1", model).background == self.red.background)
+      #expect(model.workbook.sheets[0].cells.isEmpty)
+    }
+    self.undoManager.groupsByEvent = false
+    func step(_ action: () throws -> Void) rethrows {
+      self.undoManager.beginUndoGrouping()
+      defer {
+        self.undoManager.endUndoGrouping()
+      }
+      try action()
+    }
+    try step {
+      try model.changeStyles(in: self.area("A*"), ofSheet: id) {
+        $0.background = self.red.background
+      }
+    }
+    try step { try model.resetStyles(.background, in: self.area("A1"), ofSheet: id) }
+    #expect(try self.style("A1", model) == CellStyle())
+    #expect(try self.style("A2", model).background == self.red.background)
+    try await undo()
+    try step { try model.clearStyles(in: self.area("A1"), ofSheet: id) }
+    #expect(try self.style("A1", model) == CellStyle())
+    try await undo()
+  }
+
   @Test func pastesWholeColumns() async throws {
     let model = try await self.makeModel(["B1": "1", "B7": "=B1", "D3": "old"]) { sheet in
       sheet.styles.columns[1] = self.red

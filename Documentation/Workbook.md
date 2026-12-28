@@ -116,11 +116,12 @@ a color object of `(lispkit draw)`, e.g. `(color 0.2 0.4 0.9)` or `blue`. `cell-
 strings.
 
 The value `default` removes a property, so that the cell gets it from its row, its column, the sheet or
-the workbook.
+the workbook. The value `automatic` hides what these have, so that the cell looks as if nobody had set
+the property, e.g. `((color . automatic))`. It also works for `borders` and each of their edges.
 
 | Procedure | Description |
 | --- | --- |
-| `(cell-style sheet cell)` | The properties that the cell itself has |
+| `(cell-style sheet cell)` | The properties that the cell itself has, also those that are `automatic` |
 | `(cell-effective-style sheet cell)` | How the cell looks, including the defaults |
 | `(cell-style-set! sheet cell style)` | Replaces the style of a cell |
 | `(cell-style-update! sheet cell style)` | Changes the properties in _style_ and keeps the others |

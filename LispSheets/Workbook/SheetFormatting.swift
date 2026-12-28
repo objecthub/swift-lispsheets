@@ -133,18 +133,7 @@ nonisolated extension CellStyle {
   /// by edge.
   func restricted(to other: CellStyle) -> CellStyle {
     var style = self
-    style.font = other.font == nil ? nil : self.font
-    style.size = other.size == nil ? nil : self.size
-    style.bold = other.bold == nil ? nil : self.bold
-    style.italic = other.italic == nil ? nil : self.italic
-    style.underline = other.underline == nil ? nil : self.underline
-    style.strikethrough = other.strikethrough == nil ? nil : self.strikethrough
-    style.color = other.color == nil ? nil : self.color
-    style.background = other.background == nil ? nil : self.background
-    style.align = other.align == nil ? nil : self.align
-    style.valign = other.valign == nil ? nil : self.valign
-    style.wrap = other.wrap == nil ? nil : self.wrap
-    style.format = other.format == nil ? nil : self.format
+    style.remove(StyleProperties.all.subtracting(other.ownProperties))
     for side in CellBorders.Side.allCases where other.borders?[side] == nil {
       style.setBorder(nil, side)
     }
@@ -346,6 +335,96 @@ nonisolated extension WorkbookSheet {
     }
     return self.cells.compactMap { pos, cell in
       area.contains(pos) ? ownStyle(pos, cell) : nil
+    }
+  }
+
+  // MARK: - Resetting styles
+
+  /// Makes `properties` of the cells in `area` automatic, also if their defaults have others.
+  mutating func resetStyles(_ properties: StyleProperties,
+                            in area: StyleArea,
+                            workbookStyle: CellStyle) {
+    var shared = workbookStyle
+    shared.merge(self.styles.sheet)
+    switch (area.columns, area.rows) {
+      case (.some(let columns), .some(let rows)):
+        for column in columns {
+          for row in rows {
+            self.resetStyle(properties, at: CellPosition(column: column, row: row), shared)
+          }
+        }
+      case (.some(let columns), nil):
+        for column in columns {
+          var style = self.styles.columns[column] ?? CellStyle()
+          style.reset(properties, over: shared.visibleProperties)
+          self.styles.columns[column] = style.isEmpty ? nil : style
+        }
+        self.resetOwnStyles(properties, in: area, shared)
+        // The styles of rows precede those of columns
+        for (row, style) in self.styles.rows
+            where !style.visibleProperties.isDisjoint(with: properties) {
+          for column in columns {
+            self.resetStyle(properties, at: CellPosition(column: column, row: row), shared)
+          }
+        }
+      case (nil, .some(let rows)):
+        let defaults = self.styles.columns.values.reduce(shared.visibleProperties) {
+          $0.union($1.visibleProperties)
+        }
+        for row in rows {
+          var style = self.styles.rows[row] ?? CellStyle()
+          style.reset(properties, over: defaults)
+          self.styles.rows[row] = style.isEmpty ? nil : style
+        }
+        self.resetOwnStyles(properties, in: area, shared)
+      case (nil, nil):
+        self.styles.sheet.reset(properties, over: workbookStyle.visibleProperties)
+        for (column, style) in self.styles.columns {
+          var style = style
+          style.remove(properties)
+          self.styles.columns[column] = style.isEmpty ? nil : style
+        }
+        for (row, style) in self.styles.rows {
+          var style = style
+          style.remove(properties)
+          self.styles.rows[row] = style.isEmpty ? nil : style
+        }
+        for (pos, style) in self.ownStyles(in: area) {
+          var style = style
+          style.remove(properties)
+          self.setStyle(style, at: pos)
+        }
+    }
+  }
+
+  /// Makes the cells in `area` look as if they never had a style. Their neighbors lose the shared
+  /// borders, too.
+  mutating func clearStyles(in area: StyleArea, workbookStyle: CellStyle) {
+    self.changeStyles(in: area) { $0 = CellStyle() }
+    self.resetStyles(.all, in: area, workbookStyle: workbookStyle)
+    self.setBorders(.all, nil, in: area, workbookStyle: workbookStyle)
+  }
+
+  /// `shared` is the default style of all cells in the sheet.
+  private mutating func resetStyle(_ properties: StyleProperties,
+                                   at pos: CellPosition,
+                                   _ shared: CellStyle) {
+    var defaults = shared
+    for case .some(let style) in [self.styles.columns[pos.column], self.styles.rows[pos.row]] {
+      defaults.merge(style)
+    }
+    var style = self.cells[pos]?.style ?? CellStyle()
+    style.reset(properties, over: defaults.visibleProperties)
+    self.setStyle(style, at: pos)
+  }
+
+  /// Resets the cells that have one of the properties themselves.
+  private mutating func resetOwnStyles(_ properties: StyleProperties,
+                                       in area: StyleArea,
+                                       _ shared: CellStyle) {
+    for (pos, style) in self.ownStyles(in: area)
+        where !style.ownProperties.isDisjoint(with: properties) {
+      self.resetStyle(properties, at: pos, shared)
     }
   }
 
@@ -561,6 +640,7 @@ nonisolated extension WorkbookSheet {
         for case .some(let other) in styles {
           style.merge(other)
         }
+        style.automatic = []
         result.insert(style)
       }
     }

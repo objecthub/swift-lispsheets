@@ -24,29 +24,87 @@ nonisolated struct CellStyle: Hashable, Sendable {
   }
 
   /// The family of the font. An unknown font is shown as the system font, but kept.
-  var font: String? = nil
+  var font: String? = nil {
+    didSet { self.automatic.remove(.font) }
+  }
   /// The size of the font in points
-  var size: Double? = nil
+  var size: Double? = nil {
+    didSet { self.automatic.remove(.size) }
+  }
   var bold: Bool? = nil
   var italic: Bool? = nil
   var underline: Bool? = nil
   var strikethrough: Bool? = nil
   /// The color of the text; without one, it follows light and dark mode
-  var color: StyleColor? = nil
-  var background: StyleColor? = nil
-  var align: Alignment? = nil
+  var color: StyleColor? = nil {
+    didSet { self.automatic.remove(.color) }
+  }
+  var background: StyleColor? = nil {
+    didSet { self.automatic.remove(.background) }
+  }
+  var align: Alignment? = nil {
+    didSet { self.automatic.remove(.align) }
+  }
   var valign: VerticalAlignment? = nil
   var wrap: Bool? = nil
-  var format: ValueFormat? = nil
+  var format: ValueFormat? = nil {
+    didSet { self.automatic.remove(.format) }
+  }
   var borders: CellBorders? = nil
+  /// The properties that are automatic although a less specific style may have a value for them.
+  /// They have no value here, and setting one, also to nil, removes them. Only those in
+  /// `StyleProperties.withoutNeutralValue` can be in it: the others have a value for this, e.g.
+  /// false.
+  var automatic: StyleProperties = []
   var unknown = UnknownFields()
 
   var isEmpty: Bool {
     return self == CellStyle()
   }
 
+  /// The properties that the style has, also those that are automatic; without the borders
+  var ownProperties: StyleProperties {
+    return self.properties.union(self.automatic)
+  }
+
+  /// The properties with a value; without the borders
+  var properties: StyleProperties {
+    return self.properties { _ in true }
+  }
+
+  /// The properties with a value that differs from the automatic look; without the borders
+  var visibleProperties: StyleProperties {
+    return self.properties { $0 }
+  }
+
+  /// Returns the properties with a value for which `includes` is true. It gets whether the value
+  /// differs from the automatic look.
+  private func properties(where includes: (Bool) -> Bool) -> StyleProperties {
+    var result: StyleProperties = []
+    func add<T: Equatable>(_ property: StyleProperties, _ value: T?, neutral: T? = nil) {
+      if let value, includes(value != neutral) {
+        result.insert(property)
+      }
+    }
+    add(.font, self.font)
+    add(.size, self.size)
+    add(.bold, self.bold, neutral: false)
+    add(.italic, self.italic, neutral: false)
+    add(.underline, self.underline, neutral: false)
+    add(.strikethrough, self.strikethrough, neutral: false)
+    add(.color, self.color)
+    add(.background, self.background)
+    add(.align, self.align)
+    add(.valign, self.valign, neutral: .middle)
+    add(.wrap, self.wrap, neutral: false)
+    add(.format, self.format)
+    return result
+  }
+
   /// Sets the properties that `other` has. Borders are merged edge by edge.
   mutating func merge(_ other: CellStyle) {
+    let automatic = self.automatic.subtracting(other.ownProperties).union(other.automatic)
+    self.remove(other.automatic)
     self.font = other.font ?? self.font
     self.size = other.size ?? self.size
     self.bold = other.bold ?? self.bold
@@ -59,12 +117,81 @@ nonisolated struct CellStyle: Hashable, Sendable {
     self.valign = other.valign ?? self.valign
     self.wrap = other.wrap ?? self.wrap
     self.format = other.format ?? self.format
+    self.automatic = automatic
     if let borders = other.borders {
       var merged = self.borders ?? CellBorders()
       merged.merge(borders)
       self.borders = merged
     }
   }
+
+  /// Removes properties, so that they come from a less specific style.
+  mutating func remove(_ properties: StyleProperties) {
+    func remove<T>(_ property: StyleProperties, _ path: WritableKeyPath<CellStyle, T?>) {
+      if properties.contains(property) {
+        self[keyPath: path] = nil
+      }
+    }
+    remove(.font, \.font)
+    remove(.size, \.size)
+    remove(.bold, \.bold)
+    remove(.italic, \.italic)
+    remove(.underline, \.underline)
+    remove(.strikethrough, \.strikethrough)
+    remove(.color, \.color)
+    remove(.background, \.background)
+    remove(.align, \.align)
+    remove(.valign, \.valign)
+    remove(.wrap, \.wrap)
+    remove(.format, \.format)
+  }
+
+  /// Makes properties automatic, whatever the less specific styles are.
+  mutating func setAutomatic(_ properties: StyleProperties) {
+    self.remove(properties)
+    for (property, path) in [(StyleProperties.bold, \CellStyle.bold), (.italic, \.italic),
+                             (.underline, \.underline), (.strikethrough, \.strikethrough),
+                             (.wrap, \.wrap)] where properties.contains(property) {
+      self[keyPath: path] = false
+    }
+    if properties.contains(.valign) {
+      self.valign = .middle
+    }
+    self.automatic.formUnion(properties.intersection(.withoutNeutralValue))
+  }
+
+  /// Makes properties automatic. Only those are stored that are visible in the less specific
+  /// styles, which `defaults` contains.
+  mutating func reset(_ properties: StyleProperties, over defaults: StyleProperties) {
+    self.remove(properties)
+    self.setAutomatic(properties.intersection(defaults))
+  }
+}
+
+///
+/// Properties of a style, without the borders
+///
+nonisolated struct StyleProperties: OptionSet, Hashable, Sendable {
+  let rawValue: Int
+
+  static let font = StyleProperties(rawValue: 1 << 0)
+  static let size = StyleProperties(rawValue: 1 << 1)
+  static let bold = StyleProperties(rawValue: 1 << 2)
+  static let italic = StyleProperties(rawValue: 1 << 3)
+  static let underline = StyleProperties(rawValue: 1 << 4)
+  static let strikethrough = StyleProperties(rawValue: 1 << 5)
+  static let color = StyleProperties(rawValue: 1 << 6)
+  static let background = StyleProperties(rawValue: 1 << 7)
+  static let align = StyleProperties(rawValue: 1 << 8)
+  static let valign = StyleProperties(rawValue: 1 << 9)
+  static let wrap = StyleProperties(rawValue: 1 << 10)
+  static let format = StyleProperties(rawValue: 1 << 11)
+
+  static let all = StyleProperties(rawValue: (1 << 12) - 1)
+
+  /// Those without a value that looks like the automatic one
+  static let withoutNeutralValue: StyleProperties = [.font, .size, .color, .background, .align,
+                                                     .format]
 }
 
 ///

@@ -1142,8 +1142,8 @@ nonisolated struct ProtoTagged: @unchecked Sendable {
   fileprivate var _storage = _StorageClass.defaultInstance
 }
 
-/// How a cell looks. Missing properties come from the row, column, sheet or workbook. Colors are
-/// 0xRRGGBBAA.
+/// How a cell looks. Missing properties come from the row, column, sheet or workbook, unless they
+/// are in `automatic`. Colors are 0xRRGGBBAA.
 nonisolated struct ProtoStyle: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1266,6 +1266,13 @@ nonisolated struct ProtoStyle: @unchecked Sendable {
   /// Clears the value of `borders`. Subsequent reads from it will return its default value.
   mutating func clearBorders() {_uniqueStorage()._borders = nil}
 
+  /// Hides the values of the row, column, sheet or workbook. If the property has a value here, that
+  /// one counts.
+  var automatic: [ProtoStyle.Property] {
+    get {_storage._automatic}
+    set {_uniqueStorage()._automatic = newValue}
+  }
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   nonisolated enum Alignment: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -1340,6 +1347,57 @@ nonisolated struct ProtoStyle: @unchecked Sendable {
       .top,
       .middle,
       .bottom,
+    ]
+
+  }
+
+  /// The properties without a value that looks like the automatic one
+  nonisolated enum Property: SwiftProtobuf.Enum, Swift.CaseIterable {
+    typealias RawValue = Int
+    case font // = 0
+    case size // = 1
+    case color // = 2
+    case background // = 3
+    case align // = 4
+    case format // = 5
+    case UNRECOGNIZED(Int)
+
+    init() {
+      self = .font
+    }
+
+    init?(rawValue: Int) {
+      switch rawValue {
+      case 0: self = .font
+      case 1: self = .size
+      case 2: self = .color
+      case 3: self = .background
+      case 4: self = .align
+      case 5: self = .format
+      default: self = .UNRECOGNIZED(rawValue)
+      }
+    }
+
+    var rawValue: Int {
+      switch self {
+      case .font: return 0
+      case .size: return 1
+      case .color: return 2
+      case .background: return 3
+      case .align: return 4
+      case .format: return 5
+      case .UNRECOGNIZED(let i): return i
+      }
+    }
+
+    // The compiler won't synthesize support with the UNRECOGNIZED case.
+    static let allCases: [ProtoStyle.Property] = [
+      .font,
+      .size,
+      .color,
+      .background,
+      .align,
+      .format,
     ]
 
   }
@@ -3512,7 +3570,7 @@ nonisolated extension ProtoTagged: SwiftProtobuf.Message, SwiftProtobuf._Message
 
 nonisolated extension ProtoStyle: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Style"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}font\0\u{1}size\0\u{1}bold\0\u{1}italic\0\u{1}underline\0\u{1}strikethrough\0\u{1}color\0\u{1}background\0\u{1}align\0\u{1}valign\0\u{1}wrap\0\u{1}format\0\u{1}borders\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}font\0\u{1}size\0\u{1}bold\0\u{1}italic\0\u{1}underline\0\u{1}strikethrough\0\u{1}color\0\u{1}background\0\u{1}align\0\u{1}valign\0\u{1}wrap\0\u{1}format\0\u{1}borders\0\u{1}automatic\0")
 
   fileprivate class _StorageClass {
     var _font: String? = nil
@@ -3528,6 +3586,7 @@ nonisolated extension ProtoStyle: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     var _wrap: Bool? = nil
     var _format: ProtoValueFormat? = nil
     var _borders: ProtoBorders? = nil
+    var _automatic: [ProtoStyle.Property] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -3551,6 +3610,7 @@ nonisolated extension ProtoStyle: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       _wrap = source._wrap
       _format = source._format
       _borders = source._borders
+      _automatic = source._automatic
     }
   }
 
@@ -3582,6 +3642,7 @@ nonisolated extension ProtoStyle: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         case 11: try { try decoder.decodeSingularBoolField(value: &_storage._wrap) }()
         case 12: try { try decoder.decodeSingularMessageField(value: &_storage._format) }()
         case 13: try { try decoder.decodeSingularMessageField(value: &_storage._borders) }()
+        case 14: try { try decoder.decodeRepeatedEnumField(value: &_storage._automatic) }()
         default: break
         }
       }
@@ -3633,6 +3694,9 @@ nonisolated extension ProtoStyle: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       try { if let v = _storage._borders {
         try visitor.visitSingularMessageField(value: v, fieldNumber: 13)
       } }()
+      if !_storage._automatic.isEmpty {
+        try visitor.visitPackedEnumField(value: _storage._automatic, fieldNumber: 14)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -3655,6 +3719,7 @@ nonisolated extension ProtoStyle: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         if _storage._wrap != rhs_storage._wrap {return false}
         if _storage._format != rhs_storage._format {return false}
         if _storage._borders != rhs_storage._borders {return false}
+        if _storage._automatic != rhs_storage._automatic {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -3670,6 +3735,10 @@ nonisolated extension ProtoStyle.Alignment: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension ProtoStyle.VerticalAlignment: SwiftProtobuf._ProtoNameProviding {
   static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0VERTICAL_ALIGNMENT_TOP\0\u{1}VERTICAL_ALIGNMENT_MIDDLE\0\u{1}VERTICAL_ALIGNMENT_BOTTOM\0")
+}
+
+nonisolated extension ProtoStyle.Property: SwiftProtobuf._ProtoNameProviding {
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0PROPERTY_FONT\0\u{1}PROPERTY_SIZE\0\u{1}PROPERTY_COLOR\0\u{1}PROPERTY_BACKGROUND\0\u{1}PROPERTY_ALIGN\0\u{1}PROPERTY_FORMAT\0")
 }
 
 nonisolated extension ProtoValueFormat: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {

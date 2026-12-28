@@ -92,7 +92,15 @@ nonisolated extension CellStyle {
       }
     }
     self.borders = message.hasBorders ? CellBorders(message.borders) : nil
+    for property in message.automatic {
+      if let property = StyleProperties(property) {
+        self.automatic.insert(property)
+      } else {
+        rest.automatic.append(property)
+      }
+    }
     self.unknown = UnknownFields(rest)
+    self.automatic.subtract(self.properties)
   }
 
   var message: ProtoStyle {
@@ -136,12 +144,30 @@ nonisolated extension CellStyle {
     if let borders = self.borders {
       message.borders = borders.message
     }
+    message.automatic = StyleProperties.messages.filter {
+      self.automatic.contains($0.property)
+    }.map(\.message) + message.automatic
     return message
   }
 
   /// The message, or nil if there is nothing to write
   fileprivate var messageUnlessEmpty: ProtoStyle? {
     return self.isEmpty ? nil : self.message
+  }
+}
+
+nonisolated extension StyleProperties {
+
+  fileprivate static let messages: [(property: StyleProperties, message: ProtoStyle.Property)] = [
+    (.font, .font), (.size, .size), (.color, .color), (.background, .background),
+    (.align, .align), (.format, .format)
+  ]
+
+  fileprivate init?(_ message: ProtoStyle.Property) {
+    guard let entry = StyleProperties.messages.first(where: { $0.message == message }) else {
+      return nil
+    }
+    self = entry.property
   }
 }
 

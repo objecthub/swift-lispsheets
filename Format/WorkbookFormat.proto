@@ -264,8 +264,8 @@ message Tagged {
   Value value = 2;
 }
 
-// How a cell looks. Missing properties come from the row, column, sheet or workbook. Colors are
-// 0xRRGGBBAA.
+// How a cell looks. Missing properties come from the row, column, sheet or workbook, unless they
+// are in `automatic`. Colors are 0xRRGGBBAA.
 message Style {
   enum Alignment {
     ALIGNMENT_LEFT = 0;
@@ -277,6 +277,16 @@ message Style {
     VERTICAL_ALIGNMENT_TOP = 0;
     VERTICAL_ALIGNMENT_MIDDLE = 1;
     VERTICAL_ALIGNMENT_BOTTOM = 2;
+  }
+
+  // The properties without a value that looks like the automatic one
+  enum Property {
+    PROPERTY_FONT = 0;
+    PROPERTY_SIZE = 1;
+    PROPERTY_COLOR = 2;
+    PROPERTY_BACKGROUND = 3;
+    PROPERTY_ALIGN = 4;
+    PROPERTY_FORMAT = 5;
   }
 
   optional string font = 1;
@@ -292,6 +302,9 @@ message Style {
   optional bool wrap = 11;
   ValueFormat format = 12;
   Borders borders = 13;
+  // Hides the values of the row, column, sheet or workbook. If the property has a value here, that
+  // one counts.
+  repeated Property automatic = 14;
 }
 
 message ValueFormat {

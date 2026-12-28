@@ -1244,6 +1244,24 @@ final class WorkbookModel {
     }
   }
 
+  /// Makes `properties` of the cells in `area` automatic, also if their defaults have others.
+  func resetStyles(_ properties: StyleProperties,
+                   in area: StyleArea,
+                   ofSheet sheet: SheetID) throws {
+    try self.checkSize(of: area)
+    try self.changeFormat(ofSheet: sheet, "Format Cells") { content, workbookStyle in
+      content.resetStyles(properties, in: area, workbookStyle: workbookStyle)
+    }
+  }
+
+  /// Makes the cells in `area` look as if they never had a style.
+  func clearStyles(in area: StyleArea, ofSheet sheet: SheetID) throws {
+    try self.checkSize(of: area)
+    try self.changeFormat(ofSheet: sheet, "Format Cells") { content, workbookStyle in
+      content.clearStyles(in: area, workbookStyle: workbookStyle)
+    }
+  }
+
   /// Sets borders, or removes them if `edge` is nil (see `WorkbookSheet.setBorders`).
   func setBorders(_ edges: BorderEdges,
                   _ edge: CellBorders.Edge?,

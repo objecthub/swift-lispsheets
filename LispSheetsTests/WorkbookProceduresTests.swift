@@ -272,6 +272,34 @@ struct WorkbookProceduresTests {
               CellBorders.Edge(width: 0))
   }
 
+  @Test func programsMakeStylesAutomatic() async throws {
+    let model = try await self.run("""
+      (range-style-update! #f "A*"
+        '((color . "#C00000") (size . 20) (bold . #t) (borders . ((top . #t) (left . #t)))))
+      (cell-style-update! #f "A1"
+        '((color . automatic) (bold . automatic) (borders . automatic)))
+      (cell-style-update! #f "A2" '((color . automatic) (borders . ((top . automatic)))))
+      (cell-set! #f "D1" (cdr (assq 'color (cell-style #f "A1"))))
+      (cell-set! #f "D2" (if (assq 'color (cell-effective-style #f "A1")) "color" "none"))
+      (cell-style-set! #f "C1" (cell-style #f "A2"))
+      (cell-style-update! #f "A2" '((color . default)))
+      """)
+    #expect(model.commandError == nil)
+    let sheet = model.workbook.sheets[0]
+    let style = try #require(sheet.cells[try self.position("A1")]?.style)
+    let hidden = CellBorders.Edge(width: 0)
+    #expect(style.automatic == .color && style.bold == false)
+    #expect(style.borders == CellBorders(top: hidden, left: hidden, bottom: hidden, right: hidden))
+    #expect(sheet.effectiveStyle(at: try self.position("A1"), workbookStyle: CellStyle()).size ==
+              20)
+    #expect(try self.input("D1", model) == "@automatic")
+    #expect(try self.input("D2", model) == "none")
+    #expect(sheet.cells[try self.position("C1")]?.style?.automatic == .color)
+    #expect(sheet.cells[try self.position("A2")]?.style?.ownProperties == [])
+    #expect(sheet.effectiveStyle(at: try self.position("A2"), workbookStyle: CellStyle()).color ==
+              StyleColor("#C00000"))
+  }
+
   @Test func formattingWaitsForPrograms() async throws {
     let model = try await self.makeModel(try self.makeWorkbook(initializer: Self.slowHandler))
     let id = model.workbook.sheets[0].id
