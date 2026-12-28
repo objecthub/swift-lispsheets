@@ -98,6 +98,8 @@ struct SelectionSummary: View {
         .font(.callout.monospacedDigit())
     }
     .frame(minWidth: 48, alignment: .leading)
+    // The stack would make long numbers shorter, even if there is enough space
+    .fixedSize()
   }
 
   /// Shows a number in the format of the first selected cell. The length is limited.

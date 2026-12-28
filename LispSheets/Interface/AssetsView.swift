@@ -880,6 +880,10 @@ struct ItemNameField: View {
         self.field
           .textFieldStyle(.plain)
           .focusEffectDisabled()
+          // A long name must not go over the frame when it scrolls
+          .padding(.horizontal, 2)
+          .clipped()
+          .padding(.horizontal, -2)
       }
       .background {
         RoundedRectangle(cornerRadius: 4)

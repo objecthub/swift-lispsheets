@@ -147,8 +147,15 @@ final class ValueFormatter {
     }
     if let decimals = format.decimals {
       let decimals = max(0, min(decimals, ValueFormat.maxDecimals))
-      formatter.minimumFractionDigits = decimals
-      formatter.maximumFractionDigits = decimals
+      if format.kind == .scientific {
+        // With fraction digits, this style shows one decimal too few
+        formatter.usesSignificantDigits = true
+        formatter.minimumSignificantDigits = decimals + 1
+        formatter.maximumSignificantDigits = decimals + 1
+      } else {
+        formatter.minimumFractionDigits = decimals
+        formatter.maximumFractionDigits = decimals
+      }
     } else if format.kind != .currency {
       formatter.minimumFractionDigits = 0
       formatter.maximumFractionDigits = format.kind == .percent ? 2 : 10
