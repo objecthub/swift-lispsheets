@@ -126,8 +126,8 @@ definitions that all sheets share, and loads other programs by name where it nee
   reads LispKit syntax only and evaluates in the interaction environment.
 - **Sheet initializers** can load programs, too. The definitions are then visible in that sheet
   only.
-- **Renaming** a program does not change `load` calls in other code. The app shows where the old
-  name still appears in quotes. A call with an unknown name is reported as an error.
+- **Renaming** a program does not change `load` calls in other code. The app shows where the old name
+  still appears in quotes. A call with an unknown name is reported as an error.
 
 ### Libraries
 
@@ -299,23 +299,23 @@ Users select a range and change its style in a panel. Programs can do the same w
 
 **Column widths and row heights**
 
-- **On the Mac.** The user drags the border between two names at the top or left. The pointer
-  changes its shape there, and the border is highlighted.
+- **On the Mac.** The user drags the border between two names at the top or left. The pointer changes
+  its shape there, and the border is highlighted.
 - **On iPhone and iPad.** A selected whole column or row has a handle for this at its name.
-- **Several at once.** If the column or row belongs to a selection of whole ones, all of them get
-  the same size.
+- **Several at once.** If the column or row belongs to a selection of whole ones, all of them get the
+  same size.
 - **Fitting.** A double click, or a double tap on the handle, fits the size to the content. Empty
   columns and rows get the default size.
 
 **Fixed columns and rows**
 
-- **Sliders.** The first columns and rows can stay fixed while the others scroll. One slider is at
-  the end of the fixed column names, the other below the fixed row numbers. With nothing fixed, both
-  are at the corner between the names. While the user drags a slider, a line shows the new edge,
-  which is always between two columns or rows. The change applies at the end of the drag.
+- **Sliders.** The first columns and rows can stay fixed while the others scroll. One slider is at the
+  end of the fixed column names, the other below the fixed row numbers. With nothing fixed, both are
+  at the corner between the names. While the user drags a slider, a line shows the new edge, which is
+  always between two columns or rows. The change applies at the end of the drag.
 - **Always the first ones.** When the drag starts, the sheet scrolls back to column A or row 1.
-- **Menu.** The context menu of the names has "Freeze up to Column C" and "Unfreeze Columns", and
-  the same for rows.
+- **Menu.** The context menu of the names has "Freeze up to Column C" and "Unfreeze Columns", and the
+  same for rows.
 - **Small windows.** A third of the grid always scrolls. If more columns or rows are fixed than fit,
   only the first ones that fit stay fixed. The number in the document does not change.
 - **Inserting and deleting** columns or rows before the edge moves the edge.
@@ -339,23 +339,23 @@ stores the rectangles.
   in it become part of the new one. Merge Horizontally makes one merged cell of each row of the
   rectangle, and Merge Vertically one of each column; the rules apply to each of them. Each
   command is one undo step.
-- **Content.** The first content, row by row, stays. If it was in another cell, it moves to the
-  first cell together with its style, and formulas follow it, as after cut and paste. The app asks
-  before other contents are deleted. After unmerging, the content stays in the first cell.
+- **Content.** The first content, row by row, stays. If it was in another cell, it moves to the first
+  cell together with its style, and formulas follow it, as after cut and paste. The app asks before
+  other contents are deleted. After unmerging, the content stays in the first cell.
 - **Look.** All cells get the style of the first one. The borders at the edge stay, those inside
   disappear.
-- **Selecting.** A click anywhere selects the whole merged cell. Its name is that of the first cell.
-  A selected rectangle grows until it contains each merged cell that it touches. Whole columns and
-  rows do not grow: a merged cell belongs to the column and row of its first cell. The arrow keys
-  treat a merged cell as one stop. Below a wide one, the column is the same as above it.
+- **Selecting.** A click anywhere selects the whole merged cell. Its name is that of the first cell. A
+  selected rectangle grows until it contains each merged cell that it touches. Whole columns and rows
+  do not grow: a merged cell belongs to the column and row of its first cell. The arrow keys treat a
+  merged cell as one stop. Below a wide one, the column is the same as above it.
 - **Inserting and deleting.** Rows and columns that are inserted inside make the merged cell larger;
   at its edge, they stay outside. Deleting makes it smaller, and if only one cell is left, it is a
   normal one. Deleting the row or column of the first cell also deletes the content.
 - **Copying.** Merged cells are copied, cut and pasted, with whole columns or rows only if they are
-  completely inside. They replace merged cells at the target. If only a part of one would be
-  replaced, nothing is pasted, and the app says why. A single cell that is pasted into a merged one
-  keeps it merged. The commands of "Paste special" and text from other apps leave merged cells as
-  they are, and fail if a covered cell would get content.
+  completely inside. They replace merged cells at the target. If only a part of one would be replaced,
+  nothing is pasted, and the app says why. A single cell that is pasted into a merged one keeps it
+  merged. The commands of "Paste special" and text from other apps leave merged cells as they are, and
+  fail if a covered cell would get content.
 - **Fitting.** For the width of a column, cells that are merged across several columns do not count,
   and the same applies to rows.
 - **Fixed columns and rows.** A merged cell can cross the edge. Each side shows its part.
@@ -393,8 +393,8 @@ formula bar and in other text fields, the commands apply to the text.
 - **When.** The cells stay where they are, with a dashed outline, until they are pasted. Escape
   cancels, and so does copying something else or moving the cells by inserting rows or columns.
 - **References.** Formulas that refer to moved cells follow them, also to another sheet, and with
-  `$`, too. For a range, this requires that all of its cells are moved. Moved formulas still refer
-  to the same cells as before; on another sheet, they get the name of the old one: `=A1` becomes
+  `$`, too. For a range, this requires that all of its cells are moved. Moved formulas still refer to
+  the same cells as before; on another sheet, they get the name of the old one: `=A1` becomes
   `=Data.A1`. References in programs do not change.
 - **Tables.** If the whole region of a table is moved within its sheet, the table follows.
 - **Another workbook.** There, the cells are pasted as a copy, and they are not removed here.
@@ -552,8 +552,8 @@ list the files with their folders. Each change is one undo step.
   tables, which keep their file type. The text of programs
   does not change, since the app cannot know what a name means there. It shows where the old name
   still appears in quotes. Change handlers are not called.
-- **Duplicating** copies a file, or a folder with everything in it, in the same folder. The copy
-  gets a number.
+- **Duplicating** copies a file, or a folder with everything in it, in the same folder. The copy gets
+  a number.
 - **Copy File Path** copies the name with its folders, as the procedures for assets expect it.
 - **Replacing.** A file can get new content under its old name. What uses it is computed again.
 - **Deleting.** If the workbook uses the file, the app lists the places and asks first. The user can
@@ -614,9 +614,8 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   editable. All formulas follow, in both syntaxes. The text of programs and of program tables does
   not change, since the app cannot know what a word means there. The app shows where the old name
   still appears. The name of a library is part of its source.
-- **Moving.** The user drags sheets, programs and libraries in the sidebar to change their order,
-  and tables within their sheet. Initializers stay first. The order has no effect on what is
-  computed.
+- **Moving.** The user drags sheets, programs and libraries in the sidebar to change their order, and
+  tables within their sheet. Initializers stay first. The order has no effect on what is computed.
 - **Duplicating.** The copy of `Data` is after it and is called `Data_2`. It has the cells, the
   styles, the initializer and the tables. Its formulas refer to its own cells, except for those that
   contain the name `Data`, which still means the original. Tables, programs and libraries can be
@@ -625,10 +624,10 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
 - **Selecting cells by name.** The field beside the formula bar shows the selected cells. Another
   name selects other ones, such as `B3`, `B2:C9`, `B:D`, `3:5` or `Data.B3`.
   If they are not visible, the sheet scrolls so that they are in the center.
-- **Sums.** If several cells are selected, the sum and the average of their numbers and the number
-  of cells that are not empty are in a glass bubble at the bottom right of the sheet, together with
-  the name of the selection. They have the format of the first cell. Numbers with more than 16
-  characters get fewer decimals or an exponent. Clicks go through the bubble to the cells below it.
+- **Sums.** If several cells are selected, the sum and the average of their numbers and the number of
+  cells that are not empty are in a glass bubble at the bottom right of the sheet, together with the
+  name of the selection. They have the format of the first cell. Numbers with more than 16 characters
+  get fewer decimals or an exponent. Clicks go through the bubble to the cells below it.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
 - **Commands** run in the visible sheet, or in the one whose initializer or table is visible.
@@ -727,16 +726,16 @@ a program may write.
 
 - A write takes effect at once, and later reads of the same program see it. Formulas that depend on
   the cell become pending.
-- All writes of one run are a single undo step. The document gets them when the run has ended. If
-  the run fails or is stopped, nothing changes.
+- All writes of one run are a single undo step. The document gets them when the run has ended. If the
+  run fails or is stopped, nothing changes.
 - If a program that may write reads a pending formula, that formula still cannot write.
 - **Editing meanwhile.** While such a program runs, the user cannot edit cells. If the workbook
   changes in another way, for example because the user adds a sheet, the writes of the program are
   discarded, and the app says so.
-- **Tables.** All tables are loaded before the program starts. No other code can run while the
-  program runs, so a table that depends on changed cells can only be read again if this needs no
-  code: it is a region without pending formulas and without an invariant. Reading another changed
-  table is an error. All tables are up to date again after the run.
+- **Tables.** All tables are loaded before the program starts. No other code can run while the program
+  runs, so a table that depends on changed cells can only be read again if this needs no code: it is a
+  region without pending formulas and without an invariant. Reading another changed table is an
+  error. All tables are up to date again after the run.
 
 ### Library `(lispsheets workbook)`
 
@@ -813,10 +812,10 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 
 Rules:
 
-- **What triggers it.** Only direct edits: the user types into cells of the range, clears them,
-  pastes into them, or moves cells out of it or into it. Changes by a program are not direct edits,
-  even if the user has started it, such as a command. New results of formulas, changed styles,
-  inserted or deleted rows and columns, undo and redo do not trigger it.
+- **What triggers it.** Only direct edits: the user types into cells of the range, clears
+  them, pastes into them, or moves cells out of it or into it. Changes by a program are not direct edits, even if the user
+  has started it, such as a command. New results of formulas, changed styles, inserted or deleted
+  rows and columns, undo and redo do not trigger it.
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
   cannot call each other endlessly.
 - **One call per edit.** The handler gets two arguments: the sheet, and a list of the changed cells
@@ -826,8 +825,8 @@ Rules:
   workbook's initializer can add handlers to several sheets with a loop over `(workbook-sheets)`.
 - **Writing.** A handler can do what a command can, with the same limits.
 - **Undo.** The edit and everything that its handlers write are one undo step. The exception are
-  several edits before the handlers can run, e.g. while the initializers run: then, what the
-  handlers write are separate steps.
+  several edits before the handlers can run, e.g. while the initializers run: then, what the handlers
+  write are separate steps.
 - **Errors.** If a handler fails or is stopped, the writes of all handlers of this edit are
   discarded. The edit stays, and the app shows the error.
 - **Trust.** Handlers do not run in a workbook that is not trusted.
@@ -856,8 +855,8 @@ adding a command with a name that exists replaces it.
 - **Level.** With a sheet, they apply to the commands of this sheet. Without one, they apply to the
   level of the running program: the workbook for its initializer and its commands, otherwise the
   sheet to which the program belongs.
-- **Who can call them.** As for handlers: initializers and programs that may write; `commands` can
-  be called by all code. So a command can add others or remove itself, e.g. after a setup.
+- **Who can call them.** As for handlers: initializers and programs that may write; `commands` can be
+  called by all code. So a command can add others or remove itself, e.g. after a setup.
 - **Lifetime.** As for handlers: commands are not saved, and Run Programs starts without any.
 
 ### Buttons in sheets
@@ -918,8 +917,8 @@ other code had called `asset-path` before.
   and date of the files first, and reads only those that differ. Changes of a file also become
   visible to `read-asset`, tables and formulas that the program reads before it ends. If the program
   removes a file, the asset stays, since only `delete-asset!` deletes it.
-- **Formulas, initializers and all other code** get a copy that is only for reading. It is kept
-  until the asset changes, so it is copied only once.
+- **Formulas, initializers and all other code** get a copy that is only for reading. It is kept until
+  the asset changes, so it is copied only once.
 
 **One step.** The assets change together with the cells when the program succeeds, in one undo step.
 If it fails, nothing changes. What uses a changed asset is computed again. Change handlers are not
@@ -939,18 +938,18 @@ use. Formulas cannot.
 | Old versions stay in memory for undo | Yes | No |
 | Locked asset | Copy that is only for reading | Copy that is only for reading |
 
-- **Current data.** While there is a live file, tables, formulas and `read-asset` read this file.
-  The app compares its size and date after each program, and computes again what depends on it.
+- **Current data.** While there is a live file, tables, formulas and `read-asset` read this file. The
+  app compares its size and date after each program, and computes again what depends on it.
 - **Saving.** The system only saves a workbook if there is something to undo. So a program that only
   changes a live file adds an undo step, which has no effect on the file. Undoing other steps keeps
   the current data of such assets, too.
-- **Locked databases.** If a program leaves a transaction open that locks the whole database, the
-  app cannot read it. The workbook is still saved, with an earlier version of this asset, and the
-  app shows a message. The next program that ends adds an undo step, so that the system saves again.
-  The user cannot lock, move or delete the asset until the transaction has ended.
+- **Locked databases.** If a program leaves a transaction open that locks the whole database, the app
+  cannot read it. The workbook is still saved, with an earlier version of this asset, and the app
+  shows a message. The next program that ends adds an undo step, so that the system saves again. The
+  user cannot lock, move or delete the asset until the transaction has ended.
 - **Changes by the user.** If the user locks, renames, moves, replaces or deletes the asset, the
-  workbook keeps the changes made so far, and ignores later ones. The app says that the programs
-  have to run again.
+  workbook keeps the changes made so far, and ignores later ones. The app says that the programs have
+  to run again.
 - **Not the file in the document.** Programs never get the path of the file in the document. The
   system replaces the document when it saves, so changes of an open database could be lost, and it
   could copy a database in the middle of a transaction. New assets have no file before the first
@@ -1243,8 +1242,8 @@ this are `CSFormula`, `CSReference.adjusted`, `CSArea.adjusted` and `CSDependenc
 The design works around these; small additions to LispKitCS would remove the workarounds later.
 
 - **Is a formula being computed?** The app must know this to refuse writes, and LispKitCS does not
-  say. `WorkbookRun` tracks it from the pending cells that `EngineSheet` hands out and the results
-  it gets back.
+  say. `WorkbookRun` tracks it from the pending cells that `EngineSheet` hands out and the results it
+  gets back.
 - **Renaming a sheet.** `CSFormula.references` finds `Old.A1` but not the table reference
   `Old.Sales`. So `NameChange` goes through the tokens of a formula itself.
 
