@@ -97,15 +97,26 @@ struct MergedCellTests {
 
   private func copy(_ source: String,
                     to target: String,
+                    _ model: WorkbookModel,
                     _ part: CellClip.Part = .all,
-                    cuts: Bool = false,
-                    _ model: WorkbookModel) async throws {
+                    cuts: Bool = false) async throws {
     let id = model.workbook.sheets[0].id
     let source = try self.styleArea(source)
     let clip = cuts ? try model.cutCells(in: source, ofSheet: id) :
       try model.copyCells(in: source, ofSheet: id)
     try await model.paste(clip, part, into: self.styleArea(target), ofSheet: id)
     await model.waitUntilIdle()
+  }
+
+  /// Makes a change that is an undo step of its own. Otherwise, all changes are one step until the
+  /// run loop of the app gets the next event.
+  private func step(_ change: () throws -> Void) rethrows {
+    self.undoManager.groupsByEvent = false
+    self.undoManager.beginUndoGrouping()
+    defer {
+      self.undoManager.endUndoGrouping()
+    }
+    try change()
   }
 
   private func undo(_ model: WorkbookModel) async {
@@ -156,7 +167,7 @@ struct MergedCellTests {
     // Another app may have written areas that make no sense
     message.mergedAreas += ["foo", "D1:E1", "G1:G1"]
     message.mergedAreas.insert("A7", at: 0)
-    #expect(try self.names(WorkbookSheet(message)) == ["A1:D1", "B3:B4"])
+    #expect(try self.names(WorkbookSheet(id: sheet.id, message)) == ["A1:D1", "B3:B4"])
   }
 
   // MARK: - Rows and columns
@@ -195,7 +206,7 @@ struct MergedCellTests {
   // MARK: - Merging
 
   @Test func mergesCells() async throws {
-    let model = try await self.makeModel(["A1": "1", "C1": "3", "A5": "=C1 + A1"]) {
+    let model = try await self.makeModel(["A1": "1", "C1": "3", "A5": "=sum(A1:C1)"]) {
       $0.cells[try self.position("A1")]?.style = self.red
     }
     let original = model.workbook
@@ -252,9 +263,13 @@ struct MergedCellTests {
     let model = try await self.makeModel(["A1": "1"], merged: ["A1:B2", "D1:D2", "A4:B4"])
     let id = model.workbook.sheets[0].id
     // Whole columns only have the merged cells that start there
-    try model.unmergeCells(in: self.styleArea("B:D"), ofSheet: id)
+    try self.step {
+      try model.unmergeCells(in: self.styleArea("B:D"), ofSheet: id)
+    }
     #expect(self.names(model) == ["A1:B2", "A4:B4"])
-    try model.unmergeCells(in: self.styleArea("A1:C9"), ofSheet: id)
+    try self.step {
+      try model.unmergeCells(in: self.styleArea("A1:C9"), ofSheet: id)
+    }
     #expect(self.names(model) == [])
     #expect(try self.input("A1", model) == "1")
     await self.undo(model)
@@ -290,7 +305,7 @@ struct MergedCellTests {
   @Test func movesMergedCells() async throws {
     let model = try await self.makeModel(["A1": "1", "A9": "=A1"], merged: ["A1:B1"])
     let original = model.workbook
-    try await self.copy("A1:B1", to: "B1", cuts: true, model)
+    try await self.copy("A1:B1", to: "B1", model, cuts: true)
     #expect(self.names(model) == ["B1:C1"])
     #expect(try self.input("A9", model) == "=B1")
     await self.undo(model)
@@ -306,7 +321,7 @@ struct MergedCellTests {
       try await self.copy("F1:G2", to: "B2", model)
     }
     await #expect(throws: MergedCellError.covered(try self.position("B1"), area)) {
-      try await self.copy("F1:G2", to: "A1", .values, model)
+      try await self.copy("F1:G2", to: "A1", model, .values)
     }
     #expect(model.workbook == original)
     try await self.copy("F1:G2", to: "A1", model)
