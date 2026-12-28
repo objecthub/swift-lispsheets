@@ -1582,11 +1582,11 @@ final class WorkbookModel {
   /// Evaluates an expression that the user has typed into the console, with `id` as the current
   /// sheet and in its environment. It can define names and change the document like a command. The
   /// console shows the value or the error. Returns when the evaluation has been started.
-  func evaluate(_ input: String, sheet id: SheetID) async {
-    guard let expression = ConsoleExpression(input: input) else {
+  func evaluate(_ expression: ConsoleExpression, sheet id: SheetID) async {
+    guard !expression.isEmpty else {
       return
     }
-    self.log.append(.input, input)
+    self.log.append(.input, expression.input)
     do {
       guard self.isTrusted else {
         throw ModelError.notTrusted
@@ -2112,14 +2112,15 @@ final class WorkbookModel {
       }
       if let error = self.error(of: part) {
         let isInitializer = part == .program(self.workbook.initializer.id)
-        shared.add(.code(part), isInitializer ? nil : self.workbook.title(of: part), error)
+        shared.add(.code(part), isInitializer ? String(localized: "Initializer") :
+                     self.workbook.title(of: part), error)
       }
     }
     problems.add(shared)
     for sheet in self.workbook.sheets {
       var group = WorkbookProblems.Group(id: sheet.id, name: sheet.name)
       if let error = self.error(of: .sheetInitializer(sheet.id)) {
-        group.add(.code(.sheetInitializer(sheet.id)), nil, error)
+        group.add(.code(.sheetInitializer(sheet.id)), String(localized: "Initializer"), error)
       }
       for table in sheet.tables {
         let state = self.tableState(table.id)

@@ -36,9 +36,11 @@ struct ConsoleTests {
   /// Evaluates an expression in a sheet, and returns what the console shows after it.
   private func evaluate(_ input: String,
                         _ model: WorkbookModel,
+                        _ syntax: CSSyntax = .lispkit,
                         sheet: Int = 0) async -> [ConsoleLog.Entry] {
     model.clearLog()
-    await model.evaluate(input, sheet: model.workbook.sheets[sheet].id)
+    await model.evaluate(ConsoleExpression(input: input, syntax: syntax),
+                         sheet: model.workbook.sheets[sheet].id)
     await model.waitUntilIdle()
     #expect(model.log.entries.first?.text == "> \(input)\n")
     return Array(model.log.entries.dropFirst())
@@ -56,8 +58,8 @@ struct ConsoleTests {
                                          initializer: "(define two 2)")
     let version = model.version
     #expect(await self.evaluate("(* two A2)", model).map(\.text) == ["⇒ 42\n"])
-    #expect(await self.evaluate("=A1 * 2", model).map(\.text) == ["⇒ 40\n"])
-    #expect(await self.evaluate("@=(+ 1 2)", model).map(\.text) == ["⇒ 3\n"])
+    #expect(await self.evaluate("A1 * 2", model, .cs).map(\.text) == ["⇒ 40\n"])
+    #expect(await self.evaluate("=A1 * 3", model, .cs).map(\.text) == ["⇒ 60\n"])
     #expect(await self.evaluate("(if #f #f)", model).isEmpty)
     // Reading changes nothing
     #expect(model.version == version && !self.undoManager.canUndo)
@@ -76,7 +78,9 @@ struct ConsoleTests {
 
   @Test func changesTheDocument() async throws {
     let model = try await self.makeModel(["A1": "1", "B1": "=A1 + 1"])
-    let entries = await self.evaluate("(import (lispsheets workbook)) (cell-set! #f \"A1\" 5)", model)
+    let entries = await self.evaluate("""
+      (import (lispsheets workbook)) (cell-set! #f "A1" 5)
+      """, model)
     #expect(!entries.contains { $0.kind == .error }, "\(model.log.text)")
     #expect(try self.text("B1", model) == "6")
     self.undoManager.undo()
@@ -86,20 +90,22 @@ struct ConsoleTests {
 
   @Test func showsErrors() async throws {
     let model = try await self.makeModel(["A1": "1"])
-    for input in ["(unknown)", "(car 1)", "(car", "=1 +", "(begin (cell-set! #f \"A1\" 5) (car 1))"] {
+    for input in ["(unknown)", "(car 1)", "(car", "(begin (cell-set! #f \"A1\" 5) (car 1))"] {
       let entries = await self.evaluate(input, model)
       #expect(entries.map(\.kind) == [.error], "\(input): \(model.log.text)")
       #expect(!model.log.text.contains("call trace"))
       #expect(model.commandError == nil)
       #expect(try self.text("A1", model) == "1")
     }
+    #expect(await self.evaluate("1 +", model, .cs).map(\.kind) == [.error])
     // The interpreter still works
     #expect(await self.evaluate("(+ 1 1)", model).map(\.text) == ["⇒ 2\n"])
   }
 
   @Test func stopsExpressions() async throws {
     let model = try await self.makeModel()
-    await model.evaluate("(let loop () (loop))", sheet: model.workbook.sheets[0].id)
+    await model.evaluate(ConsoleExpression(input: "(let loop () (loop))", syntax: .lispkit),
+                         sheet: model.workbook.sheets[0].id)
     #expect(model.isWriting)
     model.stop()
     await model.waitUntilIdle()
@@ -108,27 +114,30 @@ struct ConsoleTests {
   }
 
   @Test func readsInput() {
-    #expect(ConsoleExpression(input: "  ") == nil)
-    #expect(ConsoleExpression(input: " = ") == nil)
-    let expression = ConsoleExpression(input: " =f(“a”) ")
-    #expect(expression?.source == "f(\"a\")" && expression?.syntax == .cs)
-    #expect(ConsoleExpression(input: "(f)")?.syntax == .lispkit)
+    #expect(ConsoleExpression(input: "  ", syntax: .lispkit).isEmpty)
+    #expect(ConsoleExpression(input: " = ", syntax: .cs).isEmpty)
+    #expect(ConsoleExpression(input: " =f(“a”) ", syntax: .cs).source == "f(\"a\")")
+    #expect(ConsoleExpression(input: "=", syntax: .lispkit).source == "=")
   }
 
   @Test func remembersInputs() {
-    var history = InputHistory()
-    #expect(history.previous("x") == nil && history.next() == nil)
-    for input in ["a", "b", "b", "c"] {
-      history.add(input)
+    func input(_ text: String, _ syntax: CSSyntax = .lispkit) -> ConsoleExpression {
+      return ConsoleExpression(input: text, syntax: syntax)
     }
-    #expect(history.inputs == ["a", "b", "c"])
-    #expect(history.previous("draft") == "c")
-    #expect(history.previous("c") == "b")
-    #expect(history.previous("b") == "a")
-    #expect(history.previous("a") == nil)
-    #expect(history.next() == "b")
-    #expect(history.next() == "c")
-    #expect(history.next() == "draft")
+    var history = InputHistory()
+    #expect(history.previous(input("x")) == nil && history.next() == nil)
+    for text in ["a", "b", "b"] {
+      history.add(input(text))
+    }
+    history.add(input("b", .cs))
+    #expect(history.inputs == [input("a"), input("b"), input("b", .cs)])
+    #expect(history.previous(input("draft")) == input("b", .cs))
+    #expect(history.previous(input("b", .cs)) == input("b"))
+    #expect(history.previous(input("b")) == input("a"))
+    #expect(history.previous(input("a")) == nil)
+    #expect(history.next() == input("b"))
+    #expect(history.next() == input("b", .cs))
+    #expect(history.next() == input("draft"))
     #expect(history.next() == nil)
   }
 
@@ -190,7 +199,7 @@ struct ConsoleTests {
     #expect(model.problems.count == 3)
     #expect(model.problems.groups.map(\.name) == ["Workbook", "Data"])
     #expect(model.problems.groups.map { $0.problems.map(\.origin) } ==
-              [[nil], ["A1", "B2"]])
+              [["Initializer"], ["A1", "B2"]])
     let sheet = model.workbook.sheets[0].id
     let pos = try #require(CellPosition("B2"))
     #expect(model.problems.groups.last?.problems.last?.source == .cell(pos, sheet))
@@ -270,7 +279,8 @@ struct ConsoleTests {
     #expect(analysis.syntaxClass(atUTF16Offset: 1) == .keyword)
     #expect(analysis.syntaxClass(atUTF16Offset: 11) == .string)
     #expect(analysis.syntaxClass(atUTF16Offset: 17) == .comment)
-    let incomplete = try #require(CodeAnalyzer.shared.analysis(of: "f(x) := {", SchemeEngine.options(.cs)))
+    let incomplete = try #require(CodeAnalyzer.shared.analysis(of: "f(x) := {",
+                                                               SchemeEngine.options(.cs)))
     #expect(incomplete.hasErrors)
   }
   #endif

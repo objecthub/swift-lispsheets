@@ -548,11 +548,12 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   - **Errors** are those that the workbook has now, by sheet: of initializers, tables and cells, and
     before them those of the initializer and the libraries of the workbook. A click shows the place.
     An error of a program that an initializer loads belongs to this initializer.
-- **Expressions in the console** are in Scheme syntax, or in CS syntax after `=`. The menu in
-  front of the input shows in the environment of which sheet they run, and can choose another one.
-  Opening a sheet, or an initializer or table of a sheet, switches to this sheet. Definitions stay until the programs run again. An expression can
-  change the workbook like a command: in one undo step, and not at all if it fails. The up and down
-  arrow keys bring back earlier expressions.
+- **Expressions in the console** are in the language that the menu behind the input shows, LispKit
+  or CS. The menu in front of the input shows in the environment of which sheet they run, and can
+  choose another one. Opening a sheet, or an initializer or table of a sheet, switches to this
+  sheet. Definitions stay until the programs run again. An expression can change the workbook like a
+  command: in one undo step, and not at all if it fails. The up and down arrow keys bring back
+  earlier expressions.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
 - **Commands** run in the visible sheet, or in the one whose initializer or table is visible.

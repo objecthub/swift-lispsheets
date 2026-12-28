@@ -447,8 +447,10 @@ struct WorkbookView: View {
                 sheet: self.consoleSheet, isEditable: self.isEditable, focus: self.$focus,
                 open: { source in
       self.open(source)
-    }, run: { input in
-      self.run(input)
+    }, run: { expression in
+      self.run(expression)
+    }, hide: {
+      self.toggleConsole()
     })
   }
 
@@ -498,13 +500,13 @@ struct WorkbookView: View {
   }
 
   /// Runs an expression of the console.
-  private func run(_ input: String) -> Bool {
+  private func run(_ expression: ConsoleExpression) -> Bool {
     guard self.commit(), let sheet = self.consoleSheet else {
       return false
     }
     self.perform {
       try self.commitEditors()
-      await self.model.evaluate(input, sheet: sheet)
+      await self.model.evaluate(expression, sheet: sheet)
     }
     return true
   }

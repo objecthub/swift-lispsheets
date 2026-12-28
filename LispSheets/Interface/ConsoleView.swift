@@ -4,6 +4,7 @@
 //
 
 #if os(macOS)
+import LispKitCS
 import SwiftUI
 
 ///
@@ -42,7 +43,15 @@ struct ConsoleView: View {
   @FocusState.Binding var focus: WorkbookView.Field?
   let open: (WorkbookProblems.Source) -> Void
   /// Returns false if the expression cannot run now. It then stays in its field.
-  let run: (String) -> Bool
+  let run: (ConsoleExpression) -> Bool
+  let hide: () -> Void
+
+  /// The language that the user has chosen last, also in other windows
+  @AppStorage("ConsoleUsesCS") private var usesCS = false
+
+  private var syntax: CSSyntax {
+    return self.usesCS ? .cs : .lispkit
+  }
 
   var body: some View {
     VStack(spacing: 0) {
@@ -87,6 +96,9 @@ struct ConsoleView: View {
         .disabled(self.model.log.entries.isEmpty)
         .help("Remove the output")
       }
+      Button("Hide", action: self.hide)
+        .buttonStyle(.borderless)
+        .help("Hide the console")
     }
     .font(.callout)
     .padding(.horizontal, 12)
@@ -137,6 +149,19 @@ struct ConsoleView: View {
     .help("The sheet in which expressions run")
   }
 
+  private var languageMenu: some View {
+    Picker("Language", selection: self.$usesCS) {
+      Text(verbatim: "LispKit").tag(false)
+      Text(verbatim: "CS").tag(true)
+    }
+    .pickerStyle(.menu)
+    .buttonStyle(.borderless)
+    .labelsHidden()
+    .controlSize(.small)
+    .fixedSize()
+    .help("The language of the expression")
+  }
+
   private var inputField: some View {
     HStack(spacing: 6) {
       if !self.sheets.isEmpty {
@@ -146,7 +171,7 @@ struct ConsoleView: View {
         .foregroundStyle(.secondary)
         .accessibilityHidden(true)
       TextField("Expression", text: Bindable(self.input).text,
-                prompt: Text("Expression in LispKit, or = for CS"))
+                prompt: Text(self.usesCS ? "Expression in CS" : "Expression in LispKit"))
         .labelsHidden()
         .textFieldStyle(.plain)
         .autocorrectionDisabled()
@@ -155,17 +180,14 @@ struct ConsoleView: View {
           self.submit()
         }
         .onKeyPress(.upArrow) {
-          if let text = self.input.history.previous(self.input.text) {
-            self.input.text = text
-          }
+          self.show(self.input.history.previous(self.expression))
           return .handled
         }
         .onKeyPress(.downArrow) {
-          if let text = self.input.history.next() {
-            self.input.text = text
-          }
+          self.show(self.input.history.next())
           return .handled
         }
+      self.languageMenu
     }
     .font(.system(size: 12, design: .monospaced))
     .padding(.horizontal, 12)
@@ -173,10 +195,22 @@ struct ConsoleView: View {
     .disabled(!self.isEditable || self.sheet == nil)
   }
 
+  private var expression: ConsoleExpression {
+    return ConsoleExpression(input: self.input.text, syntax: self.syntax)
+  }
+
+  /// Shows an expression of the history, together with its language.
+  private func show(_ expression: ConsoleExpression?) {
+    if let expression {
+      self.input.text = expression.input
+      self.usesCS = expression.syntax == .cs
+    }
+  }
+
   private func submit() {
-    let text = self.input.text
-    if !text.allSatisfy(\.isWhitespace) && self.run(text) {
-      self.input.history.add(text)
+    let expression = self.expression
+    if !expression.isEmpty && self.run(expression) {
+      self.input.history.add(expression)
       self.input.text = ""
     }
   }
@@ -283,7 +317,7 @@ private struct ProblemList: View {
 }
 
 ///
-/// An error. That of a cell, a table or a library starts with its name.
+/// An error, after a pill with the name of its cell, table or code
 ///
 private struct ProblemRow: View {
   let problem: WorkbookProblems.Problem
@@ -293,16 +327,19 @@ private struct ProblemRow: View {
 
   var body: some View {
     Button(action: self.open) {
-      HStack(alignment: .firstTextBaseline, spacing: 10) {
-        if let origin = self.problem.origin {
-          Text(verbatim: origin)
-            .foregroundStyle(.secondary)
-        }
+      HStack(alignment: .firstTextBaseline, spacing: 8) {
+        Text(verbatim: self.problem.origin)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+          .lineLimit(1)
+          .padding(.horizontal, 8)
+          .padding(.vertical, 2)
+          .background(Color.primary.opacity(0.08), in: .capsule)
         Text(verbatim: self.problem.message)
+          .font(.system(size: 12, design: .monospaced))
           .foregroundStyle(.red)
           .multilineTextAlignment(.leading)
       }
-      .font(.system(size: 12, design: .monospaced))
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, 6)
       .padding(.vertical, 3)
@@ -338,7 +375,9 @@ private struct ConsoleText: NSViewRepresentable {
       view.isSelectable = true
       view.usesFindBar = true
       view.drawsBackground = false
-      view.textContainerInset = NSSize(width: 7, height: 6)
+      // The margins belong to the paragraphs, since the lines between runs have none
+      view.textContainerInset = NSSize(width: 0, height: 6)
+      view.textContainer?.lineFragmentPadding = 0
       view.setAccessibilityLabel(String(localized: "Output"))
       context.coordinator.update(view, self.log)
     }
@@ -362,6 +401,14 @@ private struct ConsoleText: NSViewRepresentable {
 
     private static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
+    private static let margins: NSParagraphStyle = {
+      let style = NSMutableParagraphStyle()
+      style.firstLineHeadIndent = 12
+      style.headIndent = 12
+      style.tailIndent = -12
+      return style
+    }()
+
     func update(_ view: NSTextView, _ log: ConsoleLog) {
       guard let storage = view.textStorage,
             self.entries.last?.id != log.entries.last?.id ||
@@ -378,7 +425,8 @@ private struct ConsoleText: NSViewRepresentable {
       self.entries.removeFirst(dropped)
       for entry in log.entries.dropFirst(self.entries.count) {
         let text = NSMutableAttributedString(string: entry.text, attributes: [
-          .font: Coordinator.font, .foregroundColor: Coordinator.color(of: entry.kind)
+          .font: Coordinator.font, .foregroundColor: Coordinator.color(of: entry.kind),
+          .paragraphStyle: entry.kind == .separator ? NSParagraphStyle.default : Coordinator.margins
         ])
         if entry.kind == .separator {
           // Before the line break at the end
@@ -440,8 +488,7 @@ nonisolated private final class SeparatorAttachment: NSTextAttachment {
                                  textContainer: NSTextContainer?,
                                  proposedLineFragment: CGRect,
                                  position: CGPoint) -> CGRect {
-    let width = textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ??
-      proposedLineFragment.width
+    let width = textContainer?.size.width ?? proposedLineFragment.width
     return CGRect(x: 0, y: 0, width: max(0, width), height: SeparatorAttachment.height)
   }
 }

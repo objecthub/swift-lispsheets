@@ -91,28 +91,20 @@ nonisolated struct ConsoleLog: Equatable, Sendable {
 /// An expression that the user has typed into the console
 ///
 nonisolated struct ConsoleExpression: Equatable, Sendable {
-  let source: String
-  let syntax: CSSyntax
+  /// The text as it was typed
+  var input: String
+  var syntax: CSSyntax
 
-  /// An expression is in the syntax of LispKit, or in the one of LispKit CS after `=`. As in cells,
-  /// `@=` is allowed for LispKit, too. Returns nil if there is no expression.
-  init?(input: String) {
+  /// The code. In CS, a `=` at the start is allowed as in cells, but not needed.
+  var source: String {
     // The keyboard may have typed typographic quotes
-    let input = CellContent.withStraightQuotes(input)
+    let source = CellContent.withStraightQuotes(self.input)
       .trimmingCharacters(in: .whitespacesAndNewlines)
-    if input.hasPrefix("@=") {
-      self.source = String(input.dropFirst(2))
-      self.syntax = .lispkit
-    } else if input.hasPrefix("=") {
-      self.source = String(input.dropFirst())
-      self.syntax = .cs
-    } else {
-      self.source = input
-      self.syntax = .lispkit
-    }
-    guard !self.source.allSatisfy(\.isWhitespace) else {
-      return nil
-    }
+    return self.syntax == .cs && source.hasPrefix("=") ? String(source.dropFirst()) : source
+  }
+
+  var isEmpty: Bool {
+    return self.source.allSatisfy(\.isWhitespace)
   }
 }
 
@@ -122,15 +114,15 @@ nonisolated struct ConsoleExpression: Equatable, Sendable {
 nonisolated struct InputHistory: Equatable {
   static let limit = 200
 
-  private(set) var inputs: [String] = []
+  private(set) var inputs: [ConsoleExpression] = []
 
   /// The index of the visible input; nil if it is the one that the user is typing
   private var index: Int? = nil
 
   /// What the user was typing before going back
-  private var draft = ""
+  private var draft = ConsoleExpression(input: "", syntax: .lispkit)
 
-  mutating func add(_ input: String) {
+  mutating func add(_ input: ConsoleExpression) {
     if self.inputs.last != input {
       self.inputs.append(input)
       self.inputs.removeFirst(max(0, self.inputs.count - InputHistory.limit))
@@ -139,7 +131,7 @@ nonisolated struct InputHistory: Equatable {
   }
 
   /// Returns the input before the visible one, or nil if there is none.
-  mutating func previous(_ current: String) -> String? {
+  mutating func previous(_ current: ConsoleExpression) -> ConsoleExpression? {
     let index = (self.index ?? self.inputs.count) - 1
     guard index >= 0 else {
       return nil
@@ -152,7 +144,7 @@ nonisolated struct InputHistory: Equatable {
   }
 
   /// Returns the input after the visible one, or nil if there is none.
-  mutating func next() -> String? {
+  mutating func next() -> ConsoleExpression? {
     guard let index = self.index else {
       return nil
     }
@@ -178,8 +170,8 @@ nonisolated struct WorkbookProblems: Equatable, Sendable {
 
   nonisolated struct Problem: Identifiable, Equatable, Sendable {
     let source: Source
-    /// The part of the sheet or workbook, e.g. `C10`; nil for its initializer
-    let origin: String?
+    /// The part of the sheet or workbook, e.g. `C10`
+    let origin: String
     let message: String
 
     var id: Source {
@@ -203,7 +195,7 @@ nonisolated struct WorkbookProblems: Equatable, Sendable {
       self.name = name
     }
 
-    mutating func add(_ source: Source, _ origin: String?, _ message: String) {
+    mutating func add(_ source: Source, _ origin: String, _ message: String) {
       self.count += 1
       if self.problems.count < Group.limit {
         self.problems.append(Problem(source: source, origin: origin, message: message))
