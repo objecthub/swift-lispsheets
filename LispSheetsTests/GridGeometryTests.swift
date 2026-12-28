@@ -141,6 +141,28 @@ struct GridGeometryTests {
               CGPoint(x: 300, y: 344))
   }
 
+  @Test func jumpsCenterTheSelection() throws {
+    let viewport = self.frozen
+    func point(_ name: String) throws -> CGPoint? {
+      return viewport.scrollPoint(toCenter: try #require(GridSelection(name)))
+    }
+    // Already visible: beside the frozen cells, or one of them
+    #expect(try point("G10") == nil)
+    #expect(try point("A1") == nil)
+    // The room beside the frozen cells is 408 x 376 points
+    #expect(try point("M51") == CGPoint(x: 1152 - 192 - 156, y: 1200 - 24 - 176))
+    // The column is frozen, and only the row matters
+    #expect(try point("A51") == CGPoint(x: 300, y: 1000))
+    // The ends of the grid
+    #expect(try point("C2") == .zero)
+    #expect(try point("Z100") == CGPoint(x: 26 * 96 - 600, y: 2400 - 400))
+    // Whole columns and rows keep the other direction
+    #expect(try point("M:M") == CGPoint(x: 804, y: 100))
+    #expect(try point("51:51") == CGPoint(x: 300, y: 1000))
+    // There is not enough room for all of it, so the start is visible
+    #expect(try point("M51:Z90") == CGPoint(x: 960, y: 1176))
+  }
+
   @Test func countsOfFrozenColumns() {
     let axis = GridGeometry.Axis(count: 10, defaultSize: 20, sizes: [1: 50])
     #expect([-5, 9, 10, 44, 45, 80, 1000].map { axis.count(closestTo: $0) } ==

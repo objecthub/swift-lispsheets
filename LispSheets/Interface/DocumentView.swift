@@ -110,6 +110,8 @@ struct WorkbookView: View {
   /// The identity of the selected asset
   @State private var assetID: String? = nil
   @State private var scrollOrigins = ScrollOrigins()
+  /// The number of jumps to cells, after which the grid scrolls (see `SheetGrid.jump`)
+  @State private var jumps = 0
   @State private var cellInput = CellInput()
   #if os(macOS)
   @State private var textSelection: TextSelection? = nil
@@ -517,6 +519,7 @@ struct WorkbookView: View {
     // The grid scrolls to a new selection only if it is visible already
     Task {
       self.cellInput.selections[id] = selection
+      self.jumps += 1
       self.requestFocus(.grid)
     }
   }
@@ -1432,7 +1435,7 @@ struct WorkbookView: View {
 
   private func grid(_ sheet: SheetSnapshot) -> some View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
-              origins: self.scrollOrigins, isEditable: self.isEditable,
+              origins: self.scrollOrigins, jump: self.jumps, isEditable: self.isEditable,
               select: { selection, edits in
       guard self.commit() else {
         return

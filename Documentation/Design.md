@@ -584,6 +584,7 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   the library `(my tax)` defines `(my tax_2)`, since two libraries cannot have the same name.
 - **Selecting cells by name.** The field beside the formula bar shows the selected cells. Another
   name selects other ones, such as `B3`, `B2:C9`, `B:D`, `3:5` or `Data.B3`.
+  If they are not visible, the sheet scrolls so that they are in the center.
 - **Sums.** If several cells are selected, the sum and the average of their numbers and the number of
   cells that are not empty are in a glass bubble at the bottom right of the sheet, together with the
   name of the selection. They have the format of the first cell. Numbers with more than 16 characters

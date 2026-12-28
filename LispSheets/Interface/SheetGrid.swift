@@ -26,6 +26,10 @@ struct SheetGrid: View {
   let sheet: SheetSnapshot
   let selection: GridSelection
   let origins: ScrollOrigins
+
+  /// Changes when the user has jumped to the selection, which then gets into the center
+  let jump: Int
+
   let isEditable: Bool
 
   /// Called when the user selects cells, and with true if the user wants to edit the active one
@@ -47,6 +51,11 @@ struct SheetGrid: View {
   /// The cell over which something is dragged
   @State private var dropTarget: CellPosition? = nil
   @State private var visible = CGRect.zero
+  /// The size of the content in the scroll view. After a change, it is the old one until the next
+  /// layout.
+  @State private var contentSize = CGSize.zero
+  /// Has the grid still to scroll to the selection after a jump?
+  @State private var isJumping = false
   @State private var scrollPosition = ScrollPosition()
   #if os(macOS)
   /// The cell where the user has started to drag
@@ -121,6 +130,11 @@ struct SheetGrid: View {
         } action: { _, visible in
           self.visible = visible
         }
+        .onScrollGeometryChange(for: CGSize.self) { scroll in
+          scroll.contentSize
+        } action: { _, size in
+          self.contentSize = size
+        }
         .overlay(alignment: .topLeading) {
           self.frozenCells(viewport)
         }
@@ -133,10 +147,20 @@ struct SheetGrid: View {
     .overlay(alignment: .topLeading) {
       self.edges(viewport)
     }
-    .onChange(of: self.selection) { old, new in
-      if let point = viewport.scrollPoint(from: old, to: new) {
+    // Both can change at once, and only one of them can scroll
+    .onChange(of: Target(selection: self.selection, jump: self.jump)) { old, new in
+      self.isJumping = new.jump != old.jump
+      if self.isJumping {
+        self.scrollAfterJump(viewport)
+      } else if let point = viewport.scrollPoint(from: old.selection, to: new.selection) {
         self.scrollPosition.scrollTo(point: point)
       }
+    }
+    .onChange(of: self.contentSize) {
+      self.scrollAfterJump(viewport)
+    }
+    .onChange(of: self.visible.size) {
+      self.scrollAfterJump(viewport)
     }
     .onAppear {
       if let point = self.origins.points[self.sheet.id] {
@@ -146,6 +170,30 @@ struct SheetGrid: View {
     .onDisappear {
       self.origins.points[self.sheet.id] = self.visible.origin
     }
+  }
+
+  /// What the grid has to show
+  private struct Target: Equatable {
+    let selection: GridSelection
+    let jump: Int
+  }
+
+  /// Scrolls to the selection after a jump. The grid becomes larger if the selection is behind its
+  /// end, but the scroll view cannot scroll there before it knows the new size. So this is called
+  /// again when the size has changed.
+  private func scrollAfterJump(_ viewport: GridViewport) {
+    guard self.isJumping, !self.visible.isEmpty else {
+      return
+    }
+    if let point = viewport.scrollPoint(toCenter: self.selection) {
+      // There can be a difference due to rounding
+      guard point.x == 0 || point.x + self.visible.width <= self.contentSize.width + 1,
+            point.y == 0 || point.y + self.visible.height <= self.contentSize.height + 1 else {
+        return
+      }
+      self.scrollPosition.scrollTo(point: point)
+    }
+    self.isJumping = false
   }
 
   // MARK: - Headers
@@ -328,9 +376,9 @@ struct SheetGrid: View {
   private static let resizeHandleSize: CGFloat = 28
   #endif
 
-  /// How far a handle starts before the border. The slider for freezing is on the border of the last
-  /// frozen column or row and covers the end of its handle. If the handle was completely before the
-  /// slider, it would be in the middle of a row, where users click to select it.
+  /// How far a handle starts before the border. The slider for freezing is on the border of the
+  /// last frozen column or row and covers the end of its handle. If the handle was completely
+  /// before the slider, it would be in the middle of a row, where users click to select it.
   private func resizeHandleInset(isLastFrozen: Bool) -> CGFloat {
     return isLastFrozen ? SheetGrid.resizeHandleSize : SheetGrid.resizeHandleSize / 2
   }
@@ -448,8 +496,8 @@ struct SheetGrid: View {
   private static let sliderInset: CGFloat = 3
   #else
   private static let sliderSize: CGFloat = 28
-  /// Most of the area is behind the edge, so that there is room for the handle that changes the size
-  /// of the last frozen column or row
+  /// Most of the area is behind the edge, so that there is room for the handle that changes the
+  /// size of the last frozen column or row
   private static let sliderInset: CGFloat = 8
   #endif
 
