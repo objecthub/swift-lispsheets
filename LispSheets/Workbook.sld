@@ -27,15 +27,23 @@
           write-asset! delete-asset!
           ;; Commands
           add-command! commands remove-command!
+          ;; Buttons
+          button button-cell
           ;; Change handlers
           add-change-handler! change-handlers remove-change-handler!)
 
   (import (lispkit base)
           (lispkit data-frame)
-          (only (lispkit cs) current-sheet table-ref)
+          (only (lispkit cs) cell-id current-sheet table-ref)
           (lispsheets workbook native))
 
   (begin
+
+    ;; Returns the identifier of the cell with the button that has started the running program, or
+    ;; `#f` if the program was started in another way
+    (define (button-cell)
+      (let ((button (pressed-button)))
+        (and button (apply cell-id button))))
 
     ;; Tables are read with `table-ref`, so that formulas depend on them
 

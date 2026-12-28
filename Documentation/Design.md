@@ -26,7 +26,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Editing the records of CSV and SQLite tables in the app | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Console for expressions and errors | Implemented on macOS |
-| Buttons for commands in sheets | Not implemented |
+| [Buttons in sheets](#buttons-in-sheets) | Implemented |
 | Change handlers, listing and removing commands | Implemented |
 | [Reading, writing](#programs-and-asset-files) and locking assets | Implemented |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
@@ -752,6 +752,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |
+| Buttons | `button`, `button-cell`: see [Buttons in sheets](#buttons-in-sheets) |
 | Commands | `add-command!` (a name for the menu and a procedure without arguments); procedures for listing and removing commands, and for change handlers: see below |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and
@@ -857,6 +858,54 @@ adding a command with a name that exists replaces it.
 - **Who can call them.** As for handlers: initializers and programs that may write; `commands` can be
   called by all code. So a command can add others or remove itself, e.g. after a setup.
 - **Lifetime.** As for handlers: commands are not saved, and Run Programs starts without any.
+
+### Buttons in sheets
+
+*This section is implemented.*
+
+A button is the result of a formula, like an image. So it can depend on other cells, it is copied,
+moved and saved like every formula, and the format of the document has nothing special for it.
+
+| Formula | What a click does |
+| --- | --- |
+| `=button("Mark large totals")` | Runs the command with this name |
+| `=button("Approve", "Approve order")` | Runs the command “Approve order” |
+| `=button("Next month", => move-month(1))` | Calls a procedure without parameters. The menu needs no command for this |
+| `=button("Approve", "Approve order", "#2F6FDE")` | The same as the second one, but the button is blue |
+| `=if D3 == "open" then button("Approve", approve) else "Done"` | The button only exists while the order is open |
+
+- **Rules of a run.** They are those of commands: the program can write, everything is one undo
+  step, and a failure changes nothing. Change handlers are not called.
+- **Which command.** The name is looked up when the user clicks. A command of the sheet with the
+  button comes before one of the workbook, and that sheet is the current one.
+- **Which button.** `(button-cell)` returns the identifier of the cell with the button, so one
+  command can serve the buttons of many rows. It is `#f` if the program was started in another way,
+  and in formulas.
+- **Clicks.** The grid handles them (`SheetGrid.useControl`), as frozen cells do not get any. A
+  click runs the program and does not select the cell. While a program that can write runs, clicks do
+  nothing, so a double click runs a slow command only once. A quick one has ended before the second
+  click and runs twice, as with other buttons of the system. What the user is typing is entered
+  first; if the button depends on it, it is computed before it runs.
+- **Dimmed buttons.** A button is dimmed if there is no such command, if the document cannot be
+  edited, or while a program runs for longer than a moment. In the first two cases, a click selects
+  the cell, so that the user can look at the formula.
+- **Selecting the cell.** On the Mac with the arrow keys, by dragging, with Option-click, or by
+  name; a right click opens the menu for the cell. On iPhone and iPad by holding a finger on the
+  button.
+- **Keyboard and VoiceOver.** The space bar presses the button in the active cell. VoiceOver reads
+  the title, and has an action for selecting the cell.
+- **Style.** The button fills its cell, also a merged one, except for a small margin, where the
+  background of the cell is visible. Font, color and alignment apply to the title, which is in the
+  center by default. The border of the button has the color of the title.
+- **Color.** The third argument is the color of the button: a string such as `"#2F6FDE"`, also
+  without `#`, or a color object, e.g. `color(0.2, 0.4, 0.9)`, if an initializer imports
+  `(lispkit draw)`. The same is possible for the colors of styles in programs. Without the argument,
+  or with `#f`, the button is gray. It does not depend on the background of the cell.
+- **Trust.** In a workbook that is not trusted, the cell shows the title as text.
+- **Inserting.** Insert > Button… and the menu of the cells ask for a command and a title, and enter
+  the formula into the active cell.
+- **Copying.** Other apps get the title. "Values only" is not possible, since a cell cannot contain
+  a button as a value.
 
 ### Programs and asset files
 
@@ -1207,8 +1256,7 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app and buttons for
-commands.
+All steps are done, except for editing the records of CSV and SQLite tables in the app.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

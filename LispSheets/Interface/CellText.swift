@@ -33,6 +33,8 @@ struct CellText {
   let text: String
   /// Shown instead of the text
   let image: CellImage?
+  /// Is the text the title of a button?
+  let isButton: Bool
   private let hasError: Bool
   private let style: CellStyle
 
@@ -40,6 +42,7 @@ struct CellText {
     self.style = style
     self.hasError = state?.error != nil
     self.image = state?.image
+    self.isButton = state?.button != nil && state?.error == nil
     if let value = state?.value, let format = style.format,
        let text = ValueFormatter.shared.text(value, format, locale: locale) {
       self.text = text
@@ -54,7 +57,7 @@ struct CellText {
       return min(image.size.width.rounded(.up) + 2 * CellText.imagePadding, CellText.maxWidth)
     }
     let width = self.size(inWidth: .greatestFiniteMagnitude).width
-    return min(width.rounded(.up) + 2 * CellText.padding + 2, CellText.maxWidth)
+    return min(width.rounded(.up) + 2 * self.horizontalPadding + 2, CellText.maxWidth)
   }
 
   /// The height of a row for this text or image if the column has the given width
@@ -64,8 +67,12 @@ struct CellText {
       return image.size(fitting: space).height.rounded(.up) + 2 * CellText.imagePadding
     }
     let isWrapped = self.style.wrap ?? false
-    let width = isWrapped ? max(1, width - 2 * CellText.padding) : .greatestFiniteMagnitude
-    return self.size(inWidth: width).height.rounded(.up) + 4
+    let width = isWrapped ? max(1, width - 2 * self.horizontalPadding) : .greatestFiniteMagnitude
+    return self.size(inWidth: width).height.rounded(.up) + (self.isButton ? 8 : 4)
+  }
+
+  private var horizontalPadding: CGFloat {
+    return self.isButton ? ButtonFace.margin + ButtonFace.padding : CellText.padding
   }
 
   private func size(inWidth width: CGFloat) -> CGSize {

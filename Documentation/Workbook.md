@@ -11,7 +11,8 @@ Only these programs can change cells and assets:
 - the procedure `populate` of a sheet, which the initializer of the sheet can define. It is called
   once, with the sheet as its argument, to fill a new sheet. A sheet that already has contents is
   not populated.
-- [commands](#commands), which the user starts from the menu Commands
+- [commands](#commands), which the user starts from the menu Commands or with a [button](#buttons)
+- procedures that a [button](#buttons) calls
 - [change handlers](#change-handlers), which are called after the user has edited cells
 
 For all other code, i.e. formulas, invariants, programs of tables and the top level of initializers,
@@ -104,11 +105,15 @@ A style is an association list. A hash table works, too.
 | --- | --- |
 | `font`, `size` | The name of the font; the size in points |
 | `bold`, `italic`, `underline`, `strikethrough`, `wrap` | `#t` or `#f` |
-| `color`, `background` | `"#RRGGBB"` or `"#RRGGBBAA"` |
+| `color`, `background` | A color, see below |
 | `align` | `left`, `center` or `right` |
 | `valign` | `top`, `middle` or `bottom` |
 | `format` | `number`, `percent`, `scientific`, `currency` or `date`; or a list with one of these and its properties `decimals`, `grouping`, `currency` and `pattern`, e.g. `(number (decimals . 2) (grouping . #t))`, `(currency (currency . "CHF"))` or `(date (pattern . "dd.MM.yyyy"))` |
 | `borders` | A list with `top`, `left`, `bottom`, `right` or `all`, and for each `#t` or a list with `color` and `width`, e.g. `((top . #t) (bottom . ((color . "#C00000") (width . 2))))`. A border with the width 0 hides that of a default. Two neighbors share the border between them, so changing it in one cell also changes it in the other |
+
+A color is a string with hexadecimal digits, `"#RRGGBB"` or `"#RRGGBBAA"`, where `#` can be left out, or
+a color object of `(lispkit draw)`, e.g. `(color 0.2 0.4 0.9)` or `blue`. `cell-style` always returns
+strings.
 
 The value `default` removes a property, so that the cell gets it from its row, its column, the sheet or
 the workbook.
@@ -235,6 +240,48 @@ sheet to which the program belongs.
 Only initializers and programs that can change cells can add or remove commands. All code can call
 `commands`. Commands are not saved: when the programs run again, the workbook starts without any. If a
 program fails, the commands are as before; undo does not change them.
+
+## Buttons
+
+A cell shows the button that its formula returns. A click on it runs a command or calls a procedure,
+which can change the workbook.
+
+| Procedure | Description |
+| --- | --- |
+| `(button title [action [color]])` | Returns a button. _action_ is the name of a command, or a procedure without parameters. Without it, _title_ is also the name of the command. _color_ is a color as in [styles](#styles); without it, or with `#f`, the button is gray |
+| `(button-cell)` | The identifier of the cell with the button that has started the running program, or `#f` |
+
+```
+=button("Approve", "Approve order")
+=button("Next month", => move-month(1))
+=button("Delete", "Delete order", "#F4B6B6")
+=button("Ship", "Ship order", color(0.7, 0.9, 0.7))
+=if D3 == "open" then button("Approve", "Approve order") else "Done"
+```
+
+The procedure `color` needs `(import (lispkit draw))` in an initializer. This can also define colors for
+many buttons, e.g. `(define accent (color 0.2 0.4 0.9))`.
+
+With `button-cell`, one command can serve the buttons of many rows:
+
+```scheme
+;; Enters the date in column E of the row with the button
+(add-command! "Approve order"
+  (lambda ()
+    (let ((cell (button-cell)))
+      (if cell
+          (cell-set! #f (cell-id (cell-id-sheet cell) 4 (cell-id-row cell)) (date-time))))))
+```
+
+- The name of the command is looked up when the user clicks: first among the commands of the sheet
+  with the button, then among those of the workbook. If there is none, the button is dimmed.
+- The current sheet is the one with the button.
+- `button-cell` returns the cell in which the button was when the user clicked, also after the
+  program has inserted or deleted rows or columns.
+- The style of the cell applies to the title. The color of the text is also that of the border of the
+  button. The background is that of the cell and not of the button.
+- On the Mac, a click with the Option key selects the cell instead. On iPhone and iPad, hold a
+  finger on the button.
 
 ## Change handlers
 

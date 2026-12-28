@@ -95,6 +95,8 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("add-command!", self.addCommand))
     self.define(Procedure("commands", self.commands))
     self.define(Procedure("remove-command!", self.removeCommand))
+    self.define(Procedure("button", self.button))
+    self.define(Procedure("pressed-button", self.pressedButton))
     self.define(Procedure("add-change-handler!", self.addChangeHandler))
     self.define(Procedure("change-handlers", self.changeHandlers))
     self.define(Procedure("remove-change-handler!", self.removeChangeHandler))
@@ -776,6 +778,38 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     return .makeBoolean(try self.engine().hooks.remove(self.command(name, sheet)))
   }
 
+  // MARK: - Buttons
+
+  /// `(button title [action [color]])`, where the action is the name of a command or a procedure
+  /// without parameters. Without it, the title is the name of the command. The color is written as
+  /// in styles; without one or with `#f`, the button is gray.
+  private func button(_ title: Expr, _ action: Expr?, _ color: Expr?) throws -> Expr {
+    let text = try title.asString()
+    guard !text.allSatisfy(\.isWhitespace) else {
+      throw self.failure("$0 cannot be the title of a button", title)
+    }
+    let color = try color.flatMap { try $0.isFalse ? nil : StyleCoder(self.context).color($0) }
+    switch action ?? title {
+      case .procedure(let procedure):
+        return .object(ButtonObject(title: text, action: .procedure(procedure), color: color))
+      case .string(let name):
+        return .object(ButtonObject(title: text, action: .command(name as String), color: color))
+      case let other:
+        throw RuntimeError.type(other, expected: [.strType, .procedureType])
+    }
+  }
+
+  /// Returns the cell with the button that has started the running program as a list of its sheet,
+  /// its column and its row; `#f` if there is none. `button-cell` makes an identifier of it.
+  private func pressedButton() throws -> Expr {
+    let engine = try self.engine()
+    guard let (sheet, cell) = engine.pressedButton,
+          !(engine.writingRun?.isComputingFormula ?? false) else {
+      return .false
+    }
+    return .makeList(.object(sheet), .makeNumber(cell.column), .makeNumber(cell.row))
+  }
+
   // MARK: - Change handlers
 
   /// Returns the identity of the new handler.
@@ -809,6 +843,18 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     try self.engine().checkHooks()
     let id = try id.asInt()
     return .makeBoolean(try self.engine().hooks.removeHandler(id, ofSheet: self.sheet(sheet).id))
+  }
+}
+
+nonisolated extension StyleColor {
+
+  /// Components that are not between 0 and 1 are replaced with the closest valid value.
+  fileprivate init(_ color: LispKit.Color) {
+    func byte(_ value: Double) -> UInt8 {
+      return value > 0 ? UInt8((min(value, 1) * 255).rounded()) : 0
+    }
+    self.init(red: byte(Double(color.red)), green: byte(Double(color.green)),
+              blue: byte(Double(color.blue)), alpha: byte(Double(color.alpha)))
   }
 }
 
@@ -921,11 +967,23 @@ nonisolated struct StyleCoder {
     return number
   }
 
-  private func color(_ expr: Expr) throws -> StyleColor {
-    guard case .string(let text) = expr, let color = StyleColor(text as String) else {
-      throw self.failure("$0 is not a color; use e.g. \"#C00000\"", expr)
+  /// A color is a color object of `(lispkit draw)`, or a string with 6 or 8 hexadecimal digits,
+  /// with or without `#`.
+  func color(_ expr: Expr) throws -> StyleColor {
+    switch expr {
+      case .object(let object):
+        if let color = object as? LispKit.Color {
+          return StyleColor(color)
+        }
+      case .string(let string):
+        let text = string as String
+        if let color = StyleColor(text.hasPrefix("#") ? text : "#" + text) {
+          return color
+        }
+      default:
+        break
     }
-    return color
+    throw self.failure("$0 is not a color; use e.g. \"#C00000\" or a color object", expr)
   }
 
   private func choice<T>(_ expr: Expr, _ make: (String) -> T?) throws -> T {

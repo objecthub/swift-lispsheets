@@ -98,6 +98,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **Images.** A pasted image becomes an asset (`ImageFile`) and a formula that loads it
   (`AssetReference`). `CellImage` is the picture of an image or drawing that a formula has
   returned. The engine makes it, so that the interface never uses objects of LispKit.
+- **Buttons.** `=button("Approve", "Approve order")` returns a `ButtonObject`, and `CellButton` is
+  what the interface knows of it. `WorkbookModel.pressButton` runs it like a command. The grid finds
+  the clicked button (`SheetGrid.useControl`), and `ButtonFace` only draws it.
 - **Changes from outside.** When another app or device changes the file, `reload` replaces the
   content. New code needs consent again.
 

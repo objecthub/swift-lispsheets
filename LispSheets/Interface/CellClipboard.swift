@@ -140,6 +140,7 @@ enum CellAction {
   case copy
   case paste(CellClip.Part)
   case insertImage
+  case insertButton
   case clear
   case merge(MergeDirection)
   case unmerge
@@ -181,6 +182,9 @@ struct CellMenu: View {
       }
       Button("Insert Image…", systemImage: "photo") {
         self.perform(.insertImage)
+      }
+      Button("Insert Button…", systemImage: "button.horizontal") {
+        self.perform(.insertButton)
       }
       Divider()
       Button("Clear Cells", systemImage: "delete.left") {

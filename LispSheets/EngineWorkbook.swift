@@ -89,6 +89,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The program that is running and that may write
   private(set) var writingRun: WorkbookRun? = nil
 
+  /// The cell with the button that has started the running program
+  private(set) var pressedButton: (sheet: EngineSheet, cell: CellPosition)? = nil
+
   init(_ workbook: Workbook,
        assets: (any AssetStore)?,
        live: LiveAssets = LiveAssets(),
@@ -482,7 +485,11 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
         sheet = own
         self.scope = .sheet(own.id)
       }
+      if case .button(_, let sheet, let cell) = call {
+        self.pressedButton = (sheet, cell)
+      }
       let result = self.procedureCall.evaluate(call, sheet: sheet)
+      self.pressedButton = nil
       error = result.error
       if case .expression(let expression, _) = call, let value = result.value {
         // The interpreter does not keep the value
