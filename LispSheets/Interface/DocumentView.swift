@@ -444,7 +444,8 @@ struct WorkbookView: View {
   private var console: some View {
     ConsoleView(model: self.model, input: self.consoleInput,
                 sheets: self.model.workbook.sheets.map { SheetTab(id: $0.id, name: $0.name) },
-                sheet: self.consoleSheet, isEditable: self.isEditable, focus: self.$focus, open: { source in
+                sheet: self.consoleSheet, isEditable: self.isEditable, focus: self.$focus,
+                open: { source in
       self.open(source)
     }, run: { input in
       self.run(input)
