@@ -336,6 +336,68 @@ struct ReorganizingTests {
     #expect(model.workbook == original)
   }
 
+  @Test func duplicatesTables() async throws {
+    let model = try await self.makeModel([
+      self.makeSheet("Data", ["A1": "n", "A2": "1", "A3": "2", "B1": "=sum(self.Sales_2.n)"],
+                     tables: ["Sales", "Other"])])
+    let original = model.workbook
+    let sheet = original.sheets[0].id
+    var copy: WorkbookItem? = nil
+    try self.step { copy = try model.duplicate(.table(original.sheets[0].tables[0].id, sheet)) }
+    let tables = model.workbook.sheets[0].tables
+    #expect(tables.map(\.name) == ["Sales", "Sales_2", "Other"])
+    #expect(copy == .table(tables[1].id, sheet) && tables[1].id != tables[0].id)
+    #expect(tables[1].source == tables[0].source)
+    await model.waitUntilIdle()
+    #expect(try self.text("B1", model) == "3")
+    self.undoManager.undo()
+    #expect(model.workbook == original)
+    #expect(throws: WorkbookModel.ModelError.unknownTable) {
+      try model.duplicate(.table(TableID(), sheet))
+    }
+  }
+
+  @Test func duplicatesPrograms() async throws {
+    let program = WorkbookProgram(name: "Rates", syntax: .lispkit, source: "(define rate 2)")
+    let library = WorkbookLibrary(source: """
+      (define-library (my tax) (export rate) (import (lispkit base)) (begin (define rate 3)))
+      """)
+    let model = try await self.makeModel([]) {
+      $0.programs = [program, WorkbookProgram(name: "Last")]
+      $0.libraries = [library]
+    }
+    let original = model.workbook
+    try self.step { try model.duplicate(.code(.program(program.id))) }
+    #expect(model.workbook.programs.map(\.name) == ["Rates", "Rates_2", "Last"])
+    #expect(model.workbook.programs[1].id != program.id)
+    #expect(model.workbook.programs[1].source == program.source)
+    #expect(model.workbook.programs[1].syntax == .lispkit)
+    try self.step { try model.duplicate(.code(.library(library.id))) }
+    try self.step { try model.duplicate(.code(.library(library.id))) }
+    let libraries = model.workbook.libraries
+    #expect(libraries.map(\.nameParts) == [["my", "tax"], ["my", "tax_3"], ["my", "tax_2"]])
+    #expect(libraries[2].source == library.source.replacing("(my tax)", with: "(my tax_2)"))
+    #expect(try model.duplicate(.code(.program(original.initializer.id))) == nil)
+    for _ in 1...3 {
+      self.undoManager.undo()
+    }
+    #expect(model.workbook == original)
+  }
+
+  @Test(arguments: [
+    ("(define-library (budget) (export))", "(define-library (budget_2) (export))"),
+    ("; (a)\r\n#| (b)\n |# ( define-library\n(my 1 ))",
+     "; (a)\r\n#| (b)\n |# ( define-library\n(my 2 ))"),
+    ("(define-library (|my lib|))", "(define-library (|my lib_2|))"),
+    ("(define-library (my lib_2))", "(define-library (my lib_3))"),
+    ("(define-library my)", "(define-library my)"),
+    (String(repeating: ";", count: 1000), String(repeating: ";", count: 1000)),
+    ("", "")
+  ]) func renamesCopiedLibraries(source: String, copy: String) {
+    let library = WorkbookLibrary(source: source)
+    #expect(library.copy(among: [library]).source == copy)
+  }
+
   // MARK: - Selecting cells
 
   @Test func findsCellsByName() throws {
@@ -367,5 +429,25 @@ struct ReorganizingTests {
     }
     #expect(try summary("A1:A1").average == nil && summary("C1:D9").count == 0)
     #expect(try summary("A2:A3") == summary("*2:*3"))
+  }
+
+  @Test func limitsLengthOfNumbers() {
+    func text(_ number: Double, _ kind: ValueFormat.Kind? = nil, decimals: Int? = nil) -> String {
+      var format = kind.map { ValueFormat($0) }
+      format?.decimals = decimals
+      return ValueFormatter.shared.shortText(number, format, locale: "en_US")
+    }
+    #expect(text(4.5) == "4.5" && text(0) == "0" && text(2.0 / 3) == "0.6666666667")
+    #expect(text(1234567.123456789) == "1234567.12")
+    #expect(text(2.46913578e29) == "2.46914E29" && text(-2.46913578e29) == "-2.46914E29")
+    #expect(text(1.5e-12) == "1.50000E-12")
+    #expect(text(0.25, .percent) == "25%" && text(2, .number, decimals: 30) == "2.00")
+    #expect(text(.infinity).count <= ValueFormatter.maxShortLength)
+    for exponent in -40...40 {
+      for kind in [nil, ValueFormat.Kind.number, .percent, .scientific, .currency] {
+        #expect(text(-1.23456789 * pow(10, Double(exponent)), kind).count <=
+          ValueFormatter.maxShortLength)
+      }
+    }
   }
 }

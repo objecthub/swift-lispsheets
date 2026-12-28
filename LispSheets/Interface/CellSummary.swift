@@ -42,47 +42,74 @@ nonisolated struct CellSummary: Equatable {
 
 #if os(macOS)
 ///
-/// The sum, the average and the number of the selected cells, if there are several
+/// A bubble above the cells with the name, the sum, the average and the number of the selected
+/// cells, if there are several
 ///
 struct SelectionSummary: View {
   let model: WorkbookModel
   let sheet: SheetID
   let selection: GridSelection
-  /// Is there only space for one number?
-  let isShort: Bool
 
   var body: some View {
-    let summary = self.selection.isSingleCell ? CellSummary() :
-      self.model.summary(of: self.selection, sheet: self.sheet)
-    if summary.count > 0 {
-      HStack(spacing: 16) {
-        if let average = summary.average {
-          Text("Sum \(self.text(summary.sum))")
-          if !self.isShort {
-            Text("Average \(self.text(average))")
-          }
+    if !self.selection.isSingleCell {
+      let summary = self.model.summary(of: self.selection, sheet: self.sheet)
+      let sum = summary.average == nil ? nil : summary.sum
+      // The metrics are below each other if the grid is narrow
+      ViewThatFits(in: .horizontal) {
+        HStack(spacing: 16) {
+          self.title
+          Divider()
+          self.metric("Sum", self.text(sum))
+          self.metric("Average", self.text(summary.average))
+          self.metric("Count", summary.count.formatted())
         }
-        if !self.isShort || summary.average == nil {
-          Text("Count \(summary.count.formatted())")
+        VStack(alignment: .leading, spacing: 6) {
+          self.title
+          self.metric("Sum", self.text(sum))
+          self.metric("Average", self.text(summary.average))
+          self.metric("Count", summary.count.formatted())
         }
       }
-      .font(.callout.monospacedDigit())
-      .foregroundStyle(.secondary)
       .lineLimit(1)
-      .textSelection(.enabled)
+      .fixedSize(horizontal: false, vertical: true)
+      .padding(.horizontal, 16)
+      .padding(.vertical, 8)
+      .glassEffect(.regular, in: .rect(cornerRadius: 16))
+      // Next to the scroll bars
+      .padding(18)
+      .accessibilityElement(children: .combine)
+      // The user can still select the cells below it
+      .allowsHitTesting(false)
     }
   }
 
-  /// Shows a number in the format of the first selected cell.
-  private func text(_ number: Double) -> String {
+  private var title: some View {
+    let name = self.selection.name
+    return Text(verbatim: name.isEmpty ? String(localized: "All Cells") : name)
+      .font(.callout.weight(.semibold))
+  }
+
+  private func metric(_ title: LocalizedStringKey, _ value: String) -> some View {
+    VStack(alignment: .leading, spacing: 1) {
+      Text(title)
+        .font(.caption)
+        .foregroundStyle(.secondary)
+      Text(verbatim: value)
+        .font(.callout.monospacedDigit())
+    }
+    .frame(minWidth: 48, alignment: .leading)
+  }
+
+  /// Shows a number in the format of the first selected cell. The length is limited.
+  private func text(_ number: Double?) -> String {
+    guard let number else {
+      return "–"
+    }
     let settings = self.model.workbook.settings
     let format = self.model.workbook[sheet: self.sheet]?
       .effectiveStyle(at: self.selection.first, workbookStyle: settings.style).format
-    let value = PlainValue.number(number)
-    return format.flatMap {
-      ValueFormatter.shared.text(value, $0, locale: settings.locale)
-    } ?? ValueFormatter.shared.text(value, ValueFormat(.number), locale: settings.locale) ??
-      number.formatted()
+    return ValueFormatter.shared.shortText(number, format?.kind == .date ? nil : format,
+                                           locale: settings.locale)
   }
 }
 

@@ -90,6 +90,35 @@ final class ValueFormatter {
     }
   }
 
+  /// The highest number of characters of the result of `shortText`
+  static let maxShortLength = 16
+
+  /// Returns a text with a limited length for a number. If it is too long in `format`, it gets fewer
+  /// decimals or an exponent.
+  func shortText(_ number: Double, _ format: ValueFormat?, locale: String?) -> String {
+    let value = PlainValue.number(number)
+    let size = abs(number)
+    var formats: [ValueFormat] = []
+    // Without a format, tiny numbers must not look like zero
+    if format != nil || size == 0 || size >= 1e-6 {
+      formats.append(format ?? ValueFormat(.number))
+    }
+    if size >= 1, var rounded = formats.first {
+      rounded.decimals = min(rounded.decimals ?? 2, 2)
+      formats.append(rounded)
+    }
+    for format in formats {
+      if let text = self.text(value, format, locale: locale),
+         text.count <= ValueFormatter.maxShortLength {
+        return text
+      }
+    }
+    var scientific = ValueFormat(.scientific)
+    scientific.decimals = 5
+    // Infinity has no format
+    return self.text(value, scientific, locale: locale) ?? number.formatted()
+  }
+
   private func numberFormatter(_ format: ValueFormat, _ locale: String) -> NumberFormatter {
     let key = Key(format: format, locale: locale)
     if let formatter = self.numberFormatters[key] {

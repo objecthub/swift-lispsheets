@@ -1348,18 +1348,67 @@ final class WorkbookModel {
       try self.checkUndamaged(part)
     }
     let sheets = self.workbook.sheets
-    // `Data_2` needs no quotes in formulas
-    let base = sheets[index].name.replacing(#/_[0-9]+$/#, with: "")
-    var number = 2
-    while sheets.contains(where: { $0.name == "\(base)_\(number)" }) {
-      number += 1
-    }
-    let copy = sheets[index].copy(named: "\(base)_\(number)")
+    let copy = sheets[index].copy(named: sheets[index].name.copyName { name in
+      sheets.contains { $0.name == name }
+    })
     var revision = self.revision
     revision.workbook.sheets.insert(copy, at: index + 1)
     // They are visible until the formulas are computed
     revision.states[copy.id] = self.states[id]
     self.change("Duplicate Sheet", to: revision)
+    return copy.id
+  }
+
+  /// Adds a copy of a sheet, a table, a program or a library after it. Returns the copy, or nil if
+  /// the user cannot duplicate the item.
+  @discardableResult
+  func duplicate(_ item: WorkbookItem) throws -> WorkbookItem? {
+    switch item {
+      case .sheet(let id):
+        return .sheet(try self.duplicateSheet(id))
+      case .table(let id, let sheet):
+        return .table(try self.duplicateTable(id, ofSheet: sheet), sheet)
+      case .code(.program(let id)):
+        guard let index = self.workbook.programs.firstIndex(where: { $0.id == id }) else {
+          return nil
+        }
+        try self.checkUndamaged(.program(id))
+        let programs = self.workbook.programs
+        let copy = programs[index].copy(named: programs[index].name.copyName { name in
+          programs.contains { $0.name == name }
+        })
+        self.change("Duplicate Program") { workbook in
+          workbook.programs.insert(copy, at: index + 1)
+        }
+        return .code(.program(copy.id))
+      case .code(.library(let id)):
+        guard let index = self.workbook.libraries.firstIndex(where: { $0.id == id }) else {
+          return nil
+        }
+        try self.checkUndamaged(.library(id))
+        let copy = self.workbook.libraries[index].copy(among: self.workbook.libraries)
+        self.change("Duplicate Library") { workbook in
+          workbook.libraries.insert(copy, at: index + 1)
+        }
+        return .code(.library(copy.id))
+      case .code, .asset:
+        return nil
+    }
+  }
+
+  /// The copy of a table that was read from a file uses the same file.
+  private func duplicateTable(_ id: TableID, ofSheet sheet: SheetID) throws -> TableID {
+    let tables = self.workbook[sheet: sheet]?.tables ?? []
+    guard let position = tables.firstIndex(where: { $0.id == id }) else {
+      throw ModelError.unknownTable
+    }
+    let copy = tables[position].copy(named: tables[position].name.copyName { name in
+      tables.contains { $0.name == name }
+    })
+    let index = try self.checkTable(copy, sheet: sheet)
+    self.change("Duplicate Table") { workbook in
+      workbook.sheets[index].tables.insert(copy, at: position + 1)
+    }
     return copy.id
   }
 

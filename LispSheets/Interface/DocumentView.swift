@@ -119,8 +119,6 @@ struct WorkbookView: View {
   /// In a small window, the console is smaller than `consoleHeight`
   @State private var visibleConsoleHeight = 180.0
   @State private var consoleInput = ConsoleInput()
-  /// Is there little space for the tabs and the sums beside them?
-  @State private var isTabBarNarrow = false
   @State private var assetDraft = AssetDraft()
   @State private var tableEdits = TableEdits()
   @State private var editedTable: EditedTable? = nil
@@ -274,6 +272,11 @@ struct WorkbookView: View {
       self.formulaBar(sheet)
       Divider()
       self.grid(sheet)
+        #if os(macOS)
+        .overlay(alignment: .bottomTrailing) {
+          SelectionSummary(model: self.model, sheet: sheet.id, selection: self.selection(sheet))
+        }
+        #endif
       self.message(sheet)
     } else {
       ContentUnavailableView("No Sheets", systemImage: "tablecells",
@@ -577,9 +580,11 @@ struct WorkbookView: View {
       case .addSheet:
         self.sheetName = ""
         self.namesSheet = true
-      case .duplicateSheet(let id):
+      case .duplicate(let item):
         self.attempt {
-          self.show(.sheet(try self.model.duplicateSheet(id)))
+          if let copy = try self.model.duplicate(item) {
+            self.show(copy)
+          }
         }
       case .deleteSheet(let id):
         self.perform {
@@ -1574,7 +1579,7 @@ struct WorkbookView: View {
               if self.isEditable {
                 #if os(macOS)
                 Button("Duplicate Sheet") {
-                  self.perform(.duplicateSheet(sheet.id))
+                  self.perform(.duplicate(.sheet(sheet.id)))
                 }
                 Divider()
                 #endif
@@ -1602,22 +1607,8 @@ struct WorkbookView: View {
       .buttonStyle(.borderless)
       .padding(.horizontal, 10)
       .disabled(!self.isEditable)
-      #if os(macOS)
-      if let sheet = self.sheet {
-        SelectionSummary(model: self.model, sheet: sheet.id, selection: self.selection(sheet),
-                         isShort: self.isTabBarNarrow)
-          .padding(.trailing, 12)
-          // The tabs can scroll
-          .layoutPriority(1)
-      }
-      #endif
     }
     .padding(.vertical, 6)
-    #if os(macOS)
-    .onGeometryChange(for: Bool.self) { $0.size.width < 560 } action: {
-      self.isTabBarNarrow = $0
-    }
-    #endif
   }
 
   private var newSheetName: String {

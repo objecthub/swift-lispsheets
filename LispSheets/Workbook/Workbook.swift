@@ -144,6 +144,13 @@ nonisolated struct WorkbookProgram: Identifiable, Hashable, Sendable {
     self.syntax = syntax
     self.source = source
   }
+
+  /// Returns a copy with a new identifier.
+  func copy(named name: String) -> WorkbookProgram {
+    var copy = WorkbookProgram(name: name, syntax: self.syntax, source: self.source)
+    copy.unknown = self.unknown
+    return copy
+  }
 }
 
 nonisolated struct WorkbookLibrary: Identifiable, Hashable, Sendable {
@@ -190,17 +197,9 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
     copy.cells = self.cells
     copy.layout = self.layout
     copy.styles = self.styles
-    copy.initializer = WorkbookProgram(name: self.initializer.name, syntax: self.initializer.syntax,
-                                       source: self.initializer.source)
-    copy.initializer.unknown = self.initializer.unknown
+    copy.initializer = self.initializer.copy(named: self.initializer.name)
     copy.isPopulated = self.isPopulated
-    copy.tables = self.tables.map { table in
-      var new = TableDefinition(name: table.name, columns: table.columns,
-                                invariant: table.invariant, source: table.source)
-      new.unknownSource = table.unknownSource
-      new.unknown = table.unknown
-      return new
-    }
+    copy.tables = self.tables.map { $0.copy(named: $0.name) }
     copy.unknown = self.unknown
     return copy
   }

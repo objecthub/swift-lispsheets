@@ -378,6 +378,9 @@ struct AssetsView: View {
           }
         }
         .padding(.vertical, AssetsView.rowPadding)
+        #if os(macOS)
+        .padding(.trailing, 8)
+        #endif
       } else {
         self.label(node)
       }
@@ -652,10 +655,11 @@ struct AssetsView: View {
   @ViewBuilder
   private func menu(for node: AssetNode) -> some View {
     Group {
-      Button("Rename", systemImage: "pencil") {
+      Button(node.isFolder ? "Rename Folder" : "Rename File", systemImage: "pencil") {
         self.rename(node.id)
       }
-      Button("Duplicate", systemImage: "plus.square.on.square") {
+      Button(node.isFolder ? "Duplicate Folder" : "Duplicate File",
+             systemImage: "plus.square.on.square") {
         self.attempt {
           self.show(try self.model.duplicateAsset(at: node.path))
         }
@@ -707,7 +711,8 @@ struct AssetsView: View {
       }
     }
     Divider()
-    Button("Delete", systemImage: "trash", role: .destructive) {
+    Button(node.isFolder ? "Delete Folder" : "Delete File", systemImage: "trash",
+           role: .destructive) {
       self.commands.delete(node, self.model)
     }
     .disabled(!self.isEditable)
@@ -849,7 +854,8 @@ private enum AssetItem: Identifiable {
 
 ///
 /// The text field for a name in the list of the assets or in the sidebar. The Return key and a
-/// click elsewhere change the name, and the Escape key cancels this.
+/// click elsewhere change the name, and the Escape key cancels this. On macOS, the text is exactly
+/// where the label was, and the frame of the field is around it.
 ///
 struct ItemNameField: View {
   @State var name: String
@@ -864,10 +870,35 @@ struct ItemNameField: View {
   @State private var hadFocus = false
   @State private var isFinished = false
 
+  #if os(macOS)
   var body: some View {
+    // This gives the row the height that it has with the label
+    Text(verbatim: " ")
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .accessibilityHidden(true)
+      .overlay(alignment: .leadingFirstTextBaseline) {
+        self.field
+          .textFieldStyle(.plain)
+          .focusEffectDisabled()
+      }
+      .background {
+        RoundedRectangle(cornerRadius: 4)
+          .fill(.background)
+          .strokeBorder(.tint)
+          .padding(.horizontal, -4)
+          .padding(.vertical, -2)
+      }
+  }
+  #else
+  var body: some View {
+    self.field
+      .textFieldStyle(.roundedBorder)
+  }
+  #endif
+
+  private var field: some View {
     TextField("Name", text: self.$name, selection: self.$selection)
       .labelsHidden()
-      .textFieldStyle(.roundedBorder)
       .autocorrectionDisabled()
       #if os(iOS)
       .textInputAutocapitalization(.never)

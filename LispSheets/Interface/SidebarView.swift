@@ -13,7 +13,7 @@ import UniformTypeIdentifiers
 ///
 enum WorkbookAction {
   case addSheet
-  case duplicateSheet(SheetID)
+  case duplicate(WorkbookItem)
   case deleteSheet(SheetID)
   case rename(WorkbookItem, String)
   /// Moves an item to a position among its siblings (see `WorkbookModel.move`).
@@ -177,9 +177,11 @@ struct SidebarView: View {
       Group {
         self.tableButtons(sheet.id)
         Divider()
-        self.renameButton(.sheet(sheet.id))
+        Button("Rename Sheet") {
+          self.rename(.sheet(sheet.id))
+        }
         Button("Duplicate Sheet") {
-          self.perform(.duplicateSheet(sheet.id))
+          self.perform(.duplicate(.sheet(sheet.id)))
         }
         Divider()
         Button("Delete Sheet", role: .destructive) {
@@ -200,7 +202,12 @@ struct SidebarView: View {
         }
         .contextMenu {
           Group {
-            self.renameButton(.table(table.id, sheet.id))
+            Button("Rename Table") {
+              self.rename(.table(table.id, sheet.id))
+            }
+            Button("Duplicate Table") {
+              self.perform(.duplicate(.table(table.id, sheet.id)))
+            }
             Divider()
             Button("Delete Table", role: .destructive) {
               self.perform(.deleteTable(table.id, sheet.id, includingAsset: false))
@@ -229,21 +236,20 @@ struct SidebarView: View {
       row.contextMenu {
         Group {
           if !code.isLibrary {
-            self.renameButton(.code(code.id))
-            Divider()
+            Button("Rename Program") {
+              self.rename(.code(code.id))
+            }
           }
+          Button(code.isLibrary ? "Duplicate Library" : "Duplicate Program") {
+            self.perform(.duplicate(.code(code.id)))
+          }
+          Divider()
           Button(code.isLibrary ? "Delete Library" : "Delete Program", role: .destructive) {
             self.perform(.deleteCode(code.id))
           }
         }
         .disabled(!self.isEditable)
       }
-    }
-  }
-
-  private func renameButton(_ item: WorkbookItem) -> some View {
-    Button("Rename") {
-      self.rename(item)
     }
   }
 

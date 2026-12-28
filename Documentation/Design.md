@@ -554,20 +554,24 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   sheet. Definitions stay until the programs run again. An expression can change the workbook like a
   command: in one undo step, and not at all if it fails. The up and down arrow keys bring back
   earlier expressions.
-- **Renaming.** Sheets, tables and programs get a new name in the sidebar, with Rename in the context
-  menu or the Return key, and tables in the inspector, too. All formulas follow, in both syntaxes. The
-  text of programs and of program tables does not change, since the app cannot know what a word means
-  there. The app shows where the old name still appears. The name of a library is part of its source.
+- **Renaming.** Sheets, tables and programs get a new name in the sidebar, in the context menu or
+  with the Return key, and tables in the inspector, too. The text stays where it is when it becomes
+  editable. All formulas follow, in both syntaxes. The text of programs and of program tables does
+  not change, since the app cannot know what a word means there. The app shows where the old name
+  still appears. The name of a library is part of its source.
 - **Moving.** The user drags sheets, programs and libraries in the sidebar to change their order, and
   tables within their sheet. Initializers stay first. The order has no effect on what is computed.
 - **Duplicating.** The copy of `Data` is after it and is called `Data_2`. It has the cells, the
   styles, the initializer and the tables. Its formulas refer to its own cells, except for those that
-  contain the name `Data`, which still means the original.
+  contain the name `Data`, which still means the original. Tables, programs and libraries can be
+  duplicated in the same way. The copy of a table reads the same file or the same cells. The copy of
+  the library `(my tax)` defines `(my tax_2)`, since two libraries cannot have the same name.
 - **Selecting cells by name.** The field beside the formula bar shows the selected cells. Another
   name selects other ones, such as `B3`, `B2:C9`, `B:D`, `3:5` or `Data.B3`.
 - **Sums.** If several cells are selected, the sum and the average of their numbers and the number of
-  cells that are not empty are beside the tabs of the sheets, in the format of the first cell.
-  In a narrow window, only the sum is there.
+  cells that are not empty are in a glass bubble at the bottom right of the sheet, together with the
+  name of the selection. They have the format of the first cell. Numbers with more than 16 characters
+  get fewer decimals or an exponent. Clicks go through the bubble to the cells below it.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
 - **Commands** run in the visible sheet, or in the one whose initializer or table is visible.
