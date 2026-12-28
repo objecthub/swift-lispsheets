@@ -903,15 +903,35 @@ nonisolated struct StyleCoder {
 
   /// Is it the symbol `default`, which removes a property?
   private func isDefault(_ expr: Expr) -> Bool {
+    return self.isSymbol(expr, "default")
+  }
+
+  /// Is it the symbol `automatic`, which hides the property of a default?
+  private func isAutomatic(_ expr: Expr) -> Bool {
+    return self.isSymbol(expr, "automatic")
+  }
+
+  private func isSymbol(_ expr: Expr, _ name: String) -> Bool {
     if case .symbol(let symbol) = expr {
-      return symbol.identifier == "default"
+      return symbol.identifier == name
     }
     return false
   }
 
+  /// The properties that can be `automatic`; borders are handled separately
+  private static let properties: [String: StyleProperties] = [
+    "font": .font, "size": .size, "bold": .bold, "italic": .italic, "underline": .underline,
+    "strikethrough": .strikethrough, "color": .color, "background": .background, "align": .align,
+    "valign": .valign, "wrap": .wrap, "format": .format
+  ]
+
   /// Sets the properties in `properties`, and removes those with the value `default`.
   func update(_ style: inout CellStyle, _ properties: Expr) throws {
     for (name, value) in try self.entries(properties) {
+      if self.isAutomatic(value), let property = StyleCoder.properties[name] {
+        style.setAutomatic(property)
+        continue
+      }
       let value = self.isDefault(value) ? nil : value
       switch name {
         case "font":
@@ -1025,12 +1045,15 @@ nonisolated struct StyleCoder {
       return
     }
     var borders = style.borders ?? CellBorders()
-    for (name, value) in try self.entries(value) {
+    let entries = self.isAutomatic(value) ? [("all", value)] : try self.entries(value)
+    for (name, value) in entries {
       var edge: CellBorders.Edge? = nil
       if !self.isDefault(value) {
         var new = CellBorders.Edge()
         if case .true = value {
           // The default border
+        } else if self.isAutomatic(value) {
+          new.width = 0
         } else {
           for (name, value) in try self.entries(value) {
             switch name {
@@ -1084,19 +1107,23 @@ nonisolated struct StyleCoder {
   }
 
   func expr(_ style: CellStyle) -> Expr {
+    func automatic(_ property: StyleProperties) -> Expr? {
+      return style.automatic.contains(property) ? self.symbol("automatic") : nil
+    }
     return self.list([
-      ("font", style.font.map { .makeString($0) }),
-      ("size", style.size.map { .flonum($0) }),
+      ("font", style.font.map { .makeString($0) } ?? automatic(.font)),
+      ("size", style.size.map { .flonum($0) } ?? automatic(.size)),
       ("bold", style.bold.map { .makeBoolean($0) }),
       ("italic", style.italic.map { .makeBoolean($0) }),
       ("underline", style.underline.map { .makeBoolean($0) }),
       ("strikethrough", style.strikethrough.map { .makeBoolean($0) }),
-      ("color", style.color.map { .makeString($0.description) }),
-      ("background", style.background.map { .makeString($0.description) }),
-      ("align", style.align.map { self.symbol($0.rawValue) }),
+      ("color", style.color.map { .makeString($0.description) } ?? automatic(.color)),
+      ("background",
+       style.background.map { .makeString($0.description) } ?? automatic(.background)),
+      ("align", style.align.map { self.symbol($0.rawValue) } ?? automatic(.align)),
       ("valign", style.valign.map { self.symbol($0.rawValue) }),
       ("wrap", style.wrap.map { .makeBoolean($0) }),
-      ("format", style.format.map { self.expr($0) }),
+      ("format", style.format.map { self.expr($0) } ?? automatic(.format)),
       ("borders", style.borders.map { self.expr($0) })
     ])
   }

@@ -361,24 +361,24 @@ nonisolated extension WorkbookSheet {
     var style = CellStyle()
     style.unknown = own?.unknown ?? UnknownFields()
     style.borders = self.cells[pos]?.style?.borders
-    func set<T: Equatable>(_ property: WritableKeyPath<CellStyle, T?>, neutral: T? = nil) {
+    func set<T: Equatable>(_ property: WritableKeyPath<CellStyle, T?>) {
       style[keyPath: property] = own?[keyPath: property] ??
-        (look[keyPath: property] == defaults[keyPath: property] ? nil :
-          look[keyPath: property] ?? neutral)
+        (look[keyPath: property] == defaults[keyPath: property] ? nil : look[keyPath: property])
     }
-    // Without a neutral value, a default of this sheet cannot be hidden
     set(\.font)
     set(\.size)
-    set(\.bold, neutral: false)
-    set(\.italic, neutral: false)
-    set(\.underline, neutral: false)
-    set(\.strikethrough, neutral: false)
+    set(\.bold)
+    set(\.italic)
+    set(\.underline)
+    set(\.strikethrough)
     set(\.color)
-    set(\.background, neutral: StyleColor(red: 0, green: 0, blue: 0, alpha: 0))
+    set(\.background)
     set(\.align)
-    set(\.valign, neutral: .middle)
-    set(\.wrap, neutral: false)
+    set(\.valign)
+    set(\.wrap)
     set(\.format)
+    // What the copied cell does not have must not come from the defaults
+    style.setAutomatic(defaults.visibleProperties.subtracting(look.ownProperties))
     self.setStyle(style, at: pos)
     for side in CellBorders.Side.allCases {
       self.setBorder(look.borders?[side], side, at: pos, workbookStyle)

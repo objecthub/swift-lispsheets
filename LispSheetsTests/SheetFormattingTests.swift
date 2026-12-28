@@ -91,6 +91,138 @@ struct SheetFormattingTests {
               [CellStyle(), CellStyle(italic: true)])
   }
 
+  // MARK: - Resetting styles
+
+  /// A style with a visible value for every property
+  private var colorful: CellStyle {
+    return CellStyle(font: "Menlo", size: 20, bold: true, italic: true, underline: true,
+                     strikethrough: true, color: self.blue, background: self.red, align: .right,
+                     valign: .top, wrap: true, format: ValueFormat(.percent))
+  }
+
+  private let columnA = StyleArea(columns: 0...0, rows: nil)
+  private let rowTwo = StyleArea(columns: nil, rows: 1...1)
+  private let everything = StyleArea(columns: nil, rows: nil)
+
+  private func reset(_ properties: StyleProperties,
+                     _ area: StyleArea,
+                     _ sheet: inout WorkbookSheet,
+                     _ workbookStyle: CellStyle = CellStyle()) {
+    sheet.resetStyles(properties, in: area, workbookStyle: workbookStyle)
+  }
+
+  /// Does the cell look as if there were no styles?
+  private func isPlain(_ name: String,
+                       _ sheet: WorkbookSheet,
+                       _ workbookStyle: CellStyle = CellStyle()) throws -> Bool {
+    return try self.style(name, sheet, workbookStyle).visibleProperties.isEmpty &&
+      self.borders(name, sheet, workbookStyle) == ""
+  }
+
+  @Test func cellsCanLoseTheColorOfTheirColumn() throws {
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.changeStyles(in: self.columnA) { $0.background = self.red }
+    self.reset(.background, try self.area("A1:A1"), &sheet)
+    #expect(try self.style("A1", sheet) == CellStyle())
+    #expect(try self.style("A2", sheet).background == self.red)
+    #expect(sheet.effectiveStyles(in: self.columnA, workbookStyle: CellStyle()) ==
+              [CellStyle(), CellStyle(background: self.red)])
+    // The last change wins
+    sheet.changeStyles(in: self.columnA) { $0.background = self.blue }
+    #expect(try self.style("A1", sheet).background == self.blue)
+    #expect(sheet.cells[try self.position("A1")]?.style == CellStyle(background: self.blue))
+  }
+
+  @Test func everyPropertyCanBeReset() throws {
+    let properties = (0..<12).map { StyleProperties(rawValue: 1 << $0) }
+    #expect(properties.reduce(into: StyleProperties()) { $0.formUnion($1) } == .all)
+    #expect(self.colorful.visibleProperties == .all)
+    for property in properties {
+      var sheet = WorkbookSheet(name: "Data")
+      sheet.changeStyles(in: self.columnA) { $0 = self.colorful }
+      self.reset(property, try self.area("A1:A1"), &sheet)
+      let style = try self.style("A1", sheet)
+      #expect(style.visibleProperties == StyleProperties.all.subtracting(property))
+      #expect(style.automatic.isEmpty)
+      #expect(sheet.cells[try self.position("A1")]?.style?.ownProperties == property)
+    }
+  }
+
+  @Test func resettingRowsColumnsAndTheSheet() throws {
+    // A row hides the columns that it crosses
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.changeStyles(in: self.columnA) { $0.background = self.red }
+    self.reset(.background, self.rowTwo, &sheet)
+    #expect(try self.style("A2", sheet) == CellStyle())
+    #expect(try self.style("A3", sheet).background == self.red)
+    sheet.changeStyles(in: self.columnA) { $0.background = self.blue }
+    #expect(try self.style("A2", sheet).background == self.blue)
+    #expect(try self.style("B2", sheet) == CellStyle())
+    // A column crosses a formatted row, and has a cell with a color
+    sheet = WorkbookSheet(name: "Data")
+    sheet.changeStyles(in: self.rowTwo) { $0.background = self.red }
+    try sheet.changeStyles(in: self.area("A5:B5")) { $0.background = self.blue }
+    self.reset(.background, self.columnA, &sheet)
+    for name in ["A1", "A2", "A5"] {
+      #expect(try self.style(name, sheet) == CellStyle())
+    }
+    #expect(try self.style("B2", sheet).background == self.red)
+    #expect(try self.style("B5", sheet).background == self.blue)
+    #expect(sheet.styles.columns.isEmpty)
+    #expect(sheet.cells[try self.position("A5")] == nil)
+    // The style of the sheet, and that of the workbook
+    sheet = WorkbookSheet(name: "Data")
+    let workbookStyle = CellStyle(background: self.blue)
+    sheet.changeStyles(in: self.everything) { $0.color = self.red }
+    self.reset([.color, .background], self.columnA, &sheet, workbookStyle)
+    #expect(try self.style("A1", sheet, workbookStyle) == CellStyle())
+    #expect(try self.style("B1", sheet, workbookStyle) ==
+              CellStyle(color: self.red, background: self.blue))
+    self.reset([.color, .background], self.everything, &sheet, workbookStyle)
+    #expect(try self.style("B1", sheet, workbookStyle) == CellStyle())
+    #expect(sheet.styles.columns.isEmpty)
+    #expect(sheet.styles.sheet.ownProperties == .background)
+  }
+
+  @Test func resetCellsAreOnlyStoredOverDefaults() throws {
+    var sheet = WorkbookSheet(name: "Data")
+    for area in [try self.area("A1:B2"), self.columnA, self.rowTwo, self.everything] {
+      sheet.changeStyles(in: area) { $0 = self.colorful }
+      self.reset(.all, area, &sheet)
+      #expect(sheet.cells.isEmpty && sheet.styles == SheetStyles())
+      sheet.clearStyles(in: area, workbookStyle: CellStyle())
+      #expect(sheet.cells.isEmpty && sheet.styles == SheetStyles())
+    }
+    // A default that looks like the automatic one is not hidden
+    sheet.styles.sheet = CellStyle(bold: false, valign: .middle)
+    self.reset(.all, try self.area("A1:A1"), &sheet)
+    #expect(sheet.cells.isEmpty)
+  }
+
+  @Test func clearingFormatsGivesPlainCells() throws {
+    var style = self.colorful
+    style.borders = CellBorders(top: CellBorders.Edge(), left: CellBorders.Edge(),
+                                bottom: CellBorders.Edge(), right: CellBorders.Edge())
+    let areas = [("A2", try self.area("A2:A2")), ("A2", self.columnA), ("A2", self.rowTwo),
+                 ("A2", self.everything)]
+    for (name, area) in areas {
+      for formatted in [self.columnA, self.rowTwo, self.everything] {
+        var sheet = WorkbookSheet(name: "Data")
+        sheet.changeStyles(in: formatted) { $0 = style }
+        sheet.clearStyles(in: area, workbookStyle: CellStyle())
+        #expect(try self.isPlain(name, sheet))
+      }
+      var sheet = WorkbookSheet(name: "Data")
+      sheet.clearStyles(in: area, workbookStyle: style)
+      #expect(try self.isPlain(name, sheet, style))
+    }
+    // The other cells of the column keep their style
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.changeStyles(in: self.columnA) { $0 = style }
+    try sheet.clearStyles(in: self.area("A2:A2"), workbookStyle: CellStyle())
+    #expect(try self.style("A4", sheet) == style)
+  }
+
   // MARK: - Borders
 
   /// The sides at which there is a border: `t`, `l`, `b` and `r`

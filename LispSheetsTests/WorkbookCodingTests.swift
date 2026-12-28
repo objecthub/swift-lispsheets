@@ -128,6 +128,24 @@ struct WorkbookCodingTests {
     #expect(CellStyle(ProtoStyle()).isEmpty)
   }
 
+  @Test func automaticPropertiesAreReadBack() throws {
+    var style = CellStyle(bold: true, align: .left)
+    style.setAutomatic([.font, .size, .color, .background, .format, .italic])
+    #expect(style.automatic == [.font, .size, .color, .background, .format])
+    #expect(style.italic == false)
+    #expect(CellStyle(try self.reread(style.message)) == style)
+    // A value counts more, and unknown properties are kept
+    var message = ProtoStyle.with {
+      $0.color = 0xFF0000FF
+      $0.automatic = [.color, .align, .UNRECOGNIZED(99)]
+    }
+    style = CellStyle(message)
+    #expect(style.color == StyleColor("#FF0000") && style.automatic == .align)
+    message.automatic = [.align, .UNRECOGNIZED(99)]
+    #expect(style.message == message)
+    #expect(!style.isEmpty)
+  }
+
   @Test func unknownValuesOfStylesAreKept() throws {
     var message = ProtoStyle.with {
       $0.bold = true

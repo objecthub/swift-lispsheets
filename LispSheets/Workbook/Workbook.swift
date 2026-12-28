@@ -252,6 +252,8 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
         style.merge(other)
       }
     }
+    // Cells that look the same have equal styles
+    style.automatic = []
     return style
   }
 }

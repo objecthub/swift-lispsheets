@@ -76,7 +76,9 @@ struct FormatView: View {
         self.valueSection(styles)
         Section {
           Button("Clear Format") {
-            self.change { $0 = CellStyle() }
+            self.perform {
+              try self.model.clearStyles(in: area, ofSheet: self.sheet.id)
+            }
           }
         }
       }
@@ -147,6 +149,20 @@ struct FormatView: View {
     }
   }
 
+  /// Sets a property, or makes it automatic if `value` is nil.
+  private func set<Value>(_ path: WritableKeyPath<CellStyle, Value?>,
+                          _ property: StyleProperties,
+                          _ value: Value?,
+                          id: AnyHashable? = nil) {
+    if let value {
+      self.change(id: id) { $0[keyPath: path] = value }
+    } else {
+      self.perform {
+        try self.model.resetStyles(property, in: self.selection.styleArea, ofSheet: self.sheet.id)
+      }
+    }
+  }
+
   // MARK: - Text
 
   private func textSection(_ styles: Set<CellStyle>) -> some View {
@@ -154,11 +170,11 @@ struct FormatView: View {
     let size = SharedValue(styles, \.size)
     return Section("Text") {
       self.picker("Font", font, options: self.fontOptions(font.value ?? nil)) { font in
-        self.change { $0.font = font }
+        self.set(\.font, .font, font)
       }
       HStack(spacing: 8) {
         self.picker("Size", size, options: self.sizeOptions(size.value ?? nil)) { size in
-          self.change { $0.size = size }
+          self.set(\.size, .size, size)
         }
         Stepper("Size") {
           self.changeSize(by: 1)
@@ -173,7 +189,7 @@ struct FormatView: View {
         self.toggle("Underline", systemImage: "underline", \.underline, styles)
         self.toggle("Strikethrough", systemImage: "strikethrough", \.strikethrough, styles)
       }
-      self.colorPicker("Color", \.color, styles)
+      self.colorPicker("Color", \.color, .color, styles)
     }
   }
 
@@ -210,12 +226,12 @@ struct FormatView: View {
 
   private func cellSection(_ styles: Set<CellStyle>) -> some View {
     Section("Cell") {
-      self.colorPicker("Background", \.background, styles)
+      self.colorPicker("Background", \.background, .background, styles)
       self.picker("Horizontal", SharedValue(styles, \.align), options: [
         (nil, String(localized: "Automatic")), (.left, String(localized: "Left")),
         (.center, String(localized: "Center")), (.right, String(localized: "Right"))
       ]) { align in
-        self.change { $0.align = align }
+        self.set(\.align, .align, align)
       }
       self.picker("Vertical", SharedValue(styles) { $0.valign ?? .middle }, options: [
         (.top, String(localized: "Top")), (.middle, String(localized: "Middle")),
@@ -419,7 +435,7 @@ struct FormatView: View {
       }
       return format
     }
-    self.change { $0.format = format }
+    self.set(\.format, .format, format)
   }
 
   // MARK: - Controls
@@ -470,16 +486,15 @@ struct FormatView: View {
   }
 
   private func colorPicker(_ title: LocalizedStringKey,
-                           _ property: WritableKeyPath<CellStyle, StyleColor?>,
+                           _ path: WritableKeyPath<CellStyle, StyleColor?>,
+                           _ property: StyleProperties,
                            _ styles: Set<CellStyle>) -> some View {
-    let value = SharedValue(styles) { $0[keyPath: property] }
+    let value = SharedValue(styles) { $0[keyPath: path] }
     return ColorRow(title: title, color: value.value ?? nil, isMixed: value == .mixed,
-                    isBackground: property == \.background) { color in
+                    isBackground: property == .background) { color in
       // Going back to the default is a step of its own
-      let id = color.map { _ in ColorID(property: property, area: self.selection.styleArea) }
-      self.change(id: id) {
-        $0[keyPath: property] = color
-      }
+      let id = color.map { _ in ColorID(property: path, area: self.selection.styleArea) }
+      self.set(path, property, color, id: id)
     }
   }
 }
