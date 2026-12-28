@@ -12,7 +12,8 @@ import SwiftUI
 ///
 struct WorkbookMenu {
   var perform: ((WorkbookAction) -> Void)? = nil
-  var canInsertImage = false
+  /// Is a sheet visible that can get an image or a button?
+  var canInsertIntoCells = false
   var goBack: (() -> Void)? = nil
   var goForward: (() -> Void)? = nil
   var run: (() -> Void)? = nil
@@ -33,7 +34,7 @@ struct InsertCommands: Commands {
 
   var body: some Commands {
     CommandMenu("Insert") {
-      WorkbookInsertButtons(canInsertImage: self.menu?.canInsertImage ?? false) { action in
+      WorkbookInsertButtons(canInsertIntoCells: self.menu?.canInsertIntoCells ?? false) { action in
         self.menu?.perform?(action)
       }
       .disabled(self.menu?.perform == nil)
@@ -45,7 +46,7 @@ struct InsertCommands: Commands {
 /// The items of the menu Insert, which is in the menu bar and in the toolbar
 ///
 struct WorkbookInsertButtons: View {
-  let canInsertImage: Bool
+  let canInsertIntoCells: Bool
   let perform: (WorkbookAction) -> Void
 
   var body: some View {
@@ -73,7 +74,11 @@ struct WorkbookInsertButtons: View {
     Button("Image…") {
       self.perform(.insertImage)
     }
-    .disabled(!self.canInsertImage)
+    .disabled(!self.canInsertIntoCells)
+    Button("Button…") {
+      self.perform(.insertButton)
+    }
+    .disabled(!self.canInsertIntoCells)
   }
 }
 

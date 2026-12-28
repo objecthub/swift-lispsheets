@@ -390,6 +390,8 @@ nonisolated final class ProcedureCall {
     case procedure(Procedure, Exprs = [])
     /// The procedure gets the sheet and a list with the identifiers of the cells.
     case handler(Procedure, sheet: EngineSheet, cells: [CellPosition])
+    /// The user has pressed the button in a cell, which `button-cell` returns.
+    case button(Procedure, sheet: EngineSheet, cell: CellPosition)
     /// `body` compiles the expression.
     case expression(ExpressionRun, body: () throws -> (Procedure, Exprs))
   }
@@ -427,6 +429,8 @@ nonisolated final class ProcedureCall {
       switch call {
         case .procedure(let procedure, let arguments):
           return (procedure, arguments)
+        case .button(let procedure, _, _):
+          return (procedure, [])
         case .handler(let procedure, let sheet, let cells):
           let cells = cells.map { Expr.pair(.makeNumber($0.column), .makeNumber($0.row)) }
           return (self.handlerCall,

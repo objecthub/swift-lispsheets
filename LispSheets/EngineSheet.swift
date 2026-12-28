@@ -456,11 +456,17 @@ nonisolated final class EngineSheet: CSSheet {
         return CellState(text: previous?.text ?? "",
                          value: previous?.value,
                          image: previous?.image,
+                         button: previous?.button,
                          dependencies: previous?.dependencies ?? [],
                          isPending: true)
       case .formula(let formula, .some(let result)):
         if let image = result.value.flatMap({ self.image(of: $0) }) {
           return CellState(image: image, dependencies: result.dependencies.map(\.description))
+        }
+        if case .object(let object) = result.value, let button = object as? ButtonObject {
+          return CellState(text: String(button.title.prefix(CellState.maxLength)),
+                           button: button.button,
+                           dependencies: result.dependencies.map(\.description))
         }
         return CellState(text: result.value.map { self.display($0, formula.syntax) } ?? "",
                          value: result.value.flatMap { PlainValue($0) },
@@ -468,6 +474,15 @@ nonisolated final class EngineSheet: CSSheet {
                          error: result.error?.message,
                          dependencies: result.dependencies.map(\.description))
     }
+  }
+
+  /// Returns the button that the formula at `pos` has returned.
+  func button(at pos: CellPosition) -> ButtonObject? {
+    guard case .some(.formula(_, let result)) = self.contents[pos],
+          case .some(.object(let object)) = result?.value else {
+      return nil
+    }
+    return object as? ButtonObject
   }
 
   /// Returns the picture of a result that is an image or a drawing. It is made only once.
@@ -521,6 +536,10 @@ nonisolated struct CellState: Hashable, Sendable {
   /// The image that the cell shows instead of the text, which is empty in this case. While
   /// `isPending` is true, this is the last known one.
   var image: CellImage? = nil
+
+  /// The button that the cell shows, with the text as its title. While `isPending` is true, this is
+  /// the last known one.
+  var button: CellButton? = nil
 
   /// The result of a formula if a cell can contain it as a value, for pasting only values. It is
   /// not known while `isPending` is true.

@@ -392,6 +392,166 @@ struct WorkbookProceduresTests {
     #expect(try self.input("B1", model) == nil)
   }
 
+  // MARK: - Buttons
+
+  private func press(_ name: String, _ model: WorkbookModel, sheet: Int = 0) async throws {
+    try await model.pressButton(at: try self.position(name),
+                                sheet: model.workbook.sheets[sheet].id)
+    await model.waitUntilIdle()
+  }
+
+  private func status(_ name: String,
+                      _ model: WorkbookModel,
+                      sheet: Int = 0) throws -> WorkbookModel.ButtonStatus? {
+    return model.buttonStatus(at: try self.position(name), sheet: model.workbook.sheets[sheet].id)
+  }
+
+  @Test func buttonsRunCommands() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook([
+      "A1": "=button(\"Test\")", "A2": "=button(\"Add one\", \"Test\")",
+      "A3": "=button(\"None\")", "A4": "=button(1)", "A5": "=button(\"x\", 1)",
+      "A6": "=button(\" \")", "B1": "1"
+    ], initializer: """
+      (add-command! "Test" (lambda () (cell-set! #f "B1" (+ (cell-ref #f 1 0) 1))))
+      """))
+    #expect(try self.text("A1", model) == "Test")
+    #expect(try self.text("A2", model) == "Add one")
+    #expect(try self.status("A1", model) == .ready)
+    #expect(try self.status("A3", model) == .unavailable)
+    #expect(try self.status("B1", model) == nil)
+    for name in ["A4", "A5", "A6"] {
+      #expect(model.state(of: try self.position(name),
+                          sheet: model.workbook.sheets[0].id)?.error != nil)
+    }
+    try await self.press("A1", model)
+    try await self.press("A2", model)
+    #expect(model.commandError == nil)
+    #expect(try self.input("B1", model) == "3")
+    #expect(self.undoManager.undoActionName == "Test")
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(try self.input("B1", model) != "3")
+    await #expect(throws: WorkbookModel.ModelError.unknownCommand("None")) {
+      try await self.press("A3", model)
+    }
+    // An empty cell has no button
+    try await self.press("D9", model)
+  }
+
+  @Test func buttonsCallProcedures() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook([
+      "A1": "=button(\"Add\", => add(C1))", "A2": "=button(\"Fail\", => add(\"x\"))",
+      "A3": "=if B1 > 5 then button(\"Reset\", reset) else \"-\"", "B1": "1", "C1": "5"
+    ], initializer: """
+      (define (add n) (cell-set! #f "B1" (+ (cell-ref #f 1 0) n)))
+      (define (reset) (cell-set! #f "B1" 0))
+      """))
+    #expect(try self.status("A3", model) == nil)
+    try await self.press("A1", model)
+    #expect(model.commandError == nil)
+    #expect(try self.input("B1", model) == "6")
+    #expect(try self.status("A3", model) == .ready)
+    try await self.press("A2", model)
+    #expect(model.commandError?.command == "Fail")
+    #expect(try self.input("B1", model) == "6")
+    try await self.press("A3", model)
+    #expect(try self.input("B1", model) == "0")
+    #expect(try self.text("A3", model) == "-")
+  }
+
+  @Test func buttonsKeepTheirProcedures() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook([
+      "A1": "=button(\"Set\", let n := [1, 2] in => cell-set!(self, \"B1\", n))"
+    ], initializer: """
+      (import (lispkit debug))
+      (add-command! "Collect" (lambda () (gc) (gc)))
+      """))
+    #expect(try self.status("A1", model) == .ready)
+    try await self.runCommand(model)
+    #expect(model.commandError == nil)
+    try await self.press("A1", model)
+    #expect(model.commandError == nil)
+    #expect(try self.input("B1", model) == "@(1 2)")
+  }
+
+  @Test func programsKnowTheButton() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook([
+      "B3": "=button(\"Name\")", "C1": "@=(button-cell)"
+    ], initializer: """
+      (add-command! "Name"
+        (lambda ()
+          (let ((cell (button-cell)))
+            (cell-set! #f "A1"
+              (if cell
+                  (list (cell-name cell) (equal? (cell-id-sheet cell) (current-sheet)))
+                  "none"))
+            ;; Formulas have not been started by the button
+            (cell-formula-set! #f "A2" "(button-cell)" 'lispkit)
+            (cell-set! #f "A3" (cell-ref #f 0 1)))))
+      """))
+    #expect(try self.text("C1", model) == "#f")
+    try await self.press("B3", model)
+    #expect(model.commandError == nil)
+    #expect(try self.input("A1", model) == "@(\"B3\" #t)")
+    #expect(try self.input("A3", model) == "false")
+    try await self.runCommand(model)
+    #expect(try self.input("A1", model) == "none")
+  }
+
+  @Test func buttonsPreferCommandsOfTheirSheet() async throws {
+    var workbook = try self.makeWorkbook(["A1": "=button(\"Test\")"], initializer: """
+      (add-command! "Test" (lambda () (cell-set! #f "B1" "sheet")))
+      """)
+    workbook.initializer.syntax = .lispkit
+    workbook.initializer.source = """
+      (add-command! "Test" (lambda () (cell-set! #f "B1" "workbook")))
+      """
+    workbook.sheets[1].cells[try self.position("A1")] = workbook.sheets[0].cells[
+      try self.position("A1")]
+    let model = try await self.makeModel(workbook)
+    try await self.press("A1", model)
+    try await self.press("A1", model, sheet: 1)
+    #expect(try self.input("B1", model) == "sheet")
+    #expect(try self.input("B1", model, sheet: 1) == "workbook")
+  }
+
+  @Test func buttonsRunOnceAndAfterEdits() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook([
+      "A1": "=button(C1, \"Test\")", "B1": "0", "C1": "a"
+    ], initializer: """
+      (add-command! "Test"
+        (lambda ()
+          (cell-set! #f "B1" (+ (cell-ref #f 1 0) 1))
+          (cell-set! #f "B2" (cell-ref #f 2 0))))
+      """))
+    let (pos, id) = (try self.position("A1"), model.workbook.sheets[0].id)
+    // The formula of the button has to be computed again
+    try model.setCell("b", at: try self.position("C1"), sheet: id)
+    async let first: Void = model.pressButton(at: pos, sheet: id)
+    async let second: Void = model.pressButton(at: pos, sheet: id)
+    _ = try await (first, second)
+    await model.waitUntilIdle()
+    #expect(try self.input("B1", model) == "1")
+    #expect(try self.input("B2", model) == "b")
+    #expect(try self.text("A1", model) == "b")
+  }
+
+  @Test func insertsButtons() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(initializer: """
+      (add-command! "Say \\"hi\\"" (lambda () (cell-set! #f "B1" "hi")))
+      """))
+    let id = model.workbook.sheets[0].id
+    let command = "Say \"hi\""
+    try model.insertButton(title: "", command: command, at: try self.position("A1"), sheet: id)
+    try model.insertButton(title: "Hi", command: command, at: try self.position("A2"), sheet: id)
+    await model.waitUntilIdle()
+    #expect(try self.input("A1", model) == "=button(\"Say \\\"hi\\\"\")")
+    #expect(try self.text("A1", model) == command)
+    #expect(try self.text("A2", model) == "Hi")
+    try await self.press("A2", model)
+    #expect(try self.input("B1", model) == "hi")
+  }
+
   // MARK: - Commands
 
   @Test func commandsAreOneUndoStep() async throws {

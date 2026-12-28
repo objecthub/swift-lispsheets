@@ -95,6 +95,8 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("add-command!", self.addCommand))
     self.define(Procedure("commands", self.commands))
     self.define(Procedure("remove-command!", self.removeCommand))
+    self.define(Procedure("button", self.button))
+    self.define(Procedure("pressed-button", self.pressedButton))
     self.define(Procedure("add-change-handler!", self.addChangeHandler))
     self.define(Procedure("change-handlers", self.changeHandlers))
     self.define(Procedure("remove-change-handler!", self.removeChangeHandler))
@@ -774,6 +776,36 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   private func removeCommand(_ name: Expr, _ sheet: Expr?) throws -> Expr {
     try self.engine().checkHooks()
     return .makeBoolean(try self.engine().hooks.remove(self.command(name, sheet)))
+  }
+
+  // MARK: - Buttons
+
+  /// `(button title [action])`, where the action is the name of a command or a procedure without
+  /// parameters. Without it, the title is the name of the command.
+  private func button(_ title: Expr, _ action: Expr?) throws -> Expr {
+    let text = try title.asString()
+    guard !text.allSatisfy(\.isWhitespace) else {
+      throw self.failure("$0 cannot be the title of a button", title)
+    }
+    switch action ?? title {
+      case .procedure(let procedure):
+        return .object(ButtonObject(title: text, action: .procedure(procedure)))
+      case .string(let name):
+        return .object(ButtonObject(title: text, action: .command(name as String)))
+      case let other:
+        throw RuntimeError.type(other, expected: [.strType, .procedureType])
+    }
+  }
+
+  /// Returns the cell with the button that has started the running program as a list of its sheet,
+  /// its column and its row; `#f` if there is none. `button-cell` makes an identifier of it.
+  private func pressedButton() throws -> Expr {
+    let engine = try self.engine()
+    guard let (sheet, cell) = engine.pressedButton,
+          !(engine.writingRun?.isComputingFormula ?? false) else {
+      return .false
+    }
+    return .makeList(.object(sheet), .makeNumber(cell.column), .makeNumber(cell.row))
   }
 
   // MARK: - Change handlers

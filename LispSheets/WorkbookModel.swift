@@ -54,6 +54,15 @@ final class WorkbookModel {
     case needsTrust
   }
 
+  /// Can the user press a button?
+  nonisolated enum ButtonStatus {
+    case ready
+    /// Not at the moment, since a program that may write runs or the button is being computed
+    case busy
+    /// The command does not exist, or the formula was not computed
+    case unavailable
+  }
+
   nonisolated enum ModelError: LocalizedError, Equatable {
     case notTrusted
     case notLoaded
@@ -286,6 +295,9 @@ final class WorkbookModel {
 
   /// Is a program running that can change the document when it ends?
   private(set) var isWriting = false
+
+  /// Does a button wait until the engine is free?
+  private var isPressingButton = false
 
   /// Is that program a change handler? Meanwhile, cells can still be edited.
   private(set) var isRunningHandler = false
@@ -675,6 +687,7 @@ final class WorkbookModel {
           state?.text = previous.text
           state?.value = previous.value
           state?.image = previous.image
+          state?.button = previous.button
           state?.error = previous.error
         }
         states[pos] = state
@@ -847,7 +860,8 @@ final class WorkbookModel {
         states[pos] = self.states[id]?[pos]
       }
       self.showEdited(cells.keys, sheet: sheet) {
-        CellState(text: states[$0]?.text ?? "", value: states[$0]?.value, image: states[$0]?.image)
+        CellState(text: states[$0]?.text ?? "", value: states[$0]?.value, image: states[$0]?.image,
+                  button: states[$0]?.button)
       }
     }
     guard !old.isEmpty else {
@@ -1907,6 +1921,88 @@ final class WorkbookModel {
     }
   }
 
+  /// Can the user press the button in a cell? Nil if the cell has no button.
+  func buttonStatus(at pos: CellPosition, sheet id: SheetID) -> ButtonStatus? {
+    guard let state = self.state(of: pos, sheet: id), let button = state.button,
+          state.error == nil else {
+      return nil
+    }
+    if let name = button.command, self.commands.named(name, inSheet: id) == nil {
+      return .unavailable
+    }
+    switch self.status(of: pos, sheet: id) {
+      case .current:
+        return self.isWriting || self.isPressingButton ? .busy : .ready
+      case .calculating:
+        return .busy
+      case .stopped, .notCalculated, .needsTrust:
+        return .unavailable
+    }
+  }
+
+  /// Runs what the button in a cell stands for, like a command. Does nothing if another button is
+  /// already waiting to run, or if the cell has no button any more. Returns when the program has
+  /// been started. If it fails, nothing changes, and `commandError` tells why.
+  func pressButton(at pos: CellPosition, sheet id: SheetID) async throws {
+    guard self.isTrusted else {
+      throw ModelError.notTrusted
+    }
+    guard !self.isPressingButton else {
+      return
+    }
+    self.isPressingButton = true
+    defer {
+      self.isPressingButton = false
+    }
+    var isStarted = false
+    try await self.whenFree {
+      isStarted = try self.startButton(at: pos, sheet: id)
+    }
+    if !isStarted {
+      // The button has to be computed again, e.g. since the user has just edited a cell
+      await self.waitUntilIdle()
+      try await self.whenFree {
+        _ = try self.startButton(at: pos, sheet: id)
+      }
+    }
+  }
+
+  /// Returns false if the cell has no button, or if its formula has to be computed first.
+  private func startButton(at pos: CellPosition, sheet id: SheetID) throws -> Bool {
+    guard let engine = self.engine else {
+      throw ModelError.notLoaded
+    }
+    guard let sheet = engine.sheet(id) else {
+      throw ModelError.unknownSheet
+    }
+    guard let button = sheet.button(at: pos) else {
+      return false
+    }
+    let name: String
+    let procedure: Procedure
+    var owner: SheetID? = id
+    switch button.action {
+      case .procedure(let action):
+        name = button.title
+        procedure = action
+      case .command(let title):
+        guard let command = engine.hooks.commands.named(title, inSheet: id),
+              let action = engine.hooks.procedure(of: command) else {
+          throw ModelError.unknownCommand(title)
+        }
+        name = title
+        procedure = action
+        owner = command.sheet
+    }
+    self.commandError = nil
+    // A command belongs to the sheet with the button or to the workbook
+    self.startWriting([.button(procedure, sheet: sheet, cell: pos)], scope: .init(owner),
+                      sheet: sheet, engine, name) { model, error in
+      model.commandError = error.map { CommandError(command: name, message: $0) }
+    }
+    return true
+  }
+
   /// Evaluates an expression that the user has typed into the console, with `id` as the current
   /// sheet and in its environment. It can define names and change the document like a command. The
   /// console shows the value or the error. Returns when the evaluation has been started.
@@ -2103,6 +2199,14 @@ final class WorkbookModel {
       throw ModelError.noImages
     }
     try self.setContent(AssetReference.formula(forImage: entry.name), at: pos, sheet: id)
+  }
+
+  /// Enters the formula of a button into a cell.
+  func insertButton(title: String,
+                    command: String,
+                    at pos: CellPosition,
+                    sheet id: SheetID) throws {
+    try self.setContent(.button(title: title, command: command), at: pos, sheet: id)
   }
 
   /// Replaces the data of an asset. What uses the asset is computed again.

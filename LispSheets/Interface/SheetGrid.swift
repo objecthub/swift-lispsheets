@@ -45,6 +45,9 @@ struct SheetGrid: View {
   /// Called when the user chooses an item of the menu of cells, which are then selected
   let perform: (CellAction, GridSelection) -> Void
 
+  /// Called when the user presses the button in a cell
+  let press: (CellPosition) -> Void
+
   /// Called when the user drops files, images or an asset onto a cell
   let drop: ([NSItemProvider], CellPosition) -> Void
 
@@ -60,7 +63,13 @@ struct SheetGrid: View {
   #if os(macOS)
   /// The cell where the user has started to drag
   @State private var dragStart: CellPosition? = nil
+  /// The button on which the mouse is held down
+  @GestureState private var heldButton: CellPosition? = nil
   #else
+  /// The button that was tapped a moment ago
+  @State private var tappedButton: CellPosition? = nil
+  /// When the user has lifted a finger that was held on a button; `distantFuture` until then
+  @State private var holdEnd = Date.distantPast
   @State private var handleDrag: HandleDrag? = nil
   #endif
   /// The column or row whose size the user is changing
@@ -655,6 +664,10 @@ struct SheetGrid: View {
     let pos = self.position(at: location, kind, viewport)
     if SheetGrid.isExtending {
       self.select(GridSelection(self.selection.start, kind).extended(to: pos), false)
+    } else if kind == .cells && SheetGrid.isSelectingControls {
+      self.select(GridSelection(pos), false)
+    } else if kind == .cells && self.useControl(at: pos) {
+      return
     } else {
       let selection = GridSelection(pos, kind)
       // A second tap edits the cell
@@ -671,6 +684,90 @@ struct SheetGrid: View {
     return false
     #endif
   }
+
+  // MARK: - Controls in cells
+
+  /// Is the Option key pressed, so that a click selects a cell with a button instead of pressing it?
+  private static var isSelectingControls: Bool {
+    #if os(macOS)
+    return NSEvent.modifierFlags.contains(.option)
+    #else
+    return false
+    #endif
+  }
+
+  /// Can the user press the button in a cell? Nil if the cell has none. Of a merged cell, `pos` is
+  /// the first one.
+  private func buttonStatus(at pos: CellPosition) -> WorkbookModel.ButtonStatus? {
+    let status = self.model.buttonStatus(at: pos, sheet: self.sheet.id)
+    return status == nil || self.isEditable ? status : .unavailable
+  }
+
+  /// Handles a click on a cell with a control. Returns false if the click selects the cell, as it
+  /// does for a button that cannot be used: the user can then see why in the formula bar.
+  private func useControl(at pos: CellPosition) -> Bool {
+    let pos = self.mergedAreas[pos]?.first ?? pos
+    #if os(iOS)
+    if self.holdEnd.timeIntervalSinceNow > -0.3 {
+      // The finger was held to select the cell
+      return true
+    }
+    #endif
+    switch self.buttonStatus(at: pos) {
+      case .ready:
+        #if os(iOS)
+        self.tappedButton = pos
+        Task {
+          try? await Task.sleep(for: .milliseconds(150))
+          self.tappedButton = nil
+        }
+        #endif
+        self.press(pos)
+        return true
+      case .busy:
+        return true
+      case .unavailable, nil:
+        return false
+    }
+  }
+
+  private func isPressed(_ pos: CellPosition) -> Bool {
+    #if os(macOS)
+    return self.heldButton == pos
+    #else
+    return self.tappedButton == pos
+    #endif
+  }
+
+  #if os(macOS)
+  /// Finds the button on which the mouse is held down. A drag selects cells instead.
+  private func holding(_ viewport: GridViewport) -> some Gesture {
+    DragGesture(minimumDistance: 0).updating(self.$heldButton) { drag, held, _ in
+      let pos = viewport.position(atContent: drag.startLocation)
+      let button = self.mergedAreas[pos]?.first ?? pos
+      let isClick = hypot(drag.translation.width, drag.translation.height) < 3 &&
+        !SheetGrid.isExtending && !SheetGrid.isSelectingControls
+      held = isClick && self.buttonStatus(at: button) == .ready ? button : nil
+    }
+  }
+  #else
+  /// Holding a finger on a button selects its cell.
+  private func holding(_ viewport: GridViewport) -> HoldGesture {
+    return HoldGesture { location in
+      let pos = viewport.position(atContent: location)
+      if self.buttonStatus(at: self.mergedAreas[pos]?.first ?? pos) != nil {
+        self.holdEnd = .distantFuture
+        if !self.selection.contains(pos) {
+          self.select(GridSelection(pos), false)
+        }
+      }
+    } ended: {
+      if self.holdEnd == .distantFuture {
+        self.holdEnd = Date()
+      }
+    }
+  }
+  #endif
 
   private func extend(_ selection: GridSelection) {
     if !selection.adjusted(to: self.mergedAreas).isEquivalent(to: self.selection) {
@@ -888,6 +985,7 @@ struct SheetGrid: View {
     }
     .contentShape(Rectangle())
     .gesture(self.selecting(.cells, viewport))
+    .simultaneousGesture(self.holding(viewport))
     .onDrop(of: CellDrop.types,
             delegate: CellDrop(viewport: viewport, isEditable: self.isEditable,
                                target: self.$dropTarget, drop: self.drop))
@@ -963,18 +1061,36 @@ struct SheetGrid: View {
     }
   }
 
+  @ViewBuilder
   private func cell(_ pos: CellPosition,
                     name: String,
                     _ frame: CGRect,
                     _ settings: WorkbookSettings) -> some View {
-    CellView(name: name,
-             state: self.model.state(of: pos, sheet: self.sheet.id),
-             status: self.model.status(of: pos, sheet: self.sheet.id),
-             style: self.sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style),
-             locale: settings.locale,
-             isSelected: self.selection.contains(pos))
+    let status = self.buttonStatus(at: pos)
+    let view = CellView(name: name,
+                        state: self.model.state(of: pos, sheet: self.sheet.id),
+                        status: self.model.status(of: pos, sheet: self.sheet.id),
+                        style: self.sheet.value.effectiveStyle(at: pos,
+                                                               workbookStyle: settings.style),
+                        locale: settings.locale,
+                        isSelected: self.selection.contains(pos),
+                        isEnabled: status == nil || status == .ready,
+                        isPressed: self.isPressed(pos))
       .frame(width: frame.width, height: frame.height)
       .offset(x: frame.minX, y: frame.minY)
+    if status == nil {
+      view
+    } else {
+      view
+        .accessibilityAction {
+          if status == .ready {
+            self.press(pos)
+          }
+        }
+        .accessibilityAction(named: "Select Cell") {
+          self.select(GridSelection(pos), false)
+        }
+    }
   }
 }
 
@@ -1133,6 +1249,9 @@ private struct CellView: View {
   let style: CellStyle
   let locale: String?
   let isSelected: Bool
+  /// Can the user press the button in the cell?
+  let isEnabled: Bool
+  let isPressed: Bool
 
   var body: some View {
     let text = CellText(self.state, style: self.style, locale: self.locale)
@@ -1149,11 +1268,13 @@ private struct CellView: View {
       .multilineTextAlignment(alignment.horizontal == .center ? .center :
                                 alignment.horizontal == .trailing ? .trailing : .leading)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
-      .background(self.style.background.map { Color($0) } ?? .clear)
+      // It is the color of a button
+      .background(text.isButton ? .clear : self.style.background.map { Color($0) } ?? .clear)
       .clipped()
       .accessibilityElement()
-      .accessibilityLabel(self.name)
-      .accessibilityValue(self.state?.error ?? (text.image != nil ? "Image" : text.text))
+      .accessibilityLabel(text.isButton ? text.text : self.name)
+      .accessibilityValue(text.isButton ? self.name :
+                            self.state?.error ?? (text.image != nil ? "Image" : text.text))
       .accessibilityAddTraits(self.isSelected ? [.isButton, .isSelected] : .isButton)
   }
 
@@ -1168,6 +1289,10 @@ private struct CellView: View {
         .frame(maxWidth: image.size.width, maxHeight: image.size.height, alignment: alignment)
         .opacity(self.status == .current ? 1 : 0.5)
         .padding(CellText.imagePadding)
+    } else if text.isButton {
+      ButtonFace(title: Text(verbatim: text.text), alignment: alignment,
+                 background: self.style.background.map { Color($0) }, isEnabled: self.isEnabled,
+                 isPressed: self.isPressed)
     } else {
       self.text(text.text)
         .padding(.horizontal, CellText.padding)
@@ -1185,7 +1310,7 @@ private struct CellView: View {
   }
 
   private var color: AnyShapeStyle {
-    if self.status != .current {
+    if self.status != .current && self.state?.button == nil {
       return AnyShapeStyle(.secondary)
     } else if self.state?.error != nil {
       return AnyShapeStyle(.red)
@@ -1211,7 +1336,7 @@ private struct CellView: View {
       case .right:
         horizontal = .trailing
       case nil:
-        horizontal = isImage ? .center : self.isNumber ? .trailing : .leading
+        horizontal = isImage || self.state?.button != nil ? .center : self.isNumber ? .trailing : .leading
     }
     switch self.style.valign {
       case .top:

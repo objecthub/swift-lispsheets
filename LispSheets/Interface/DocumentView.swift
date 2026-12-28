@@ -155,6 +155,7 @@ struct WorkbookView: View {
   @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
   @State private var importsImages = false
+  @State private var insertsButton = false
   @State private var programDraft = ProgramDraft()
   @State private var reviewsCode = false
   @State private var showsProblems = true
@@ -210,7 +211,7 @@ struct WorkbookView: View {
         self.runButton
         self.commandMenu
         Menu("Insert", systemImage: "plus") {
-          WorkbookInsertButtons(canInsertImage: self.showsSheet) {
+          WorkbookInsertButtons(canInsertIntoCells: self.showsSheet) {
             self.perform($0)
           }
         }
@@ -267,6 +268,16 @@ struct WorkbookView: View {
       self.insertImages {
         let urls = try result.get()
         return try await Task.detached { try ImportedFile.read(urls) }.value
+      }
+    }
+    .sheet(isPresented: self.$insertsButton) {
+      if let sheet = self.sheet {
+        NewButtonView(commands: self.commandNames(forSheet: sheet.id)) { title, command in
+          self.perform {
+            try self.model.insertButton(title: title, command: command,
+                                        at: self.selection(sheet).active, sheet: sheet.id)
+          }
+        }
       }
     }
     .sheet(isPresented: self.$reviewsCode) {
@@ -576,7 +587,7 @@ struct WorkbookView: View {
     let isIdle = self.model.activity == .idle
     return WorkbookMenu(
       perform: self.isEditable ? { self.perform($0) } : nil,
-      canInsertImage: self.isEditable && self.showsSheet,
+      canInsertIntoCells: self.isEditable && self.showsSheet,
       goBack: self.canGoBack ? { self.goBack() } : nil,
       goForward: self.canGoForward ? { self.goForward() } : nil,
       run: isIdle && self.model.isTrusted ? { self.run() } : nil,
@@ -653,6 +664,8 @@ struct WorkbookView: View {
         break
       case .insertImage:
         self.importsImages = self.showsSheet
+      case .insertButton:
+        self.insertsButton = self.showsSheet
     }
   }
 
@@ -858,6 +871,31 @@ struct WorkbookView: View {
       try self.commitEditors()
       try await self.model.runCommand(command, sheet: sheet.id)
     }
+  }
+
+  /// Runs what the button in a cell stands for.
+  private func pressButton(at pos: CellPosition, sheet id: SheetID) {
+    guard self.commit() else {
+      return
+    }
+    if self.focus != .grid || self.cellInput.isFormulaActive {
+      self.requestFocus(.grid)
+    }
+    self.perform {
+      try self.commitEditors()
+      try await self.model.pressButton(at: pos, sheet: id)
+    }
+  }
+
+  /// The names of the commands that a button in a sheet can run
+  private func commandNames(forSheet id: SheetID) -> [String] {
+    var names: [String] = []
+    for command in self.model.commands where command.sheet == nil || command.sheet == id {
+      if !names.contains(command.name) {
+        names.append(command.name)
+      }
+    }
+    return names
   }
 
   /// The commands of the workbook, followed by those of the selected sheet
@@ -1295,8 +1333,8 @@ struct WorkbookView: View {
       return true
     }
     #endif
-    return self.namesSheet || self.reviewsCode || self.error != nil || self.merge != nil ||
-      self.model.commandError != nil
+    return self.namesSheet || self.insertsButton || self.reviewsCode || self.error != nil ||
+      self.merge != nil || self.model.commandError != nil
   }
 
   /// Otherwise, macOS selects the text, and the next key would replace the first one.
@@ -1389,6 +1427,8 @@ struct WorkbookView: View {
         }
       case .insertImage:
         self.importsImages = self.isEditable
+      case .insertButton:
+        self.insertsButton = self.isEditable
       case .clear:
         if self.isEditable {
           self.clear(sheet)
@@ -1518,6 +1558,8 @@ struct WorkbookView: View {
       }
     }, perform: { action, selection in
       self.perform(action, selection)
+    }, press: { pos in
+      self.pressButton(at: pos, sheet: sheet.id)
     }, drop: { providers, pos in
       if self.commit() {
         self.cellInput.selections[sheet.id] = GridSelection(pos)
@@ -1584,6 +1626,14 @@ struct WorkbookView: View {
       .union(.whitespaces)) { press in
       guard self.isEditable && press.modifiers.isDisjoint(with: [.command, .control]) else {
         return .ignored
+      }
+      let active = self.selection(sheet).active
+      if press.characters == " " && self.cellInput.draft == nil,
+         let status = self.model.buttonStatus(at: active, sheet: sheet.id) {
+        if press.phase == .down && status == .ready {
+          self.pressButton(at: active, sheet: sheet.id)
+        }
+        return .handled
       }
       // Typing replaces the content of the cell
       self.edit(CellContent.straightened((self.cellInput.draft ?? "") + press.characters))
