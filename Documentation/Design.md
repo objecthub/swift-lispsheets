@@ -544,19 +544,19 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
 - **Console.** A workbook has one console. It is below the main view and ends at the inspector. The
   toolbar and the menu View show and hide it. It has two pages:
   - **Output** is in the order of time: what programs have printed, and the expressions with their
-    values and errors. Running the programs again keeps this text.
+    values and errors. Running the programs again adds a gray line and keeps this text.
   - **Errors** are those that the workbook has now, by sheet: of initializers, tables and cells, and
-    before them those of the programs and libraries of the workbook. The origin is above the
-    message, and a click shows the place.
-- **Expressions in the console** are in Scheme syntax, or in CS syntax after `=`. They run in the
-  environment of the visible sheet, or of the sheet whose initializer or table is visible. Otherwise,
-  it is the last one of these. Definitions stay until the programs run again. An expression can
+    before them those of the initializer and the libraries of the workbook. A click shows the place.
+    An error of a program that an initializer loads belongs to this initializer.
+- **Expressions in the console** are in Scheme syntax, or in CS syntax after `=`. The menu in
+  front of the input shows in the environment of which sheet they run, and can choose another one.
+  Opening a sheet, or an initializer or table of a sheet, switches to this sheet. Definitions stay until the programs run again. An expression can
   change the workbook like a command: in one undo step, and not at all if it fails. The up and down
   arrow keys bring back earlier expressions.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
-- **Commands** run in the same sheet as expressions of the console, also while a table or a program
-  is visible.
+- **Commands** run in the visible sheet, or in the one whose initializer or table is visible.
+  Otherwise, it is the last one of these.
 - **Menu bar.** The commands of the toolbar are in the menus Insert, View and Programs, too.
 
 The inspector is the one of SwiftUI, outside of the `NavigationSplitView`, so that it has the full

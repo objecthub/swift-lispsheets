@@ -2111,14 +2111,15 @@ final class WorkbookModel {
         continue
       }
       if let error = self.error(of: part) {
-        shared.add(.code(part), self.workbook.title(of: part), error)
+        let isInitializer = part == .program(self.workbook.initializer.id)
+        shared.add(.code(part), isInitializer ? nil : self.workbook.title(of: part), error)
       }
     }
     problems.add(shared)
     for sheet in self.workbook.sheets {
       var group = WorkbookProblems.Group(id: sheet.id, name: sheet.name)
       if let error = self.error(of: .sheetInitializer(sheet.id)) {
-        group.add(.code(.sheetInitializer(sheet.id)), String(localized: "Initializer"), error)
+        group.add(.code(.sheetInitializer(sheet.id)), nil, error)
       }
       for table in sheet.tables {
         let state = self.tableState(table.id)
@@ -2139,8 +2140,8 @@ final class WorkbookModel {
 
   /// Creates the engine and, if the workbook is trusted, runs the initializers.
   private func load() {
-    if self.isTrusted && !self.log.entries.isEmpty {
-      self.log.append(.note, "The programs run again.")
+    if self.isTrusted {
+      self.log.separate()
     }
     let console = Console()
     // The interpreter ends, and with it a transaction that is still open

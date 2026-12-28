@@ -21,6 +21,8 @@ nonisolated struct ConsoleLog: Equatable, Sendable {
     case error
     /// A message of the app
     case note
+    /// A line between two runs of the programs
+    case separator
   }
 
   nonisolated struct Entry: Identifiable, Equatable, Sendable {
@@ -46,16 +48,27 @@ nonisolated struct ConsoleLog: Equatable, Sendable {
     return self.entries.map(\.text).joined()
   }
 
+  /// The line break that is needed if the last entry ends in the middle of a line
+  private var lineBreak: String {
+    return self.entries.last?.text.hasSuffix("\n") ?? true ? "" : "\n"
+  }
+
   mutating func append(_ kind: Kind, _ text: String) {
     guard !text.isEmpty else {
       return
     }
-    var line = text
-    if kind != .output {
-      let isAtStart = self.entries.last?.text.hasSuffix("\n") ?? true
-      let prefix = kind == .input ? "> " : kind == .value ? "⇒ " : ""
-      line = (isAtStart ? "" : "\n") + prefix + text + "\n"
+    let prefix = kind == .input ? "> " : kind == .value ? "⇒ " : ""
+    self.add(kind, kind == .output ? text : self.lineBreak + prefix + text + "\n")
+  }
+
+  /// Separates what follows from the text before, if there is any.
+  mutating func separate() {
+    if let last = self.entries.last, last.kind != .separator {
+      self.add(.separator, self.lineBreak + "\n")
     }
+  }
+
+  private mutating func add(_ kind: Kind, _ line: String) {
     self.entries.append(Entry(id: self.nextID, kind: kind, text: line))
     self.nextID += 1
     self.size += line.utf16.count
@@ -165,8 +178,8 @@ nonisolated struct WorkbookProblems: Equatable, Sendable {
 
   nonisolated struct Problem: Identifiable, Equatable, Sendable {
     let source: Source
-    /// E.g. `C10`
-    let origin: String
+    /// The part of the sheet or workbook, e.g. `C10`; nil for its initializer
+    let origin: String?
     let message: String
 
     var id: Source {
@@ -190,7 +203,7 @@ nonisolated struct WorkbookProblems: Equatable, Sendable {
       self.name = name
     }
 
-    mutating func add(_ source: Source, _ origin: String, _ message: String) {
+    mutating func add(_ source: Source, _ origin: String?, _ message: String) {
       self.count += 1
       if self.problems.count < Group.limit {
         self.problems.append(Problem(source: source, origin: origin, message: message))

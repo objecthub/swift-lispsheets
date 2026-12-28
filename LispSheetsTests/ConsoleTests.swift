@@ -148,6 +148,18 @@ struct ConsoleTests {
     #expect(log.entries.map(\.id) == [4])
   }
 
+  @Test func separatesRuns() {
+    var log = ConsoleLog()
+    log.separate()
+    #expect(log.entries.isEmpty)
+    log.append(.output, "a")
+    log.separate()
+    log.separate()
+    log.append(.output, "b")
+    #expect(log.entries.map(\.kind) == [.output, .separator, .output])
+    #expect(log.text == "a\n\nb")
+  }
+
   @Test func dropsOldEntries() {
     var log = ConsoleLog()
     let text = String(repeating: "x", count: ConsoleLog.limit / 4)
@@ -164,7 +176,7 @@ struct ConsoleTests {
     _ = await self.evaluate("1", model)
     try await model.runPrograms()
     await model.waitUntilIdle()
-    #expect(model.log.entries.map(\.kind) == [.input, .value, .note, .output])
+    #expect(model.log.entries.map(\.kind) == [.input, .value, .separator, .output])
     #expect(model.log.entries.last?.text == "hello" && model.output == "hello")
   }
 
@@ -178,7 +190,7 @@ struct ConsoleTests {
     #expect(model.problems.count == 3)
     #expect(model.problems.groups.map(\.name) == ["Workbook", "Data"])
     #expect(model.problems.groups.map { $0.problems.map(\.origin) } ==
-              [["Workbook Initializer"], ["A1", "B2"]])
+              [[nil], ["A1", "B2"]])
     let sheet = model.workbook.sheets[0].id
     let pos = try #require(CellPosition("B2"))
     #expect(model.problems.groups.last?.problems.last?.source == .cell(pos, sheet))

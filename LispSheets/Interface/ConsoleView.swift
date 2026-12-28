@@ -20,6 +20,10 @@ final class ConsoleInput {
   }
 
   var page = Page.output
+
+  /// The sheet that the user has chosen for the expressions, until the main view shows another one
+  var sheet: SheetID? = nil
+
   var text = ""
   var history = InputHistory()
 }
@@ -31,8 +35,9 @@ final class ConsoleInput {
 struct ConsoleView: View {
   let model: WorkbookModel
   let input: ConsoleInput
-  /// The name of the sheet in which expressions run; nil if there is none
-  let sheetName: String?
+  let sheets: [SheetTab]
+  /// The sheet in which expressions run; nil if there is none
+  let sheet: SheetID?
   let isEditable: Bool
   @FocusState.Binding var focus: WorkbookView.Field?
   let open: (WorkbookProblems.Source) -> Void
@@ -65,14 +70,14 @@ struct ConsoleView: View {
     return HStack(spacing: 12) {
       Text("Console")
         .fontWeight(.semibold)
-      Picker("Page", selection: Bindable(self.input).page) {
-        Text("Output").tag(ConsoleInput.Page.output)
-        Text(count == 0 ? "Errors" : "Errors (\(count))").tag(ConsoleInput.Page.errors)
+      HStack(spacing: 0) {
+        self.button("Output", .output)
+        self.button(count == 0 ? "Errors" : "Errors (\(count))", .errors, isRed: count > 0)
       }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .controlSize(.small)
-      .fixedSize()
+      .padding(2)
+      .background(Color.primary.opacity(0.07), in: .capsule)
+      .accessibilityElement(children: .contain)
+      .accessibilityLabel("Page")
       Spacer()
       if self.input.page == .output {
         Button("Clear") {
@@ -90,8 +95,52 @@ struct ConsoleView: View {
     .background(Color.primary.opacity(0.06))
   }
 
+  /// A segment of the switch between the pages. The segmented control of the system has only one
+  /// color for its labels.
+  private func button(_ title: LocalizedStringKey,
+                      _ page: ConsoleInput.Page,
+                      isRed: Bool = false) -> some View {
+    let isSelected = self.input.page == page
+    return Button {
+      self.input.page = page
+    } label: {
+      Text(title)
+        .foregroundStyle(isRed ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
+        .padding(.horizontal, 10)
+        .padding(.vertical, 2)
+        .background {
+          if isSelected {
+            Capsule()
+              .fill(Color(nsColor: .controlColor))
+              .shadow(color: .black.opacity(0.15), radius: 1, y: 0.5)
+          }
+        }
+        .contentShape(.capsule)
+    }
+    .buttonStyle(.plain)
+    .accessibilityAddTraits(isSelected ? .isSelected : [])
+  }
+
+  /// The sheets in which expressions can run
+  private var sheetMenu: some View {
+    Picker("Sheet", selection: Binding { self.sheet } set: { self.input.sheet = $0 }) {
+      ForEach(self.sheets) { sheet in
+        Text(verbatim: sheet.name).tag(Optional(sheet.id))
+      }
+    }
+    .pickerStyle(.menu)
+    .buttonStyle(.borderless)
+    .labelsHidden()
+    .controlSize(.small)
+    .fixedSize()
+    .help("The sheet in which expressions run")
+  }
+
   private var inputField: some View {
     HStack(spacing: 6) {
+      if !self.sheets.isEmpty {
+        self.sheetMenu
+      }
       Text(verbatim: ">")
         .foregroundStyle(.secondary)
         .accessibilityHidden(true)
@@ -120,10 +169,7 @@ struct ConsoleView: View {
     .font(.system(size: 12, design: .monospaced))
     .padding(.horizontal, 12)
     .padding(.vertical, 7)
-    .disabled(!self.isEditable || self.sheetName == nil)
-    .help(Text(verbatim: self.sheetName.map {
-      String(localized: "Expressions run in the sheet “\($0)”.")
-    } ?? ""))
+    .disabled(!self.isEditable || self.sheet == nil)
   }
 
   private func submit() {
@@ -188,6 +234,7 @@ private struct ProblemList: View {
           ForEach(self.problems.groups) { group in
             Text(verbatim: group.name)
               .font(.callout.weight(.semibold))
+              .foregroundStyle(.secondary)
               .padding(.horizontal, 12)
               .padding(.top, 8)
               .accessibilityAddTraits(.isHeader)
@@ -211,7 +258,7 @@ private struct ProblemList: View {
 }
 
 ///
-/// An error: where it comes from, with the message below
+/// An error. That of a cell, a table or a library starts with its name.
 ///
 private struct ProblemRow: View {
   let problem: WorkbookProblems.Problem
@@ -221,15 +268,16 @@ private struct ProblemRow: View {
 
   var body: some View {
     Button(action: self.open) {
-      VStack(alignment: .leading, spacing: 1) {
-        Text(verbatim: self.problem.origin)
-          .font(.callout)
-          .foregroundStyle(.secondary)
+      HStack(alignment: .firstTextBaseline, spacing: 10) {
+        if let origin = self.problem.origin {
+          Text(verbatim: origin)
+            .foregroundStyle(.secondary)
+        }
         Text(verbatim: self.problem.message)
-          .font(.system(size: 12, design: .monospaced))
           .foregroundStyle(.red)
           .multilineTextAlignment(.leading)
       }
+      .font(.system(size: 12, design: .monospaced))
       .frame(maxWidth: .infinity, alignment: .leading)
       .padding(.horizontal, 6)
       .padding(.vertical, 3)
@@ -304,9 +352,13 @@ private struct ConsoleText: NSViewRepresentable {
       storage.deleteCharacters(in: NSRange(location: 0, length: length))
       self.entries.removeFirst(dropped)
       for entry in log.entries.dropFirst(self.entries.count) {
-        let text = NSAttributedString(string: entry.text, attributes: [
+        let text = NSMutableAttributedString(string: entry.text, attributes: [
           .font: Coordinator.font, .foregroundColor: Coordinator.color(of: entry.kind)
         ])
+        if entry.kind == .separator {
+          // Before the line break at the end
+          text.insert(NSAttributedString(attachment: SeparatorAttachment()), at: text.length - 1)
+        }
         storage.append(text)
         self.entries.append((entry.id, text.length))
         // The user wants to see the value
@@ -326,11 +378,49 @@ private struct ConsoleText: NSViewRepresentable {
       switch kind {
         case .input, .output:
           return .labelColor
-        case .value, .note:
+        case .value, .note, .separator:
           return .secondaryLabelColor
         case .error:
           return .systemRed
       }
+    }
+  }
+}
+
+///
+/// A light gray line with the width of the text view
+///
+nonisolated private final class SeparatorAttachment: NSTextAttachment {
+  private static let height: CGFloat = 11
+
+  init() {
+    super.init(data: nil, ofType: nil)
+    self.allowsTextAttachmentView = false
+  }
+
+  required init?(coder: NSCoder) {
+    super.init(coder: coder)
+  }
+
+  override func attachmentBounds(for attributes: [NSAttributedString.Key: Any],
+                                 location: any NSTextLocation,
+                                 textContainer: NSTextContainer?,
+                                 proposedLineFragment: CGRect,
+                                 position: CGPoint) -> CGRect {
+    let width = textContainer.map { $0.size.width - 2 * $0.lineFragmentPadding } ??
+      proposedLineFragment.width
+    return CGRect(x: 0, y: 0, width: max(0, width), height: SeparatorAttachment.height)
+  }
+
+  override func image(for bounds: CGRect,
+                      attributes: [NSAttributedString.Key: Any],
+                      location: any NSTextLocation,
+                      textContainer: NSTextContainer?) -> NSImage? {
+    // The color follows the appearance, since the image is drawn anew
+    return NSImage(size: bounds.size, flipped: false) { rect in
+      NSColor.separatorColor.setFill()
+      NSRect(x: rect.minX, y: rect.midY.rounded(.down), width: rect.width, height: 1).fill()
+      return true
     }
   }
 }

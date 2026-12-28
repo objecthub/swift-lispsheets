@@ -442,12 +442,22 @@ struct WorkbookView: View {
   // MARK: - Console
 
   private var console: some View {
-    ConsoleView(model: self.model, input: self.consoleInput, sheetName: self.sheet?.name,
-                isEditable: self.isEditable, focus: self.$focus, open: { source in
+    ConsoleView(model: self.model, input: self.consoleInput,
+                sheets: self.model.workbook.sheets.map { SheetTab(id: $0.id, name: $0.name) },
+                sheet: self.consoleSheet, isEditable: self.isEditable, focus: self.$focus, open: { source in
       self.open(source)
     }, run: { input in
       self.run(input)
     })
+  }
+
+  /// The sheet in which expressions of the console run: the one that the user has chosen there, or
+  /// else that of the visible item or the last one
+  private var consoleSheet: SheetID? {
+    if let id = self.consoleInput.sheet, self.model.workbook[sheet: id] != nil {
+      return id
+    }
+    return self.sheet?.id
   }
 
   private func toggleConsole() {
@@ -486,14 +496,14 @@ struct WorkbookView: View {
     }
   }
 
-  /// Runs an expression of the console in the sheet of the visible item, or in the last sheet.
+  /// Runs an expression of the console.
   private func run(_ input: String) -> Bool {
-    guard self.commit(), let sheet = self.sheet else {
+    guard self.commit(), let sheet = self.consoleSheet else {
       return false
     }
     self.perform {
       try self.commitEditors()
-      await self.model.evaluate(input, sheet: sheet.id)
+      await self.model.evaluate(input, sheet: sheet)
     }
     return true
   }
@@ -634,9 +644,19 @@ struct WorkbookView: View {
     self.assetID = item.assetID
     #endif
     self.navigation.open(item, from: self.item)
+    #if os(macOS)
+    self.consoleFollows(item)
+    #endif
   }
 
   #if os(macOS)
+  /// The console switches to the sheet of what is opened, also if the user has chosen another one.
+  private func consoleFollows(_ item: WorkbookItem?) {
+    if item?.sheet != nil {
+      self.consoleInput.sheet = nil
+    }
+  }
+
   /// The identity of the selected asset. Text opens in the main view. With other assets, the main
   /// view stays as it is.
   private var selectedAsset: Binding<String?> {
@@ -677,6 +697,7 @@ struct WorkbookView: View {
     if self.commit() {
       self.navigation.goBack(from: self.item, in: self.model.workbook)
       self.assetID = self.item?.assetID
+      self.consoleFollows(self.item)
     }
   }
 
@@ -684,6 +705,7 @@ struct WorkbookView: View {
     if self.commit() {
       self.navigation.goForward(from: self.item, in: self.model.workbook)
       self.assetID = self.item?.assetID
+      self.consoleFollows(self.item)
     }
   }
   #endif
