@@ -329,10 +329,10 @@ struct SheetGrid: View {
   #endif
 
   /// How far a handle starts before the border. The slider for freezing is on the border of the last
-  /// frozen column or row, so its handle is completely before the slider.
+  /// frozen column or row and covers the end of its handle. If the handle was completely before the
+  /// slider, it would be in the middle of a row, where users click to select it.
   private func resizeHandleInset(isLastFrozen: Bool) -> CGFloat {
-    return isLastFrozen ? SheetGrid.resizeHandleSize + SheetGrid.sliderInset :
-      SheetGrid.resizeHandleSize / 2
+    return isLastFrozen ? SheetGrid.resizeHandleSize : SheetGrid.resizeHandleSize / 2
   }
 
   /// A handle is on top of the names. On iOS, where it has to be large, only the last selected
@@ -445,7 +445,7 @@ struct SheetGrid: View {
   #if os(macOS)
   private static let sliderSize: CGFloat = 8
   /// How far the area for dragging starts before the edge, on which the slider is centered
-  private static let sliderInset: CGFloat = 4
+  private static let sliderInset: CGFloat = 3
   #else
   private static let sliderSize: CGFloat = 28
   /// Most of the area is behind the edge, so that there is room for the handle that changes the size
