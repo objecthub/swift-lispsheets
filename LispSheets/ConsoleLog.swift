@@ -153,7 +153,7 @@ nonisolated struct InputHistory: Equatable {
 }
 
 ///
-/// The errors of a workbook as it is now: of its programs, tables and cells
+/// The errors of a workbook as it is now: those of its programs, and those of each sheet
 ///
 nonisolated struct WorkbookProblems: Equatable, Sendable {
 
@@ -163,26 +163,51 @@ nonisolated struct WorkbookProblems: Equatable, Sendable {
     case cell(CellPosition, SheetID)
   }
 
-  nonisolated struct Problem: Equatable, Sendable {
+  nonisolated struct Problem: Identifiable, Equatable, Sendable {
     let source: Source
-    /// E.g. `Budget.C10`
-    let title: String
+    /// E.g. `C10`
+    let origin: String
     let message: String
+
+    var id: Source {
+      return self.source
+    }
   }
 
-  /// The console does not show more errors than this.
-  static let limit = 100
+  /// The errors of a sheet, or of the programs and libraries of the workbook
+  nonisolated struct Group: Identifiable, Equatable, Sendable {
+    /// More errors are only counted.
+    static let limit = 100
 
-  /// The first errors
-  private(set) var problems: [Problem] = []
+    /// Nil for the workbook
+    let id: SheetID?
+    let name: String
+    private(set) var problems: [Problem] = []
+    private(set) var count = 0
+
+    init(id: SheetID?, name: String) {
+      self.id = id
+      self.name = name
+    }
+
+    mutating func add(_ source: Source, _ origin: String, _ message: String) {
+      self.count += 1
+      if self.problems.count < Group.limit {
+        self.problems.append(Problem(source: source, origin: origin, message: message))
+      }
+    }
+  }
+
+  private(set) var groups: [Group] = []
 
   /// The number of all errors
-  private(set) var count = 0
+  var count: Int {
+    return self.groups.reduce(0) { $0 + $1.count }
+  }
 
-  mutating func add(_ source: Source, _ title: String, _ message: String) {
-    self.count += 1
-    if self.problems.count < WorkbookProblems.limit {
-      self.problems.append(Problem(source: source, title: title, message: message))
+  mutating func add(_ group: Group) {
+    if group.count > 0 {
+      self.groups.append(group)
     }
   }
 }

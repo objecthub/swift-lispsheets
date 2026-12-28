@@ -2105,22 +2105,32 @@ final class WorkbookModel {
 
   private func updateProblems() {
     var problems = WorkbookProblems()
+    var shared = WorkbookProblems.Group(id: nil, name: String(localized: "Workbook"))
     for part in self.workbook.programParts {
+      if case .sheetInitializer = part {
+        continue
+      }
       if let error = self.error(of: part) {
-        problems.add(.code(part), self.workbook.title(of: part), error)
+        shared.add(.code(part), self.workbook.title(of: part), error)
       }
     }
+    problems.add(shared)
     for sheet in self.workbook.sheets {
+      var group = WorkbookProblems.Group(id: sheet.id, name: sheet.name)
+      if let error = self.error(of: .sheetInitializer(sheet.id)) {
+        group.add(.code(.sheetInitializer(sheet.id)), String(localized: "Initializer"), error)
+      }
       for table in sheet.tables {
         let state = self.tableState(table.id)
         if let error = state.error ?? state.invariantError {
-          problems.add(.table(table.id, sheet.id), sheet.name + "." + table.name, error)
+          group.add(.table(table.id, sheet.id), String(localized: "Table \(table.name)"), error)
         }
       }
       let failed = (self.states[sheet.id] ?? [:]).filter { $0.value.error != nil }
       for (pos, state) in failed.sorted(by: { $0.key < $1.key }) {
-        problems.add(.cell(pos, sheet.id), sheet.name + "." + pos.description, state.error ?? "")
+        group.add(.cell(pos, sheet.id), pos.description, state.error ?? "")
       }
+      problems.add(group)
     }
     if problems != self.problems {
       self.problems = problems

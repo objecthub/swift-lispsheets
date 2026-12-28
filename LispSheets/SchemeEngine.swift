@@ -23,6 +23,12 @@ nonisolated final class Console: ContextDelegate, @unchecked Sendable {
   /// What was printed since the last call of `takeUnread`
   private var unread = ""
 
+  /// Did the last output end with a line break?
+  private var endsLine = true
+
+  /// Does the next output start a new line in `unread`?
+  private var startsLine = false
+
   /// What was printed
   var output: String {
     return self.lock.withLock { self.text }
@@ -31,7 +37,14 @@ nonisolated final class Console: ContextDelegate, @unchecked Sendable {
   func print(_ str: String) {
     self.lock.withLock {
       Console.append(str, to: &self.text)
+      if self.startsLine && !str.isEmpty {
+        self.startsLine = false
+        if !self.endsLine {
+          Console.append("\n", to: &self.unread)
+        }
+      }
       Console.append(str, to: &self.unread)
+      self.endsLine = str.isEmpty ? self.endsLine : str.hasSuffix("\n")
     }
   }
 
@@ -40,6 +53,12 @@ nonisolated final class Console: ContextDelegate, @unchecked Sendable {
     if text.utf8.count > 2 * Console.limit {
       text = "…" + String(decoding: text.utf8.suffix(Console.limit), as: UTF8.self)
     }
+  }
+
+  /// Has to be called before a program starts, so that `takeUnread` returns its output in lines of
+  /// its own.
+  func startLine() {
+    self.lock.withLock { self.startsLine = true }
   }
 
   /// Returns what was printed since the last call.

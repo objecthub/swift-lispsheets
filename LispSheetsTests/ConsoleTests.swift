@@ -175,13 +175,44 @@ struct ConsoleTests {
                                          initializer: "(car 1)")
     #expect(model.problems.count == 0)
     model.findsProblems = true
-    #expect(model.problems.problems.map(\.title) == ["Workbook Initializer", "Data.A1", "Data.B2"])
+    #expect(model.problems.count == 3)
+    #expect(model.problems.groups.map(\.name) == ["Workbook", "Data"])
+    #expect(model.problems.groups.map { $0.problems.map(\.origin) } ==
+              [["Workbook Initializer"], ["A1", "B2"]])
     let sheet = model.workbook.sheets[0].id
     let pos = try #require(CellPosition("B2"))
-    #expect(model.problems.problems.last?.source == .cell(pos, sheet))
+    #expect(model.problems.groups.last?.problems.last?.source == .cell(pos, sheet))
     try model.setCell("1", at: pos, sheet: sheet)
     await model.waitUntilIdle()
     #expect(model.problems.count == 2)
+  }
+
+  @Test func countsMoreProblemsThanItShows() {
+    var group = WorkbookProblems.Group(id: nil, name: "Workbook")
+    var problems = WorkbookProblems()
+    problems.add(group)
+    #expect(problems.groups.isEmpty)
+    for row in 0...WorkbookProblems.Group.limit {
+      group.add(.cell(CellPosition(column: 0, row: row), SheetID()), "", "")
+    }
+    problems.add(group)
+    #expect(problems.count == WorkbookProblems.Group.limit + 1)
+    #expect(problems.groups[0].problems.count == WorkbookProblems.Group.limit)
+  }
+
+  @Test func programsPrintInTheirOwnLines() {
+    let console = Console()
+    console.startLine()
+    console.print("a")
+    console.print("b")
+    #expect(console.takeUnread() == "ab")
+    console.startLine()
+    console.startLine()
+    console.print("c\n")
+    console.startLine()
+    console.print("d")
+    #expect(console.takeUnread() == "\nc\nd")
+    #expect(console.output == "abc\nd")
   }
 
   // MARK: - Code

@@ -7,17 +7,26 @@
 import SwiftUI
 
 ///
-/// What the user is typing into the console. It stays when the console is hidden.
+/// What the user has chosen and typed in the console. It stays when the console is hidden.
 ///
 @Observable
 final class ConsoleInput {
+
+  enum Page {
+    /// What programs have printed and expressions have returned, in the order of time
+    case output
+    /// The errors that the workbook has now
+    case errors
+  }
+
+  var page = Page.output
   var text = ""
   var history = InputHistory()
 }
 
 ///
-/// The console below the main view. It shows the errors of the workbook, what programs have
-/// printed, and the values of the expressions that the user types.
+/// The console of a workbook, below the main view. One page shows what programs have printed, and
+/// the values of the expressions that the user types, the other one the errors of the workbook.
 ///
 struct ConsoleView: View {
   let model: WorkbookModel
@@ -30,16 +39,17 @@ struct ConsoleView: View {
   /// Returns false if the expression cannot run now. It then stays in its field.
   let run: (String) -> Bool
 
-  /// Changes when the user wants to see the errors
-  @State private var showsErrors = 0
-
   var body: some View {
     VStack(spacing: 0) {
       self.header
       Divider()
-      ConsoleText(problems: self.model.problems, log: self.model.log,
-                  showsErrors: self.showsErrors, open: self.open)
-      self.inputField
+      switch self.input.page {
+        case .output:
+          ConsoleText(log: self.model.log)
+          self.inputField
+        case .errors:
+          ProblemList(problems: self.model.problems, open: self.open)
+      }
     }
     .background(Color(nsColor: .textBackgroundColor))
     .onAppear {
@@ -52,36 +62,32 @@ struct ConsoleView: View {
 
   private var header: some View {
     let count = self.model.problems.count
-    return HStack(spacing: 10) {
+    return HStack(spacing: 12) {
       Text("Console")
         .fontWeight(.semibold)
-      if let sheetName = self.sheetName {
-        Text(verbatim: sheetName)
-          .foregroundStyle(.secondary)
-          .lineLimit(1)
-          .help("Expressions run in this sheet")
+      Picker("Page", selection: Bindable(self.input).page) {
+        Text("Output").tag(ConsoleInput.Page.output)
+        Text(count == 0 ? "Errors" : "Errors (\(count))").tag(ConsoleInput.Page.errors)
       }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      .controlSize(.small)
+      .fixedSize()
       Spacer()
-      if count > 0 {
-        Button {
-          self.showsErrors += 1
-        } label: {
-          Label(count == 1 ? "1 error" : "\(count) errors", systemImage: "exclamationmark.triangle")
+      if self.input.page == .output {
+        Button("Clear") {
+          self.model.clearLog()
         }
-        .foregroundStyle(.red)
-        .help("Show the errors of the workbook")
+        .buttonStyle(.borderless)
+        .disabled(self.model.log.entries.isEmpty)
+        .help("Remove the output")
       }
-      Button("Clear") {
-        self.model.clearLog()
-      }
-      .disabled(self.model.log.entries.isEmpty)
-      .help("Remove everything except for the errors of the workbook")
     }
-    .buttonStyle(.borderless)
     .font(.callout)
     .padding(.horizontal, 12)
-    .frame(height: 30)
-    .background(.bar)
+    .frame(height: 32)
+    // A light gray, and in dark mode a gray that is lighter than the text below
+    .background(Color.primary.opacity(0.06))
   }
 
   private var inputField: some View {
@@ -115,6 +121,9 @@ struct ConsoleView: View {
     .padding(.horizontal, 12)
     .padding(.vertical, 7)
     .disabled(!self.isEditable || self.sheetName == nil)
+    .help(Text(verbatim: self.sheetName.map {
+      String(localized: "Expressions run in the sheet “\($0)”.")
+    } ?? ""))
   }
 
   private func submit() {
@@ -162,14 +171,92 @@ struct ConsoleBorder: View {
 }
 
 ///
-/// The text of the console: the errors, followed by the log. It is a text view of AppKit, in which
-/// the user can select several lines, and which only has to add new text.
+/// The errors of a workbook, by sheet. A click shows where an error comes from.
+///
+private struct ProblemList: View {
+  let problems: WorkbookProblems
+  let open: (WorkbookProblems.Source) -> Void
+
+  var body: some View {
+    if self.problems.groups.isEmpty {
+      Text("No Errors")
+        .foregroundStyle(.secondary)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    } else {
+      ScrollView {
+        LazyVStack(alignment: .leading, spacing: 2) {
+          ForEach(self.problems.groups) { group in
+            Text(verbatim: group.name)
+              .font(.callout.weight(.semibold))
+              .padding(.horizontal, 12)
+              .padding(.top, 8)
+              .accessibilityAddTraits(.isHeader)
+            ForEach(group.problems) { problem in
+              ProblemRow(problem: problem) {
+                self.open(problem.source)
+              }
+            }
+            if group.count > group.problems.count {
+              Text("\(group.count - group.problems.count) more errors")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 12)
+            }
+          }
+        }
+        .padding(.bottom, 8)
+      }
+    }
+  }
+}
+
+///
+/// An error: where it comes from, with the message below
+///
+private struct ProblemRow: View {
+  let problem: WorkbookProblems.Problem
+  let open: () -> Void
+
+  @State private var isHovered = false
+
+  var body: some View {
+    Button(action: self.open) {
+      VStack(alignment: .leading, spacing: 1) {
+        Text(verbatim: self.problem.origin)
+          .font(.callout)
+          .foregroundStyle(.secondary)
+        Text(verbatim: self.problem.message)
+          .font(.system(size: 12, design: .monospaced))
+          .foregroundStyle(.red)
+          .multilineTextAlignment(.leading)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .padding(.horizontal, 6)
+      .padding(.vertical, 3)
+      .background(Color.primary.opacity(self.isHovered ? 0.06 : 0), in: .rect(cornerRadius: 5))
+      .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.horizontal, 6)
+    .onHover { isHovered in
+      self.isHovered = isHovered
+    }
+    .help("Show where this error comes from")
+    .contextMenu {
+      Button("Copy Message") {
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(self.problem.message, forType: .string)
+      }
+    }
+  }
+}
+
+///
+/// The output in the order of time. It is a text view of AppKit, in which the user can select
+/// several lines, and which only has to add new text.
 ///
 private struct ConsoleText: NSViewRepresentable {
-  let problems: WorkbookProblems
   let log: ConsoleLog
-  let showsErrors: Int
-  let open: (WorkbookProblems.Source) -> Void
 
   func makeNSView(context: Context) -> NSScrollView {
     let scrollView = NSTextView.scrollableTextView()
@@ -179,12 +266,8 @@ private struct ConsoleText: NSViewRepresentable {
       view.usesFindBar = true
       view.drawsBackground = false
       view.textContainerInset = NSSize(width: 7, height: 6)
-      view.linkTextAttributes = [.foregroundColor: NSColor.systemRed,
-                                 .underlineStyle: NSUnderlineStyle.single.rawValue,
-                                 .cursor: NSCursor.pointingHand]
-      view.delegate = context.coordinator
-      view.setAccessibilityLabel(String(localized: "Console"))
-      self.update(view, context.coordinator)
+      view.setAccessibilityLabel(String(localized: "Output"))
+      context.coordinator.update(view, self.log)
     }
     scrollView.drawsBackground = false
     return scrollView
@@ -192,16 +275,7 @@ private struct ConsoleText: NSViewRepresentable {
 
   func updateNSView(_ scrollView: NSScrollView, context: Context) {
     if let view = scrollView.documentView as? NSTextView {
-      self.update(view, context.coordinator)
-    }
-  }
-
-  private func update(_ view: NSTextView, _ coordinator: Coordinator) {
-    coordinator.open = self.open
-    coordinator.update(view, self.problems, self.log)
-    if coordinator.showsErrors != self.showsErrors {
-      coordinator.showsErrors = self.showsErrors
-      view.scrollToBeginningOfDocument(nil)
+      context.coordinator.update(view, self.log)
     }
   }
 
@@ -209,37 +283,25 @@ private struct ConsoleText: NSViewRepresentable {
     return Coordinator()
   }
 
-  final class Coordinator: NSObject, NSTextViewDelegate {
-    var open: (WorkbookProblems.Source) -> Void = { _ in }
-    var showsErrors = 0
-
-    private var problems = WorkbookProblems()
-    /// The length of the errors at the start of the text
-    private var problemsLength = 0
+  final class Coordinator {
     /// The visible entries of the log, with their lengths
     private var entries: [(id: Int, length: Int)] = []
 
     private static let font = NSFont.monospacedSystemFont(ofSize: 12, weight: .regular)
 
-    func update(_ view: NSTextView, _ problems: WorkbookProblems, _ log: ConsoleLog) {
+    func update(_ view: NSTextView, _ log: ConsoleLog) {
       guard let storage = view.textStorage,
-            problems != self.problems || self.entries.last?.id != log.entries.last?.id ||
+            self.entries.last?.id != log.entries.last?.id ||
               self.entries.count != log.entries.count else {
         return
       }
       var scrolls = view.visibleRect.maxY >= view.bounds.maxY - 20
       storage.beginEditing()
-      if problems != self.problems {
-        let text = Coordinator.text(of: problems)
-        storage.replaceCharacters(in: NSRange(location: 0, length: self.problemsLength), with: text)
-        self.problems = problems
-        self.problemsLength = text.length
-      }
       // Entries are only dropped at the start and added at the end
       let first = log.entries.first?.id
       let dropped = self.entries.firstIndex { $0.id == first } ?? self.entries.count
       let length = self.entries[..<dropped].reduce(0) { $0 + $1.length }
-      storage.deleteCharacters(in: NSRange(location: self.problemsLength, length: length))
+      storage.deleteCharacters(in: NSRange(location: 0, length: length))
       self.entries.removeFirst(dropped)
       for entry in log.entries.dropFirst(self.entries.count) {
         let text = NSAttributedString(string: entry.text, attributes: [
@@ -269,34 +331,6 @@ private struct ConsoleText: NSViewRepresentable {
         case .error:
           return .systemRed
       }
-    }
-
-    private static func text(of problems: WorkbookProblems) -> NSAttributedString {
-      let result = NSMutableAttributedString()
-      let attributes: [NSAttributedString.Key: Any] =
-        [.font: Coordinator.font, .foregroundColor: NSColor.systemRed]
-      for (index, problem) in problems.problems.enumerated() {
-        var link = attributes
-        // Links are strings or URLs
-        link[.link] = String(index)
-        result.append(NSAttributedString(string: problem.title, attributes: link))
-        result.append(NSAttributedString(string: "  " + problem.message + "\n",
-                                         attributes: attributes))
-      }
-      if problems.count > problems.problems.count {
-        let more = String(localized: "\(problems.count - problems.problems.count) more errors")
-        result.append(NSAttributedString(string: more + "\n", attributes: attributes))
-      }
-      return result
-    }
-
-    func textView(_ textView: NSTextView, clickedOnLink link: Any, at index: Int) -> Bool {
-      guard let index = (link as? String).flatMap({ Int($0) }),
-            self.problems.problems.indices.contains(index) else {
-        return false
-      }
-      self.open(self.problems.problems[index].source)
-      return true
     }
   }
 }

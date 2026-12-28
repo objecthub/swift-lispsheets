@@ -457,7 +457,9 @@ struct WorkbookView: View {
     // The input exists only after the next update of the views
     Task {
       if shows {
-        self.requestFocus(.console)
+        if self.consoleInput.page == .output {
+          self.requestFocus(.console)
+        }
       } else if self.showsSheet && self.focus == nil {
         self.requestFocus(.grid)
       }
@@ -484,7 +486,7 @@ struct WorkbookView: View {
     }
   }
 
-  /// Runs an expression of the console in the sheet that was visible last.
+  /// Runs an expression of the console in the sheet of the visible item, or in the last sheet.
   private func run(_ input: String) -> Bool {
     guard self.commit(), let sheet = self.sheet else {
       return false

@@ -326,6 +326,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     defer {
       self.scope = nil
     }
+    self.engine.console.startLine()
     let evaluation = self.engine.evaluate(program.source, syntax: program.syntax, in: env,
                                           sheet: sheet)
     return evaluation.error != nil && job.isCancelled ? stopped : evaluation

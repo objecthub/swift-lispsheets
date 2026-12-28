@@ -541,18 +541,22 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   indented: in Scheme from the open bracket, in CS from its line. Undo is the one of the document,
   in steps of what was typed until the user paused. An interpreter of its own analyzes the code, so
   that this works while programs run; it never runs code.
-- **Console.** It is below the main view and ends at the inspector. The toolbar and the menu View
-  show and hide it.
-  - It starts with the errors that the workbook has now: of programs, tables and cells. A click
-    shows the place. Then follow what programs have printed, and the expressions with their values.
-    Running the programs again keeps this text.
-  - An expression is in Scheme syntax, or in CS syntax after `=`. It runs in the sheet that was
-    visible last, in its environment, so its definitions stay until the programs run again. It can
-    change the workbook like a command: in one undo step, and not at all if it fails.
-  - The up and down arrow keys bring back earlier expressions.
+- **Console.** A workbook has one console. It is below the main view and ends at the inspector. The
+  toolbar and the menu View show and hide it. It has two pages:
+  - **Output** is in the order of time: what programs have printed, and the expressions with their
+    values and errors. Running the programs again keeps this text.
+  - **Errors** are those that the workbook has now, by sheet: of initializers, tables and cells, and
+    before them those of the programs and libraries of the workbook. The origin is above the
+    message, and a click shows the place.
+- **Expressions in the console** are in Scheme syntax, or in CS syntax after `=`. They run in the
+  environment of the visible sheet, or of the sheet whose initializer or table is visible. Otherwise,
+  it is the last one of these. Definitions stay until the programs run again. An expression can
+  change the workbook like a command: in one undo step, and not at all if it fails. The up and down
+  arrow keys bring back earlier expressions.
 - **Back and Forward** go through the items that the main view has shown. Deleted ones are left out.
   If the visible item is deleted, the last sheet appears, and Undo brings the item back.
-- **Commands** run with the sheet that was visible last, also while a table or a program is visible.
+- **Commands** run in the same sheet as expressions of the console, also while a table or a program
+  is visible.
 - **Menu bar.** The commands of the toolbar are in the menus Insert, View and Programs, too.
 
 The inspector is the one of SwiftUI, outside of the `NavigationSplitView`, so that it has the full

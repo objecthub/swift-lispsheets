@@ -20,6 +20,16 @@ nonisolated enum WorkbookItem: Hashable, Sendable {
     }
     return nil
   }
+
+  /// The sheet to which the item belongs, or nil if it belongs to the workbook
+  var sheet: SheetID? {
+    switch self {
+      case .sheet(let id), .table(_, let id), .code(.sheetInitializer(let id)):
+        return id
+      case .code, .asset:
+        return nil
+    }
+  }
 }
 
 ///
@@ -33,7 +43,8 @@ nonisolated struct WorkbookNavigation: Equatable {
   /// What the user has opened last. The workbook may not contain it any more.
   private(set) var item: WorkbookItem? = nil
 
-  /// The sheet that was visible last. Commands run with this sheet.
+  /// The sheet of the visible item, or of the last one that belonged to a sheet. Commands and
+  /// expressions of the console run in this sheet.
   private(set) var sheet: SheetID? = nil
 
   private var previous: [WorkbookItem] = []
@@ -90,9 +101,7 @@ nonisolated struct WorkbookNavigation: Equatable {
 
   private mutating func show(_ item: WorkbookItem) {
     self.item = item
-    if case .sheet(let id) = item {
-      self.sheet = id
-    }
+    self.sheet = item.sheet ?? self.sheet
   }
 }
 
