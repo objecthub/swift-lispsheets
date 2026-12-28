@@ -13,8 +13,8 @@ nonisolated extension WorkbookSheet {
 
   /// Moves the cells, sizes, styles and tables of the sheet. The formulas are not changed
   /// here, since finding their references needs the interpreter. A table disappears together
-  /// with the row of its column names.
-  mutating func apply(_ change: CSSheetChange) {
+  /// with the row of its column names. Cells that are inserted into a merged one belong to it.
+  mutating func apply(_ change: CSSheetChange, workbookStyle: CellStyle = CellStyle()) {
     self.cells = change.moved(self.cells)
     if change.affectsRows {
       self.layout.rowHeights = change.moved(self.layout.rowHeights)
@@ -25,6 +25,7 @@ nonisolated extension WorkbookSheet {
       self.layout.frozenColumns = change.adjusted(count: self.layout.frozenColumns)
       self.styles.columns = change.moved(self.styles.columns)
     }
+    self.moveMergedAreas(change, workbookStyle: workbookStyle)
     self.tables = self.tables.compactMap { table in
       guard case .region(let area) = table.source else {
         return table
@@ -40,6 +41,25 @@ nonisolated extension WorkbookSheet {
       return table
     }
   }
+
+  private mutating func moveMergedAreas(_ change: CSSheetChange, workbookStyle: CellStyle) {
+    let old = self.layout.mergedAreas.areas
+    self.layout.mergedAreas = MergedAreas()
+    for area in old {
+      guard let moved = CSArea(columns: area.columns, rows: area.rows).adjusted(for: change) else {
+        continue
+      }
+      let new = CellArea(columns: moved.columns, rows: moved.rows)
+      // It can have only one cell now
+      if self.layout.mergedAreas.insert(new) &&
+          (new.columns.count > area.columns.count || new.rows.count > area.rows.count) {
+        let indices = change.affectsRows ? new.rows : new.columns
+        self.setLook(ofInserted: (change.index..<(change.index + change.count))
+                       .clamped(to: indices.lowerBound..<(indices.upperBound + 1)),
+                     affectsRows: change.affectsRows, inMerged: new, workbookStyle: workbookStyle)
+      }
+    }
+  }
 }
 
 nonisolated extension Workbook {
@@ -51,7 +71,7 @@ nonisolated extension Workbook {
                       sources: [SheetID: [CellPosition: String]]) {
     for index in self.sheets.indices {
       if self.sheets[index].id == id {
-        self.sheets[index].apply(change)
+        self.sheets[index].apply(change, workbookStyle: self.settings.style)
       }
       for (pos, source) in sources[self.sheets[index].id] ?? [:] {
         if case .formula(_, let syntax) = self.sheets[index].cells[pos]?.content {

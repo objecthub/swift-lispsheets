@@ -15,6 +15,20 @@ nonisolated struct CellMove: Hashable, Sendable {
   let columns: Int
   let rows: Int
 
+  init(source: SheetID, area: StyleArea, target: SheetID, columns: Int, rows: Int) {
+    self.source = source
+    self.area = area
+    self.target = target
+    self.columns = columns
+    self.rows = rows
+  }
+
+  /// Moves a single cell within its sheet, e.g. into the first one of cells that are merged.
+  init(movingContentAt source: CellPosition, to target: CellPosition, ofSheet sheet: SheetID) {
+    self.init(source: sheet, area: StyleArea(source), target: sheet,
+              columns: target.column - source.column, rows: target.row - source.row)
+  }
+
   /// Were all cells moved to which `reference` refers? Otherwise, it stays as it is.
   func contains(_ reference: CSReference) -> Bool {
     func contains(_ indices: ClosedRange<Int>?, _ first: Int?, _ last: Int?) -> Bool {
@@ -50,10 +64,11 @@ nonisolated struct CellMove: Hashable, Sendable {
 nonisolated extension CSFormula {
 
   /// Returns the source of the formula after cells were moved from the sheet called `source` to the
-  /// one called `target`, or nil if it stays the same. `sheet` is the name of the sheet to which
-  /// the formula belongs, and `newSheet` differs from it if the formula itself was moved to another
-  /// sheet. Then, its other references need the name of the old sheet.
-  func source(after move: CellMove,
+  /// one called `target`, or nil if it stays the same. All of `moves` happen at once. `sheet` is
+  /// the name of the sheet to which the formula belongs, and `newSheet` differs from it if the
+  /// formula itself was moved to another sheet. Then, its other references need the name of the old
+  /// sheet.
+  func source(after moves: [CellMove],
               from source: String,
               to target: String,
               sheet: String,
@@ -69,9 +84,9 @@ nonisolated extension CSFormula {
       guard !ref.reference.isInvalid, let name = ref.inCurrentSheet ? sheet : ref.sheetName else {
         continue
       }
-      let isMoved = name == source && move.contains(ref.reference)
-      let newName = isMoved ? target : name
-      let reference = isMoved ? move.moved(ref.reference) : ref.reference
+      let move = name == source ? moves.first { $0.contains(ref.reference) } : nil
+      let newName = move == nil ? name : target
+      let reference = move?.moved(ref.reference) ?? ref.reference
       var start = ref.offset
       var text = reference.text
       if newName != (ref.inCurrentSheet ? newSheet : name) {
@@ -84,7 +99,7 @@ nonisolated extension CSFormula {
         }
         let isBarred = start > 0 && scalars[start - 1] == "|"
         text = CSFormula.qualified(text, newName, self.syntax, isBarred: isBarred)
-      } else if !isMoved {
+      } else if move == nil {
         continue
       }
       result.append(contentsOf: scalars[offset..<start])

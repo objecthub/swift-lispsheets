@@ -73,6 +73,7 @@ nonisolated struct CellClip: Hashable, Sendable {
     self.area = area
     self.sheet = WorkbookSheet(name: sheet.name)
     self.sheet.cells = sheet.cells.filter { area.contains($0.key) }
+    self.sheet.layout.mergedAreas = sheet.layout.mergedAreas.inside(area)
     for (pos, cell) in self.sheet.cells {
       if case .formula = cell.content {
         switch result(pos) {
@@ -227,12 +228,13 @@ nonisolated extension CellClip {
 nonisolated extension WorkbookSheet {
 
   /// Pastes copied cells. `relocate` returns the content of a cell that is copied by a number of
-  /// columns and rows.
+  /// columns and rows. Throws a `MergedCellError` if a merged cell is in the way.
   mutating func paste(_ clip: CellClip,
                       _ part: CellClip.Part,
                       to target: CellClip.Target,
                       workbookStyle: CellStyle,
-                      relocate: (CellContent, _ columns: Int, _ rows: Int) -> CellContent) {
+                      relocate: (CellContent, _ columns: Int, _ rows: Int) -> CellContent) throws {
+    try self.pasteMergedAreas(clip, part, to: target)
     if let columns = clip.area.columns, let rows = clip.area.rows {
       for rowOffset in target.rowOffsets {
         for columnOffset in target.columnOffsets {
@@ -251,6 +253,9 @@ nonisolated extension WorkbookSheet {
             }
           }
         }
+      }
+      if part.includesStyles, let area = self.mergedArea(filledBy: target) {
+        self.spreadLook(ofMerged: area, workbookStyle: workbookStyle)
       }
       return
     }
@@ -331,6 +336,7 @@ nonisolated extension WorkbookSheet {
       self.setContent(nil, at: pos)
     }
     self.changeStyles(in: area) { $0 = CellStyle() }
+    self.layout.mergedAreas.remove(self.layout.mergedAreas.inside(area))
   }
 
   mutating func setContent(_ content: CellContent?, at pos: CellPosition) {
@@ -341,10 +347,10 @@ nonisolated extension WorkbookSheet {
 
   /// Gives a cell the style with which it looks like the copied cell, although the defaults may be
   /// different here. `own` is the style of the copied cell itself.
-  private mutating func setLook(_ look: CellStyle,
-                                own: CellStyle?,
-                                at pos: CellPosition,
-                                _ workbookStyle: CellStyle) {
+  mutating func setLook(_ look: CellStyle,
+                        own: CellStyle?,
+                        at pos: CellPosition,
+                        _ workbookStyle: CellStyle) {
     var defaults = workbookStyle
     for style in [self.styles.sheet, self.styles.columns[pos.column], self.styles.rows[pos.row]] {
       if let style {

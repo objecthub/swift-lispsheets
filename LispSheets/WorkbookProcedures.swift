@@ -61,6 +61,10 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("range-set!", self.rangeSet))
     self.define(Procedure("range-clear!", self.rangeClear))
     self.define(Procedure("range-fill!", self.rangeFill))
+    self.define(Procedure("range-merge!", self.rangeMerge))
+    self.define(Procedure("range-unmerge!", self.rangeUnmerge))
+    self.define(Procedure("merged-ranges", self.mergedRanges))
+    self.define(Procedure("cell-merged-range", self.cellMergedRange))
     self.define(Procedure("rows-insert!", self.rowsInsert))
     self.define(Procedure("rows-delete!", self.rowsDelete))
     self.define(Procedure("columns-insert!", self.columnsInsert))
@@ -412,12 +416,66 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     let run = try self.writingRun()
     let area = try self.area(sheet, range)
     let content = try self.content(value)
+    let merged = try run.content(of: area.sheet).layout.mergedAreas
     var contents: [CellPosition: CellContent?] = [:]
-    for pos in try self.cells(of: area, range) {
+    for pos in try self.cells(of: area, range) where !merged.isCovered(pos) {
       contents.updateValue(content, forKey: pos)
     }
     try run.setContents(contents, of: area.sheet)
     return .void
+  }
+
+  // MARK: - Merged cells
+
+  private func rangeMerge(_ sheet: Expr, _ range: Expr, _ direction: Expr?) throws -> Expr {
+    let run = try self.writingRun()
+    let area = try self.area(sheet, range)
+    let mergeDirection: MergeDirection
+    switch direction.map({ self.name($0) ?? "" }) ?? "all" {
+      case "all":
+        mergeDirection = .all
+      case "horizontal":
+        mergeDirection = .horizontal
+      case "vertical":
+        mergeDirection = .vertical
+      default:
+        throw self.failure("$0 is not a direction; use all, horizontal or vertical",
+                           direction ?? .false)
+    }
+    // This throws an error if the range has no end or too many cells
+    _ = try self.cells(of: area, range)
+    guard let cells = area.cells, cells.columns.upperBound <= CellPosition.maxColumn,
+          mergeDirection.applies(to: cells) else {
+      throw self.failure("$0 has no cells that could be merged in this way", range)
+    }
+    try run.merge(cells, mergeDirection, of: area.sheet)
+    return .void
+  }
+
+  /// Splits all merged cells to which cells of the range belong.
+  private func rangeUnmerge(_ sheet: Expr, _ range: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let area = try self.area(sheet, range)
+    try run.change(area.sheet) { content in
+      content.layout.mergedAreas.remove(content.layout.mergedAreas.touching(
+        StyleArea(columns: area.columns, rows: area.rows)))
+    }
+    return .void
+  }
+
+  /// Returns the names of the ranges, e.g. `("A1:D1")`.
+  private func mergedRanges(_ sheet: Expr) throws -> Expr {
+    return .makeList(Exprs(try self.documentSheet(sheet).layout.mergedAreas.areas.map {
+      .makeString($0.description)
+    }))
+  }
+
+  /// Returns the name of a range, or `#f` if the cell is not merged.
+  private func cellMergedRange(_ sheet: Expr, _ cell: Expr) throws -> Expr {
+    let (engineSheet, pos) = try self.cell(sheet, cell)
+    return try self.documentSheet(.object(engineSheet)).layout.mergedAreas[pos].map {
+      .makeString($0.description)
+    } ?? .false
   }
 
   // MARK: - Rows and columns

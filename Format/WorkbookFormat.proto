@@ -79,6 +79,8 @@ message Sheet {
   repeated Style cell_styles = 11;
   repeated Row rows = 12;
   repeated Table tables = 13;
+  // The merged cells, e.g. A1:D1. The areas do not overlap.
+  repeated string merged_areas = 14;
 }
 
 message ColumnWidth {

@@ -151,6 +151,15 @@ nonisolated final class WorkbookRun {
   func setContents(_ contents: [CellPosition: CellContent?], of sheet: EngineSheet) throws {
     var changed: Set<CellPosition> = []
     try self.change(sheet) { content in
+      if !content.layout.mergedAreas.isEmpty {
+        for (pos, new) in contents where new != nil {
+          if let area = content.layout.mergedAreas[pos], area.first != pos {
+            throw RuntimeError.custom("error", "the cell $0 belongs to the merged cell $1 and " +
+                                        "cannot have content of its own",
+                                      [.makeString(pos.description), .makeString(area.description)])
+          }
+        }
+      }
       for (pos, new) in contents {
         var cell = content.cells[pos] ?? Cell()
         if cell.content != new {
@@ -175,6 +184,48 @@ nonisolated final class WorkbookRun {
         try content.changeStyle(at: pos, change)
       }
     }
+  }
+
+  /// Merges cells like the user can do it. The first content of each new merged cell stays and gets
+  /// into its first cell; formulas that refer to it follow. All other contents are deleted.
+  func merge(_ area: CellArea, _ direction: MergeDirection, of sheet: EngineSheet) throws {
+    let style = self.workbook.settings.style
+    let plan = MergePlan(area, direction, in: try self.content(of: sheet))
+    try self.change(sheet) { $0.split(for: plan) }
+    if !plan.moved.isEmpty {
+      self.flush()
+      let moves = plan.moves(ofSheet: sheet.id)
+      for (id, sources) in self.engine.sources(after: moves) where !sources.isEmpty {
+        guard let other = self.engine.sheet(id) else {
+          continue
+        }
+        let cells = try self.content(of: other).cells
+        var formulas: [CellPosition: CellContent?] = [:]
+        for (pos, source) in sources {
+          if case .formula(_, let syntax) = cells[pos]?.content {
+            formulas.updateValue(.formula(source, syntax: syntax), forKey: pos)
+          }
+        }
+        try self.setContents(formulas, of: other)
+      }
+      let cells = try self.content(of: sheet).cells
+      var contents: [CellPosition: CellContent?] = [:]
+      for (source, target) in plan.moved {
+        contents.updateValue(cells[source]?.content, forKey: target)
+      }
+      try self.change(sheet) { content in
+        for (source, target) in plan.moved {
+          content.copyLook(from: source, to: target, workbookStyle: style)
+        }
+      }
+      try self.setContents(contents, of: sheet)
+    }
+    var emptied: [CellPosition: CellContent?] = [:]
+    for pos in plan.emptied {
+      emptied.updateValue(nil, forKey: pos)
+    }
+    try self.setContents(emptied, of: sheet)
+    try self.change(sheet) { $0.merge(plan, workbookStyle: style) }
   }
 
   /// Inserts or deletes rows or columns. Formulas follow the moved cells.

@@ -82,6 +82,7 @@ final class WorkbookModel {
     case folderInItself
     case assetOfOtherWorkbook
     case cutNeedsPaste
+    case cannotMerge
     case assetInUse(String, String)
 
     var errorDescription: String? {
@@ -124,6 +125,8 @@ final class WorkbookModel {
         case .noResult(let pos):
           return "The formula that was copied from \(pos) has no result that a cell can contain, " +
             "or it was not computed yet."
+        case .cannotMerge:
+          return "Whole columns and rows cannot be merged."
         case .noFormatting:
           return "What you copied in another app has no formatting that could be pasted."
         case .imageIsNoValue:
@@ -922,7 +925,7 @@ final class WorkbookModel {
       if part == .values, let pos = clip.withoutResult.min() {
         throw ModelError.noResult(pos)
       }
-      let target = try clip.target(in: selection)
+      let target = try self.target(of: clip, in: selection, ofSheet: id)
       try await self.whenFree {
         try self.paste(clip, part, to: target, ofSheet: id)
       }
@@ -931,7 +934,7 @@ final class WorkbookModel {
     guard part == .all else {
       throw ModelError.cutNeedsPaste
     }
-    let target = try clip.target(in: selection, repeats: false)
+    let target = try self.target(of: clip, in: selection, ofSheet: id, repeats: false)
     try await self.whenFree {
       // Meanwhile, the cells can have been moved or pasted
       if self.cut == cut {
@@ -939,6 +942,18 @@ final class WorkbookModel {
       }
     }
     return target.area
+  }
+
+  /// Returns where to paste a clip. A single cell fills a merged one instead of replacing it.
+  private func target(of clip: CellClip,
+                      in selection: StyleArea,
+                      ofSheet id: SheetID,
+                      repeats: Bool = true) throws -> CellClip.Target {
+    if clip.area.count == 1, let area = self.workbook[sheet: id]?.layout.mergedAreas
+      .inside(selection).areas.first, StyleArea(area) == selection {
+      return try clip.target(in: StyleArea(area.first), repeats: repeats)
+    }
+    return try clip.target(in: selection, repeats: repeats)
   }
 
   /// Pastes text from another app (see `CellClip.init(text:)`). The styles of the cells stay.
@@ -954,7 +969,7 @@ final class WorkbookModel {
     guard let clip = CellClip(text: text) else {
       return selection
     }
-    let target = try clip.target(in: selection)
+    let target = try self.target(of: clip, in: selection, ofSheet: id)
     try await self.whenFree {
       try self.paste(clip, .formulas, to: target, ofSheet: id, relocates: false)
     }
@@ -978,7 +993,7 @@ final class WorkbookModel {
     guard let clip = CellClip(images: images) else {
       return selection
     }
-    let target = try clip.target(in: selection)
+    let target = try self.target(of: clip, in: selection, ofSheet: id)
     try await self.whenFree {
       try self.paste(clip, .formulas, to: target, ofSheet: id, relocates: false)
     }
@@ -996,8 +1011,9 @@ final class WorkbookModel {
     let engine = self.engine?.sheet(id)
     var workbook = self.workbook
     let names = part == .all || part == .formulas ? self.add(clip.assets, to: &workbook) : [:]
-    workbook.sheets[index].paste(clip, part, to: target,
-                                 workbookStyle: workbook.settings.style) { content, columns, rows in
+    let style = workbook.settings.style
+    try workbook.sheets[index].paste(clip, part, to: target,
+                                     workbookStyle: style) { content, columns, rows in
       let content = AssetReference.renaming(names, in: content)
       return relocates ? engine?.relocated(content, columns: columns, rows: rows) ?? content :
         content
@@ -1074,7 +1090,22 @@ final class WorkbookModel {
       return
     }
     var workbook = self.workbook
-    for (id, sources) in engine.sources(after: move) {
+    WorkbookModel.setSources(engine.sources(after: [move]), in: &workbook)
+    let clip = self.clip(of: workbook.sheets[from], cut.area)
+    workbook.sheets[from].removeCells(in: cut.area)
+    let style = workbook.settings.style
+    try workbook.sheets[to].paste(clip, .all, to: target,
+                                  workbookStyle: style) { content, _, _ in content }
+    if from == to {
+      workbook.sheets[from].moveTables(move)
+    }
+    self.commitPaste(workbook, "Move Cells", edited: [(cut.sheet, cut.area), (id, target.area)])
+  }
+
+  /// Changes formulas whose references follow moved cells.
+  private static func setSources(_ sources: [SheetID: [CellPosition: String]],
+                                 in workbook: inout Workbook) {
+    for (id, sources) in sources {
       if let index = workbook.sheets.firstIndex(where: { $0.id == id }) {
         for (pos, source) in sources {
           if case .formula(_, let syntax) = workbook.sheets[index].cells[pos]?.content {
@@ -1083,14 +1114,6 @@ final class WorkbookModel {
         }
       }
     }
-    let clip = self.clip(of: workbook.sheets[from], cut.area)
-    workbook.sheets[from].removeCells(in: cut.area)
-    workbook.sheets[to].paste(clip, .all, to: target,
-                              workbookStyle: workbook.settings.style) { content, _, _ in content }
-    if from == to {
-      workbook.sheets[from].moveTables(move)
-    }
-    self.commitPaste(workbook, "Move Cells", edited: [(cut.sheet, cut.area), (id, target.area)])
   }
 
   /// `edited` tells in which cells the user has changed the content. Formulas elsewhere can only
@@ -1115,6 +1138,81 @@ final class WorkbookModel {
     let revision = self.revision
     let edit = contents.isEmpty ? nil : Edit(contents, actionName: actionName, previous: revision)
     self.change(actionName, to: Revision(workbook: workbook, states: self.states), edit: edit)
+  }
+
+  // MARK: - Merging cells
+
+  /// What the user has to confirm before cells are merged
+  nonisolated struct Merge: Hashable, Sendable {
+    let sheet: SheetID
+    let area: StyleArea
+    let direction: MergeDirection
+    /// The cell whose content stays, or nil if there are several new merged cells
+    let kept: CellPosition?
+    /// The number of cells that lose their content
+    let clearedCount: Int
+  }
+
+  /// Returns what gets lost if the cells in `area` are merged, or nil if nothing does.
+  func lossOfMerging(_ area: StyleArea,
+                     _ direction: MergeDirection = .all,
+                     ofSheet id: SheetID) -> Merge? {
+    guard let sheet = self.workbook[sheet: id], let columns = area.columns,
+          let rows = area.rows else {
+      return nil
+    }
+    let plan = MergePlan(CellArea(columns: columns, rows: rows), direction, in: sheet)
+    return plan.lostCount == 0 ? nil :
+      Merge(sheet: id, area: area, direction: direction,
+            kept: plan.areas.count == 1 ? plan.kept.first : nil, clearedCount: plan.lostCount)
+  }
+
+  /// Merges the cells in `area` as one undo step. The first content of each new merged cell stays
+  /// and gets into its first cell; formulas that refer to it follow. All other contents are
+  /// deleted. This is an edit, so it can call change handlers. It waits until the engine is free.
+  func mergeCells(in area: StyleArea,
+                  _ direction: MergeDirection = .all,
+                  ofSheet id: SheetID) async throws {
+    try self.checkSize(of: area)
+    try await self.whenFree {
+      let index = try self.index(of: id)
+      try self.checkUndamaged(.sheet(id))
+      guard let columns = area.columns, let rows = area.rows else {
+        throw ModelError.cannotMerge
+      }
+      var workbook = self.workbook
+      let style = workbook.settings.style
+      let plan = MergePlan(CellArea(columns: columns, rows: rows), direction,
+                           in: workbook.sheets[index])
+      try self.checkSize(of: StyleArea(plan.area))
+      workbook.sheets[index].split(for: plan)
+      if !plan.moved.isEmpty {
+        for sheet in workbook.sheets {
+          try self.checkUndamaged(.sheet(sheet.id))
+        }
+        guard let engine = self.engine else {
+          throw ModelError.notLoaded
+        }
+        WorkbookModel.setSources(engine.sources(after: plan.moves(ofSheet: id)), in: &workbook)
+        for (source, target) in plan.moved {
+          let content = workbook.sheets[index].cells[source]?.content
+          workbook.sheets[index].copyLook(from: source, to: target, workbookStyle: style)
+          workbook.sheets[index].setContent(content, at: target)
+        }
+      }
+      for pos in plan.emptied {
+        workbook.sheets[index].setContent(nil, at: pos)
+      }
+      workbook.sheets[index].merge(plan, workbookStyle: style)
+      self.commitPaste(workbook, "Merge Cells", edited: [(id, StyleArea(plan.area))])
+    }
+  }
+
+  /// Splits the merged cells that belong to `area`. Their contents stay in the first cells.
+  func unmergeCells(in area: StyleArea, ofSheet id: SheetID) throws {
+    try self.changeFormat(ofSheet: id, "Unmerge Cells") { content, _ in
+      content.layout.mergedAreas.remove(content.layout.mergedAreas.starting(in: area))
+    }
   }
 
   // MARK: - Styles and sizes

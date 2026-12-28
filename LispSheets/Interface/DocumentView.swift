@@ -148,6 +148,8 @@ struct WorkbookView: View {
   @State private var showsHandler = false
 
   @State private var error: String? = nil
+  /// Cells that are merged if the user confirms it
+  @State private var merge: WorkbookModel.Merge? = nil
   #if os(iOS)
   @State private var panel: Panel? = nil
   @Environment(\.horizontalSizeClass) private var sizeClass
@@ -172,6 +174,12 @@ struct WorkbookView: View {
         }
       }
     } : nil)
+    .focusedSceneValue(\.mergeMenu, self.mergeMenu)
+    .confirmsMerging(self.$merge) { merge in
+      self.perform {
+        try await self.model.mergeCells(in: merge.area, merge.direction, ofSheet: merge.sheet)
+      }
+    }
     .toolbar {
       #if os(iOS)
       ToolbarItemGroup {
@@ -263,6 +271,18 @@ struct WorkbookView: View {
     }
     .sheet(isPresented: self.$reviewsCode) {
       CodeReview(model: self.model)
+    }
+  }
+
+  /// The commands for the selected cells in the menu Format
+  private var mergeMenu: MergeMenu? {
+    guard self.isEditable && self.showsSheet, let sheet = self.sheet else {
+      return nil
+    }
+    let selection = self.selection(sheet)
+    return MergeMenu(directions: selection.mergeDirections,
+                     canUnmerge: selection.canUnmerge(sheet.layout.mergedAreas)) {
+      self.perform($0)
     }
   }
 
@@ -441,7 +461,9 @@ struct WorkbookView: View {
         case .sheet, .asset, nil:
           if let sheet = self.sheet {
             FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
-                       focus: self.$focus, isEditable: self.isEditable) {}
+                       focus: self.$focus, isEditable: self.isEditable, commit: {
+              self.commit()
+            }, close: {})
               // The material of the inspector is visible instead
               .scrollContentBackground(.hidden)
           } else {
@@ -919,9 +941,11 @@ struct WorkbookView: View {
       case .format:
         if let sheet = self.sheet {
           FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
-                     focus: self.$focus, isEditable: self.isEditable) {
+                     focus: self.$focus, isEditable: self.isEditable, commit: {
+            self.commit()
+          }, close: {
             self.panel = nil
-          }
+          })
         } else {
           ContentUnavailableView("No Sheets", systemImage: "tablecells")
         }
@@ -984,7 +1008,9 @@ struct WorkbookView: View {
   }
 
   private func selection(_ sheet: SheetSnapshot) -> GridSelection {
-    return self.cellInput.selections[sheet.id] ?? GridSelection(CellPosition(column: 0, row: 0))
+    let selection = self.cellInput.selections[sheet.id] ??
+      GridSelection(CellPosition(column: 0, row: 0))
+    return selection.adjusted(to: sheet.layout.mergedAreas)
   }
 
   private func formulaBar(_ sheet: SheetSnapshot) -> some View {
@@ -1269,7 +1295,7 @@ struct WorkbookView: View {
       return true
     }
     #endif
-    return self.namesSheet || self.reviewsCode || self.error != nil ||
+    return self.namesSheet || self.reviewsCode || self.error != nil || self.merge != nil ||
       self.model.commandError != nil
   }
 
@@ -1304,7 +1330,8 @@ struct WorkbookView: View {
     }
     let selection = self.selection(sheet)
     self.cellInput.selections[sheet.id] =
-      extends ? selection.extended(columns, rows) : selection.moved(columns, rows)
+      extends ? selection.extended(columns, rows, in: sheet.layout.mergedAreas) :
+      selection.moved(columns, rows)
   }
 
   private func clear(_ sheet: SheetSnapshot) {
@@ -1334,7 +1361,7 @@ struct WorkbookView: View {
           } else {
             clip = try self.model.copyCells(in: area, ofSheet: sheet.id)
           }
-          let images = area.count != 1 ? [] :
+          let images = !self.selection(sheet).isSingleCell ? [] :
             self.model.imageFiles(at: self.selection(sheet).active, sheet: sheet.id)
           try CellClipboard.write(clip, text: self.text(of: clip, sheet), images: images)
         } catch {
@@ -1365,6 +1392,21 @@ struct WorkbookView: View {
       case .clear:
         if self.isEditable {
           self.clear(sheet)
+        }
+      case .merge(let direction):
+        if self.isEditable && self.selection(sheet).mergeDirections.contains(direction) {
+          self.merge = self.model.lossOfMerging(area, direction, ofSheet: sheet.id)
+          if self.merge == nil {
+            self.perform {
+              try await self.model.mergeCells(in: area, direction, ofSheet: sheet.id)
+            }
+          }
+        }
+      case .unmerge:
+        if self.isEditable {
+          self.perform {
+            try self.model.unmergeCells(in: area, ofSheet: sheet.id)
+          }
         }
       case .selectAll:
         self.cellInput.selections[sheet.id] = GridSelection(self.selection(sheet).active, .sheet)
@@ -1479,6 +1521,7 @@ struct WorkbookView: View {
     }, drop: { providers, pos in
       if self.commit() {
         self.cellInput.selections[sheet.id] = GridSelection(pos)
+        let pos = self.selection(sheet).active
         if let asset = DroppedItems.asset(providers) {
           self.perform {
             if let asset = try await asset.value?.checked(for: self.model) {

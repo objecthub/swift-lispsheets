@@ -744,13 +744,14 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   }
 
   /// Returns the new sources of the formulas that change when the user moves cells. Unlike `apply`,
-  /// this changes nothing.
-  func sources(after move: CellMove) -> [SheetID: [CellPosition: String]] {
-    guard let source = self.sheet(move.source), let target = self.sheet(move.target) else {
+  /// this changes nothing. All moves happen at once and have the same two sheets.
+  func sources(after moves: [CellMove]) -> [SheetID: [CellPosition: String]] {
+    guard let move = moves.first, let source = self.sheet(move.source),
+          let target = self.sheet(move.target) else {
       return [:]
     }
     return Dictionary(uniqueKeysWithValues: self.sheets.map {
-      ($0.id, $0.sources(after: move, from: source.name, to: target.name))
+      ($0.id, $0.sources(after: moves, from: source.name, to: target.name))
     })
   }
 }
