@@ -6,6 +6,7 @@
 import Foundation
 import Testing
 import LispKit
+import LispKitCS
 @testable import LispSheets
 
 /// Tests of sorting rows, for the user and for programs
