@@ -108,7 +108,7 @@ A style is an association list. A hash table works, too.
 | `color`, `background` | A color, see below |
 | `align` | `left`, `center` or `right` |
 | `valign` | `top`, `middle` or `bottom` |
-| `format` | `number`, `percent`, `scientific`, `currency` or `date`; or a list with one of these and its properties `decimals`, `grouping`, `currency` and `pattern`, e.g. `(number (decimals . 2) (grouping . #t))`, `(currency (currency . "CHF"))` or `(date (pattern . "dd.MM.yyyy"))` |
+| `format` | `number`, `percent`, `scientific`, `currency`, `date` or `checkbox`; or a list with one of these and its properties `decimals`, `grouping`, `currency` and `pattern`, e.g. `(number (decimals . 2) (grouping . #t))`, `(currency (currency . "CHF"))` or `(date (pattern . "dd.MM.yyyy"))` |
 | `borders` | A list with `top`, `left`, `bottom`, `right` or `all`, and for each `#t` or a list with `color` and `width`, e.g. `((top . #t) (bottom . ((color . "#C00000") (width . 2))))`. A border with the width 0 hides that of a default. Two neighbors share the border between them, so changing it in one cell also changes it in the other |
 
 A color is a string with hexadecimal digits, `"#RRGGBB"` or `"#RRGGBBAA"`, where `#` can be left out, or

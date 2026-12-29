@@ -75,8 +75,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   nobody can change; formulas and programs get copies of their own. So the document and the
   engine can share it. Values become protocol buffers only when the document is saved. What
   cannot be stored, e.g. a procedure or an image, is the result of a formula.
-- **Typed input.** `=` starts a formula in LispKit CS and `@=` one in Scheme syntax. `@` starts
-  any other value in Scheme syntax: `@sym`, `@3/7`, `@(1 2 3)`. `'` starts text.
+- **Typed input.** Numbers, booleans, characters and dates are typed as in LispKit CS: `42`, `4/5`,
+  `#t`, `#\a`, `#date[2026-12-25]`. `=` starts a formula in LispKit CS and `@=` one in Scheme
+  syntax. `@` starts any other value in Scheme syntax: `@sym`, `@(1 2 3)`. `'` starts text.
 - **New versions of the format.** `Format/WorkbookFormat.proto` lists the rules for changes.
   Content that a version of the app does not know is kept when it saves the document.
 - **Undo.** Undo changes the document at once, and the engine follows when it is free. Changes of

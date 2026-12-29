@@ -363,7 +363,8 @@ struct FormatView: View {
       self.picker("Format", kind, options: [
         (nil, String(localized: "Default")), (.number, String(localized: "Number")),
         (.percent, String(localized: "Percent")), (.scientific, String(localized: "Scientific")),
-        (.currency, String(localized: "Currency")), (.date, String(localized: "Date"))
+        (.currency, String(localized: "Currency")), (.date, String(localized: "Date")),
+        (.checkbox, String(localized: "Checkbox"))
       ]) { kind in
         self.changeKind(kind)
       }
@@ -374,7 +375,7 @@ struct FormatView: View {
                       focus: self.$focus) { pattern in
             self.setFormat(format) { $0.pattern = pattern.isEmpty ? nil : pattern }
           }
-        } else {
+        } else if format.kind != .checkbox {
           self.numberDetails(format)
         }
         if let state = self.model.state(of: self.selection.active, sheet: self.sheet.id),
@@ -429,7 +430,7 @@ struct FormatView: View {
     let old = self.activeStyle.format
     let format = kind.map { kind in
       var format = ValueFormat(kind)
-      if kind != .date {
+      if kind != .date && kind != .checkbox {
         format.decimals = old?.decimals
         format.grouping = kind == .scientific ? nil : old?.grouping
       }

@@ -169,6 +169,12 @@ struct WorkbookCodingTests {
     #expect(CellStyle(message).message == message)
   }
 
+  @Test func formatForCheckboxesIsStored() throws {
+    let style = CellStyle(format: ValueFormat(.checkbox))
+    #expect(style.message.format.kind == .checkbox)
+    #expect(CellStyle(try self.reread(style.message)) == style)
+  }
+
   // MARK: - Cells
 
   private func position(_ name: String) throws -> CellPosition {

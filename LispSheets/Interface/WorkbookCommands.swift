@@ -79,6 +79,10 @@ struct WorkbookInsertButtons: View {
       self.perform(.insertButton)
     }
     .disabled(!self.canInsertIntoCells)
+    Button("Checkboxes") {
+      self.perform(.insertCheckboxes)
+    }
+    .disabled(!self.canInsertIntoCells)
   }
 }
 

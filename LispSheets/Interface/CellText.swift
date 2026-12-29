@@ -35,6 +35,8 @@ struct CellText {
   let image: CellImage?
   /// Is the text the title of a button?
   let isButton: Bool
+  /// Shown instead of the text if the cell has the format for checkboxes
+  let checkbox: Bool?
   private let hasError: Bool
   private let style: CellStyle
 
@@ -43,6 +45,7 @@ struct CellText {
     self.hasError = state?.error != nil
     self.image = state?.image
     self.isButton = state?.button != nil && state?.error == nil
+    self.checkbox = style.format?.kind == .checkbox && state?.error == nil ? state?.boolean : nil
     if let value = state?.value, let format = style.format,
        let text = ValueFormatter.shared.text(value, format, locale: locale) {
       self.text = text
@@ -55,6 +58,8 @@ struct CellText {
   var width: Double {
     if let image = self.image {
       return min(image.size.width.rounded(.up) + 2 * CellText.imagePadding, CellText.maxWidth)
+    } else if self.checkbox != nil {
+      return CheckboxFace.size(for: self.style) + 2 * CheckboxFace.padding.width
     }
     let width = self.size(inWidth: .greatestFiniteMagnitude).width
     return min(width.rounded(.up) + 2 * self.horizontalPadding + 2, CellText.maxWidth)
@@ -65,6 +70,8 @@ struct CellText {
     if let image = self.image {
       let space = CGSize(width: width - 2 * CellText.imagePadding, height: .greatestFiniteMagnitude)
       return image.size(fitting: space).height.rounded(.up) + 2 * CellText.imagePadding
+    } else if self.checkbox != nil {
+      return CheckboxFace.size(for: self.style) + 2 * CheckboxFace.padding.height
     }
     let isWrapped = self.style.wrap ?? false
     let width = isWrapped ? max(1, width - 2 * self.horizontalPadding) : .greatestFiniteMagnitude

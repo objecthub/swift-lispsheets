@@ -110,8 +110,9 @@ struct SelectionSummary: View {
     let settings = self.model.workbook.settings
     let format = self.model.workbook[sheet: self.sheet]?
       .effectiveStyle(at: self.selection.first, workbookStyle: settings.style).format
-    return ValueFormatter.shared.shortText(number, format?.kind == .date ? nil : format,
-                                           locale: settings.locale)
+    // Formats that are not for numbers
+    let isOther = format?.kind == .date || format?.kind == .checkbox
+    return ValueFormatter.shared.shortText(number, isOther ? nil : format, locale: settings.locale)
   }
 }
 

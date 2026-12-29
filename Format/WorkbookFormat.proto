@@ -314,6 +314,8 @@ message ValueFormat {
     KIND_SCIENTIFIC = 2;
     KIND_CURRENCY = 3;
     KIND_DATE = 4;
+    // Shows booleans as checkboxes
+    KIND_CHECKBOX = 5;
   }
 
   Kind kind = 1;

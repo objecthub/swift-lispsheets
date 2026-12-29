@@ -410,6 +410,32 @@ struct CellClipTests {
     #expect(column.text { _ in "x" } == "\nx")
   }
 
+  /// Values and results of formulas are copied as the cells show them, also long ones.
+  @Test func otherAppsGetWhatCellsShow() async throws {
+    let long = (1...500).map { String($0) }
+    let model = try await self.makeModel([
+      "A1": "@(1 (hello world) 2)", "A2": "=[1, [2, 3]]", "A3": "#\\a", "A4": "true", "A5": "4/5",
+      "A6": "@(" + long.joined(separator: " ") + ")", "A7": "=A6", "A8": "@=A6",
+      "A9": "'" + String(repeating: "x", count: 2000)
+    ])
+    let id = model.workbook.sheets[0].id
+    func copied(_ name: String) throws -> String {
+      return model.text(of: try model.copyCells(in: self.area(name), ofSheet: id), sheet: id)
+    }
+    #expect(try copied("A1") == "[1, [hello, world], 2]")
+    #expect(try copied("A2") == "[1, [2, 3]]")
+    #expect(try copied("A3") == "a")
+    #expect(try copied("A4") == "true")
+    #expect(try copied("A5") == "4/5")
+    #expect(try copied("A6") == "[" + long.joined(separator: ", ") + "]")
+    #expect(try copied("A7") == copied("A6"))
+    #expect(try copied("A8") == "(" + long.joined(separator: " ") + ")")
+    #expect(try copied("A9").count == 2000)
+    for name in ["A1", "A2", "A3", "A4", "A5"] {
+      #expect(try copied(name) == self.text(name, model))
+    }
+  }
+
   @Test func clipsSurviveTheClipboard() async throws {
     let model = try await self.makeModel(["A1": "1.50", "B1": "=A1 * 2", "C1": "=1 / \"a\"",
                                           "A2": "@(1 2 3)"]) {

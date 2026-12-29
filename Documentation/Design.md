@@ -27,6 +27,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Console for expressions and errors | Implemented on macOS |
 | [Buttons in sheets](#buttons-in-sheets) | Implemented |
+| [Checkboxes in sheets](#checkboxes-in-sheets) | Implemented |
 | Change handlers, listing and removing commands | Implemented |
 | [Reading, writing](#programs-and-asset-files) and locking assets | Implemented |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
@@ -204,12 +205,30 @@ beginning of the value. Strings and what the user typed can have any length.
 | `x y z` | The string `x y z` |
 | `"x y z"` | A string that includes the quotes |
 | `'123`, `'@home` | Always a string: `123`, `@home` |
-| `12`, `1.50`, `true` | A number or a boolean |
+| `12`, `1.50`, `-4/5`, `#xFF`, `2i` | A number. Fractions are exact |
+| `true`, `FALSE`, `#t`, `#false` | A boolean |
+| `#\a` | A character |
+| `#date[2026-12-25]` | A date-time, as in LispKit CS |
 | `2026-12-25` | A date-time, midnight in the current time zone |
 | `=sum(B2:B9)` | A formula in LispKit CS |
 | `@=(sum B2:B9)` | A formula in LispKit syntax |
-| `@sym`, `@3/7`, `@(1 2 3)`, `@"x y z"` | The value of any LispKit expression, which is read and not evaluated |
+| `@sym`, `@(1 2 3)`, `@"x y z"` | The value of any LispKit expression, which is read and not evaluated |
 | `@ =`, `@\|=\|` | The symbol `=`, since `@=` starts a formula |
+
+**Atomic literals.** If the whole input is a single number, boolean, character or date literal of
+LispKit CS, the cell gets its value. Numbers can have a sign, and `true` and `false` can be written
+in any case. Everything else is text, for example `4 / 5`, `1/2/2026`, `5/0`, `0x1F` and `#hello`.
+Text such as `#b10000`, which could also be a color, is a number, since every literal means the same
+as in LispKit CS. There are two exceptions: `"x y z"` is text with its quotes, and `'sym` is the text
+`sym`. Lists, vectors and maps are no atomic literals, so they need a prefix: `@(1 2)` or
+`=[1, 2]`. The same rules apply to table parameters, pasted text and `cell-input-set!`. Importing CSV
+files has rules of its own.
+
+**Text that looks like a value.** A small triangle in the upper left corner marks a cell with text
+that would be another value without an apostrophe, such as `'4/5` or `'true`. These cells can come
+from other apps, programs or older versions, in which `4/5` was text. Convert to Value in the menu of
+the cells replaces the text of all selected cells by the values, as one undo step. Formulas get no
+mark.
 
 **Images and drawings.** LispKit cannot serialize them, so a formula computes them. When the user
 pastes, drops or inserts an image, the app stores the file in the assets and enters a formula that
@@ -240,7 +259,7 @@ sheet, column and row with the cell's own style; the later one wins.
 | `bold`, `italic`, `underline`, `strikethrough` | Boolean |
 | `color`, `background` | sRGB with alpha, or absent for the automatic color in light and dark mode |
 | `align`, `valign`, `wrap` | Left, center, right; top, middle, bottom; boolean |
-| `format` | Number and date format: kind, decimals, grouping, currency, date pattern |
+| `format` | Format for numbers, dates and [checkboxes](#checkboxes-in-sheets): kind, decimals, grouping, currency, date pattern |
 | `borders` | Color and width for each edge |
 
 A missing property comes from the less specific styles. A property can also be automatic: then it
@@ -283,8 +302,9 @@ Users select a range and change its style in a panel. Programs can do the same w
 - **Text.** Font, size, bold, italic, underline, strikethrough, color.
 - **Cell.** Background, horizontal and vertical alignment, wrapping, borders (all, outside, inside,
   or single edges, with color and width, and a button that clears all).
-- **Value.** Automatic, number, percent, scientific, currency or date, with decimals, thousands
-  separators, currency and date pattern, and a preview with the active cell.
+- **Value.** Automatic, number, percent, scientific, currency, date or checkbox, with decimals,
+  thousands separators, currency and date pattern, and a preview with the active cell. Checkbox only
+  sets the format; empty cells stay empty.
 - **What it shows.** How the selected cells look, including the defaults of their row, column, sheet
   and workbook. If they differ in a property, it is shown as mixed.
 - **What it changes.** Only the property that the user touches. For cells, this is their own style;
@@ -391,8 +411,9 @@ formula bar and in other text fields, the commands apply to the text.
 - **Whole columns and rows** keep their default style and their width or height. They can only be
   pasted into whole columns or rows, or at a cell in the first row or column. The same applies to a
   whole sheet.
-- **Other apps** get the text that the cells show, separated by tabs. If a single cell with an image
-  is copied, they get the image: as PNG with at most 2048 pixels in each direction, and also the
+- **Other apps** get the text that the cells show, separated by tabs. Lists are written as in
+  LispKit CS, e.g. `[1, [a, b], 2]`, and long texts are complete. If a single cell with an image is
+  copied, they get the image: as PNG with at most 2048 pixels in each direction, and also the
   original file if the formula just loads it.
 - **Other workbooks** get everything, including the assets whose names are in the formulas as
   arguments of `image-asset`, `read-asset` or `asset-path`.
@@ -915,6 +936,37 @@ moved and saved like every formula, and the format of the document has nothing s
   the formula into the active cell.
 - **Copying.** Other apps get the title. "Values only" is not possible, since a cell cannot contain
   a button as a value.
+
+### Checkboxes in sheets
+
+*This section is implemented.*
+
+A checkbox is a format for booleans, not another kind of cell. So formulas and programs work with
+`true` and `false`, e.g. `=count-if(C2:C20, true)` or `=all-true(C2:C20)`.
+
+| Content of a cell with the format `checkbox` | What it shows |
+| --- | --- |
+| A boolean | A checkbox that the user can change |
+| A formula with a boolean as its result | A dimmed checkbox, which the user cannot change |
+| Nothing | Nothing |
+| Anything else, or an error | The same as without the format |
+
+- **Look.** The checkbox is in the center of the cell unless the style aligns it. Its size and color
+  follow the font. Without the format, booleans are shown as `true` and `false`, also in the center.
+- **Clicks.** A click on the box changes it and selects the cell. A click on the rest of the cell
+  only selects it. Option-click, or holding a finger on the box, selects the cell without a change.
+- **Keyboard.** The space bar changes the checkbox in the active cell. If the cell is empty, it gets
+  a checked one. If several cells are selected, all of their checkboxes get the new value of the
+  active one, as one undo step. The Delete key makes cells empty, but they keep the format.
+- **An ordinary edit.** Changing a checkbox is like typing `true` or `false`. It can be undone,
+  formulas are computed again, and change handlers run. It needs no trust. While a program is
+  writing, it is refused, like other edits.
+- **Inserting.** Insert > Checkboxes and the menu of the cells give the selected cells the format, and
+  put unchecked checkboxes into the empty ones, as one undo step. Whole columns and rows only get the
+  format.
+- **Programs.** `(range-style-update! sheet "C2:C20" '((format . checkbox)))` sets the format.
+- **VoiceOver** reads “Checked” or “Unchecked”, and its default action changes the checkbox.
+- **Older versions of the app** show `true` and `false`, and keep the format when they save.
 
 ### Programs and asset files
 

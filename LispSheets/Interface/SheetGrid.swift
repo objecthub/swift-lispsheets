@@ -48,6 +48,9 @@ struct SheetGrid: View {
   /// Called when the user presses the button in a cell
   let press: (CellPosition) -> Void
 
+  /// Called when the user clicks the checkbox in a cell
+  let toggle: (CellPosition) -> Void
+
   /// Called when the user drops files, images or an asset onto a cell
   let drop: ([NSItemProvider], CellPosition) -> Void
 
@@ -68,7 +71,7 @@ struct SheetGrid: View {
   #else
   /// The button that was tapped a moment ago
   @State private var tappedButton: CellPosition? = nil
-  /// When the user has lifted a finger that was held on a button; `distantFuture` until then
+  /// When the user has lifted a finger that was held on a control; `distantFuture` until then
   @State private var holdEnd = Date.distantPast
   @State private var handleDrag: HandleDrag? = nil
   #endif
@@ -372,9 +375,12 @@ struct SheetGrid: View {
     let selection = selection.adjusted(to: self.mergedAreas)
     return CellMenu(isEditable: self.isEditable, hasCut: self.model.cut != nil,
                     mergeDirections: selection.mergeDirections,
-                    canUnmerge: selection.canUnmerge(self.mergedAreas)) { action in
-      self.perform(action, selection)
-    }
+                    canUnmerge: selection.canUnmerge(self.mergedAreas),
+                    hasTextLikeValues: {
+                      self.model.hasTextLikeValues(in: selection, sheet: self.sheet.id)
+                    }, perform: { action in
+                      self.perform(action, selection)
+                    })
   }
 
   // MARK: - Resizing
@@ -666,7 +672,7 @@ struct SheetGrid: View {
       self.select(GridSelection(self.selection.start, kind).extended(to: pos), false)
     } else if kind == .cells && SheetGrid.isSelectingControls {
       self.select(GridSelection(pos), false)
-    } else if kind == .cells && self.useControl(at: pos) {
+    } else if kind == .cells && self.useControl(at: pos, location, viewport) {
       return
     } else {
       let selection = GridSelection(pos, kind)
@@ -687,7 +693,7 @@ struct SheetGrid: View {
 
   // MARK: - Controls in cells
 
-  /// Is the Option key pressed, so that a click selects a cell instead of pressing its button?
+  /// Is the Option key pressed, so that a click selects a cell instead of using its control?
   private static var isSelectingControls: Bool {
     #if os(macOS)
     return NSEvent.modifierFlags.contains(.option)
@@ -705,7 +711,9 @@ struct SheetGrid: View {
 
   /// Handles a click on a cell with a control. Returns false if the click selects the cell, as it
   /// does for a button that cannot be used: the user can then see why in the formula bar.
-  private func useControl(at pos: CellPosition) -> Bool {
+  private func useControl(at pos: CellPosition,
+                          _ location: CGPoint,
+                          _ viewport: GridViewport) -> Bool {
     let pos = self.mergedAreas[pos]?.first ?? pos
     #if os(iOS)
     if self.holdEnd.timeIntervalSinceNow > -0.3 {
@@ -713,6 +721,10 @@ struct SheetGrid: View {
       return true
     }
     #endif
+    if self.isCheckbox(pos, at: location, viewport) {
+      self.toggle(pos)
+      return true
+    }
     switch self.buttonStatus(at: pos) {
       case .ready:
         #if os(iOS)
@@ -729,6 +741,22 @@ struct SheetGrid: View {
       case .unavailable, nil:
         return false
     }
+  }
+
+  /// Is there a checkbox that the user can change at a location in the scrolled content? The rest
+  /// of its cell only selects the cell.
+  private func isCheckbox(_ pos: CellPosition,
+                          at location: CGPoint,
+                          _ viewport: GridViewport) -> Bool {
+    guard self.isEditable,
+          case .value = self.model.checkbox(at: pos, sheet: self.sheet.id) else {
+      return false
+    }
+    let style = self.sheet.value.effectiveStyle(at: pos,
+                                                workbookStyle: self.model.workbook.settings.style)
+    let frame = self.frame(of: pos, viewport.geometry)
+    return CheckboxFace.touchArea(in: frame, style: style)
+      .contains(viewport.point(atContent: location))
   }
 
   private func isPressed(_ pos: CellPosition) -> Bool {
@@ -751,11 +779,12 @@ struct SheetGrid: View {
     }
   }
   #else
-  /// Holding a finger on a button selects its cell.
+  /// Holding a finger on a button or checkbox selects its cell.
   private func holding(_ viewport: GridViewport) -> HoldGesture {
     return HoldGesture { location in
       let pos = viewport.position(atContent: location)
-      if self.buttonStatus(at: self.mergedAreas[pos]?.first ?? pos) != nil {
+      let first = self.mergedAreas[pos]?.first ?? pos
+      if self.buttonStatus(at: first) != nil || self.isCheckbox(first, at: location, viewport) {
         self.holdEnd = .distantFuture
         if !self.selection.contains(pos) {
           self.select(GridSelection(pos), false)
@@ -1071,18 +1100,27 @@ struct SheetGrid: View {
                     _ frame: CGRect,
                     _ settings: WorkbookSettings) -> some View {
     let status = self.buttonStatus(at: pos)
+    let state = self.model.state(of: pos, sheet: self.sheet.id)
+    // Only booleans can be checkboxes, so most cells need no further look
+    let checkbox = state?.boolean == nil ? nil : self.model.checkbox(at: pos, sheet: self.sheet.id)
+    let canToggle = self.isEditable && checkbox != nil && checkbox != .formula
     let view = CellView(name: name,
-                        state: self.model.state(of: pos, sheet: self.sheet.id),
+                        state: state,
                         status: self.model.status(of: pos, sheet: self.sheet.id),
                         style: self.sheet.value.effectiveStyle(at: pos,
                                                                workbookStyle: settings.style),
                         locale: settings.locale,
                         isSelected: self.selection.contains(pos),
-                        isEnabled: status == nil || status == .ready,
+                        isEnabled: checkbox == nil ? status == nil || status == .ready : canToggle,
                         isPressed: self.isPressed(pos))
       .frame(width: frame.width, height: frame.height)
       .offset(x: frame.minX, y: frame.minY)
-    if status == nil {
+    if canToggle {
+      view
+        .accessibilityAction {
+          self.toggle(pos)
+        }
+    } else if status == nil {
       view
     } else {
       view
@@ -1253,7 +1291,7 @@ private struct CellView: View {
   let style: CellStyle
   let locale: String?
   let isSelected: Bool
-  /// Can the user press the button in the cell?
+  /// Can the user use the control in the cell?
   let isEnabled: Bool
   let isPressed: Bool
 
@@ -1273,12 +1311,32 @@ private struct CellView: View {
                                 alignment.horizontal == .trailing ? .trailing : .leading)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
       .background(self.style.background.map { Color($0) } ?? .clear)
+      .overlay(alignment: .topLeading) {
+        if self.state?.looksLikeValue ?? false {
+          TextMarker()
+        }
+      }
       .clipped()
       .accessibilityElement()
       .accessibilityLabel(text.isButton ? text.text : self.name)
-      .accessibilityValue(text.isButton ? self.name :
-                            self.state?.error ?? (text.image != nil ? "Image" : text.text))
+      .accessibilityValue(self.accessibilityValue(text))
       .accessibilityAddTraits(self.isSelected ? [.isButton, .isSelected] : .isButton)
+      .accessibilityAddTraits(text.checkbox != nil ? .isToggle : [])
+  }
+
+  private func accessibilityValue(_ text: CellText) -> String {
+    if text.isButton {
+      return self.name
+    } else if let error = self.state?.error {
+      return error
+    } else if let isOn = text.checkbox {
+      return isOn ? String(localized: "Checked") : String(localized: "Unchecked")
+    } else if text.image != nil {
+      return String(localized: "Image")
+    } else if self.state?.looksLikeValue ?? false {
+      return String(localized: "\(text.text), text")
+    }
+    return text.text
   }
 
   @ViewBuilder
@@ -1296,6 +1354,9 @@ private struct CellView: View {
       ButtonFace(title: Text(verbatim: text.text), alignment: alignment,
                  color: self.state?.button?.color.map { Color($0) }, isEnabled: self.isEnabled,
                  isPressed: self.isPressed)
+    } else if let isOn = text.checkbox {
+      CheckboxFace(isOn: isOn, size: CheckboxFace.size(for: self.style),
+                   isEnabled: self.isEnabled)
     } else {
       self.text(text.text)
         .padding(.horizontal, CellText.padding)
@@ -1339,7 +1400,9 @@ private struct CellView: View {
       case .right:
         horizontal = .trailing
       case nil:
-        horizontal = isImage || self.state?.button != nil ? .center : self.isNumber ? .trailing : .leading
+        // Booleans are in the center with and without a checkbox
+        let isCentered = isImage || self.state?.boolean != nil || self.state?.button != nil
+        horizontal = isCentered ? .center : self.isNumber ? .trailing : .leading
     }
     switch self.style.valign {
       case .top:

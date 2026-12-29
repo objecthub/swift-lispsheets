@@ -254,6 +254,8 @@ nonisolated struct ValueFormat: Hashable, Sendable {
     case scientific
     case currency
     case date
+    /// Shows booleans as checkboxes, which the user can click
+    case checkbox
   }
 
   /// The highest number of decimals

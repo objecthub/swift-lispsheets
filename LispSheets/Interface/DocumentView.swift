@@ -666,15 +666,10 @@ struct WorkbookView: View {
         self.importsImages = self.showsSheet
       case .insertButton:
         self.insertsButton = self.showsSheet
-    }
-  }
-
-  /// Performs a change right away, so that the sidebar never shows the old state again.
-  private func attempt(_ action: () throws -> Void) {
-    do {
-      try action()
-    } catch {
-      self.error = error.localizedDescription
+      case .insertCheckboxes:
+        if self.showsSheet {
+          self.perform(CellAction.insertCheckboxes)
+        }
     }
   }
 
@@ -887,6 +882,25 @@ struct WorkbookView: View {
     }
   }
 
+  /// Changes the checkbox in a cell, and selects the cell.
+  private func toggleCheckbox(at pos: CellPosition, _ sheet: SheetSnapshot) {
+    guard self.commit() else {
+      return
+    }
+    self.cellInput.selections[sheet.id] = GridSelection(pos)
+    if self.focus != .grid || self.cellInput.isFormulaActive {
+      self.requestFocus(.grid)
+    }
+    self.toggleCheckboxes(sheet)
+  }
+
+  /// Changes the checkboxes in the selected cells.
+  private func toggleCheckboxes(_ sheet: SheetSnapshot) {
+    self.attempt {
+      try self.model.toggleCheckboxes(in: self.selection(sheet), sheet: sheet.id)
+    }
+  }
+
   /// The names of the commands that a button in a sheet can run
   private func commandNames(forSheet id: SheetID) -> [String] {
     var names: [String] = []
@@ -995,6 +1009,15 @@ struct WorkbookView: View {
 
   private var isEditable: Bool {
     return self.documentConfiguration?.isEditable ?? true
+  }
+
+  /// Performs a change right away, so that the sidebar never shows the old state again.
+  private func attempt(_ action: () throws -> Void) {
+    do {
+      try action()
+    } catch {
+      self.error = error.localizedDescription
+    }
   }
 
   private func perform(_ action: @escaping () async throws -> Void) {
@@ -1401,7 +1424,8 @@ struct WorkbookView: View {
           }
           let images = !self.selection(sheet).isSingleCell ? [] :
             self.model.imageFiles(at: self.selection(sheet).active, sheet: sheet.id)
-          try CellClipboard.write(clip, text: self.text(of: clip, sheet), images: images)
+          try CellClipboard.write(clip, text: self.model.text(of: clip, sheet: sheet.id),
+                                  images: images)
         } catch {
           self.error = error.localizedDescription
         }
@@ -1429,6 +1453,18 @@ struct WorkbookView: View {
         self.importsImages = self.isEditable
       case .insertButton:
         self.insertsButton = self.isEditable
+      case .insertCheckboxes:
+        if self.isEditable {
+          self.perform {
+            try await self.model.insertCheckboxes(in: area, ofSheet: sheet.id)
+          }
+        }
+      case .convertText:
+        if self.isEditable {
+          self.attempt {
+            try self.model.convertText(in: self.selection(sheet), sheet: sheet.id)
+          }
+        }
       case .clear:
         if self.isEditable {
           self.clear(sheet)
@@ -1473,25 +1509,6 @@ struct WorkbookView: View {
       if self.selection(sheet).styleArea == area {
         self.cellInput.selections[sheet.id] = GridSelection(pasted)
       }
-    }
-  }
-
-  /// Returns what other apps get when cells are copied: the text that the cells show.
-  private func text(of clip: CellClip, _ sheet: SheetSnapshot) -> String {
-    let settings = self.model.workbook.settings
-    return clip.text { pos in
-      let state = self.model.state(of: pos, sheet: sheet.id)
-      if state?.value == nil {
-        // The state has only the beginning of a long text
-        if case .value(let value, _) = clip.sheet.cells[pos]?.content {
-          return value.text
-        } else if let result = clip.results[pos] {
-          return result.string ?? state?.text ?? ""
-        }
-      }
-      let style = sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style)
-      return state?.error != nil ? CellText.error :
-        CellText(state, style: style, locale: settings.locale).text
     }
   }
 
@@ -1560,6 +1577,8 @@ struct WorkbookView: View {
       self.perform(action, selection)
     }, press: { pos in
       self.pressButton(at: pos, sheet: sheet.id)
+    }, toggle: { pos in
+      self.toggleCheckbox(at: pos, sheet)
     }, drop: { providers, pos in
       if self.commit() {
         self.cellInput.selections[sheet.id] = GridSelection(pos)
@@ -1632,6 +1651,13 @@ struct WorkbookView: View {
          let status = self.model.buttonStatus(at: active, sheet: sheet.id) {
         if press.phase == .down && status == .ready {
           self.pressButton(at: active, sheet: sheet.id)
+        }
+        return .handled
+      }
+      if press.characters == " " && self.cellInput.draft == nil,
+         self.model.checkbox(at: active, sheet: sheet.id) != nil {
+        if press.phase == .down {
+          self.toggleCheckboxes(sheet)
         }
         return .handled
       }
