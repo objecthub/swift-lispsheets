@@ -32,8 +32,8 @@ struct GridGeometryTests {
 
   @Test func scrollsToTheSelection() {
     let sheet = WorkbookSheet(name: "Data")
-    let geometry = GridGeometry(sheet, selection: CellPosition(column: 0, row: 0))
-    #expect(geometry.columns.count == 26 && geometry.rows.count == 100)
+    let geometry = GridGeometry(sheet)
+    #expect(geometry.columns.count == 26 && geometry.rows.count == 200)
     let viewport = GridViewport(geometry, visible: CGRect(x: 0, y: 48, width: 200, height: 100))
     #expect(viewport.scrollPoint(toShow: CellPosition(column: 1, row: 3)) == nil)
     #expect(viewport.scrollPoint(toShow: CellPosition(column: 2, row: 1)) ==
@@ -42,8 +42,7 @@ struct GridGeometryTests {
   }
 
   @Test func framesOfSelections() throws {
-    let geometry = GridGeometry(WorkbookSheet(name: "Data"),
-                                selection: CellPosition(column: 0, row: 0))
+    let geometry = GridGeometry(WorkbookSheet(name: "Data"))
     let selection = GridSelection(CellPosition(column: 3, row: 2))
       .extended(to: CellPosition(column: 1, row: 4))
     #expect(geometry.frame(of: selection) == CGRect(x: 96, y: 48, width: 288, height: 72))
@@ -53,12 +52,11 @@ struct GridGeometryTests {
     #expect(geometry.frame(of: sheet) == CGRect(origin: .zero, size: geometry.size))
     #expect(geometry.rows.firstIndex(startingAt: 48) == 2)
     #expect(geometry.rows.firstIndex(startingAt: 49) == 3)
-    #expect(geometry.rows.firstIndex(startingAt: 1_000_000) == 99)
+    #expect(geometry.rows.firstIndex(startingAt: 1_000_000) == 199)
   }
 
   @Test func scrollsToTheMovedEnd() {
-    let geometry = GridGeometry(WorkbookSheet(name: "Data"),
-                                selection: CellPosition(column: 0, row: 0))
+    let geometry = GridGeometry(WorkbookSheet(name: "Data"))
     let viewport = GridViewport(geometry, visible: CGRect(x: 0, y: 48, width: 200, height: 100))
     let cell = GridSelection(CellPosition(column: 0, row: 2))
     let extended = cell.extended(to: CellPosition(column: 2, row: 2))
@@ -73,19 +71,22 @@ struct GridGeometryTests {
     #expect(viewport.scrollPoint(from: cell, to: sheet) == nil)
   }
 
-  @Test func theGridHasRoomAfterTheLastCell() {
+  @Test func theGridEndsWhereTheSheetEnds() {
     var sheet = WorkbookSheet(name: "Data")
-    sheet.cells[CellPosition(column: 30, row: 500)] = Cell(.value(CellValue("x")))
-    let geometry = GridGeometry(sheet, selection: CellPosition(column: 0, row: 600))
-    #expect(geometry.columns.count == 40 && geometry.rows.count == 650)
+    sheet.layout.columnCount = 3
+    sheet.layout.rowCount = 500
+    // The size does not depend on the cells
+    sheet.cells[CellPosition(column: 1, row: 1)] = Cell(.value(CellValue("x")))
+    let geometry = GridGeometry(sheet)
+    #expect(geometry.size == CGSize(width: 3 * 96, height: 500 * 24))
+    #expect(geometry.position(at: CGPoint(x: 5000, y: 50_000)) == CellPosition(column: 2, row: 499))
   }
 
   // MARK: - Frozen columns and rows
 
   /// Two frozen columns and one frozen row, scrolled by 300 and 100 points
   private var frozen: GridViewport {
-    let geometry = GridGeometry(WorkbookSheet(name: "Data"),
-                                selection: CellPosition(column: 0, row: 0))
+    let geometry = GridGeometry(WorkbookSheet(name: "Data"))
     return GridViewport(geometry, visible: CGRect(x: 300, y: 100, width: 600, height: 400),
                         frozenColumns: 2, frozenRows: 1)
   }
@@ -158,7 +159,7 @@ struct GridGeometryTests {
     #expect(try point("A51") == CGPoint(x: 300, y: 1000))
     // The ends of the grid
     #expect(try point("C2") == .zero)
-    #expect(try point("Z100") == CGPoint(x: 26 * 96 - 600, y: 2400 - 400))
+    #expect(try point("Z200") == CGPoint(x: 26 * 96 - 600, y: 4800 - 400))
     // Whole columns and rows keep the other direction
     #expect(try point("M:M") == CGPoint(x: 804, y: 100))
     #expect(try point("51:51") == CGPoint(x: 300, y: 1000))

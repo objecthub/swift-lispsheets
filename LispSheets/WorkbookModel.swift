@@ -70,6 +70,7 @@ final class WorkbookModel {
     case invalidSheetName(String)
     case duplicateSheetName(String)
     case invalidChange
+    case invalidSheetSize
     case damaged(WorkbookBundle.Part)
     case unknownTable
     case invalidTableName(String)
@@ -108,6 +109,10 @@ final class WorkbookModel {
           return "The workbook already has a sheet “\(name)”."
         case .invalidChange:
           return "These rows or columns cannot be changed."
+        case .invalidSheetSize:
+          return "A sheet has at least one column and one row, and at most " +
+            "\(SheetLayout.maxColumnCount.formatted()) columns and " +
+            "\(SheetLayout.maxRowCount.formatted()) rows."
         case .damaged(let part):
           return "The \(part.title) is damaged and cannot be changed."
         case .unknownTable:
@@ -1011,6 +1016,10 @@ final class WorkbookModel {
       for (pos, cell) in cells {
         old[id, default: [:]][pos] = sheet.cells[pos] ?? Cell()
         sheet.cells[pos] = cell.isEmpty ? nil : cell
+        if cell.content != nil {
+          // Meanwhile, a program can have deleted the last rows
+          sheet.layout.grow(toContain: StyleArea(pos))
+        }
       }
       self.workbook.sheets[index] = sheet
       // Only of these cells; a copy of all states would prevent changing them in place
@@ -1502,6 +1511,34 @@ final class WorkbookModel {
     }
   }
 
+  /// Adds columns at the right end of a sheet.
+  func addColumns(_ count: Int, toSheet sheet: SheetID) throws {
+    try self.add(count, isColumns: true, toSheet: sheet)
+  }
+
+  /// Adds rows at the bottom of a sheet.
+  func addRows(_ count: Int, toSheet sheet: SheetID) throws {
+    try self.add(count, isColumns: false, toSheet: sheet)
+  }
+
+  private func add(_ count: Int, isColumns: Bool, toSheet sheet: SheetID) throws {
+    let layout = self.workbook.sheets[try self.index(of: sheet)].layout
+    let free = isColumns ? SheetLayout.maxColumnCount - layout.columnCount :
+      SheetLayout.maxRowCount - layout.rowCount
+    guard count >= 1, count <= free else {
+      throw ModelError.invalidSheetSize
+    }
+    let name = "Add " + (isColumns ? "Column" : "Row") + (count == 1 ? "" : "s")
+    // Nothing has to be computed, since formulas do not depend on the size
+    try self.changeFormat(ofSheet: sheet, name) { content, _ in
+      // This can happen later, when a program has changed the sheet
+      let layout = content.layout
+      content.layout.grow(toContain: isColumns ?
+        StyleArea(columns: 0...(layout.columnCount + count - 1), rows: nil) :
+        StyleArea(columns: nil, rows: 0...(layout.rowCount + count - 1)))
+    }
+  }
+
   private func checkSize(of area: StyleArea) throws {
     if let count = area.count, count > WorkbookProcedures.maxCells {
       throw ModelError.tooManyCells
@@ -1590,6 +1627,9 @@ final class WorkbookModel {
     }
     try await self.whenFree {
       let index = try self.index(of: id)
+      guard self.workbook.sheets[index].layout.permits(change) else {
+        throw ModelError.invalidSheetSize
+      }
       for sheet in self.workbook.sheets {
         try self.checkUndamaged(.sheet(sheet.id))
       }

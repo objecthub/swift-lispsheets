@@ -156,6 +156,8 @@ struct WorkbookView: View {
   #endif
   @State private var importsImages = false
   @State private var insertsButton = false
+  /// The dialog for adding rows or columns
+  @State private var addition: SheetSizeView.Addition? = nil
   @State private var programDraft = ProgramDraft()
   @State private var reviewsCode = false
   @State private var showsProblems = true
@@ -276,6 +278,20 @@ struct WorkbookView: View {
           self.perform {
             try self.model.insertButton(title: title, command: command,
                                         at: self.selection(sheet).active, sheet: sheet.id)
+          }
+        }
+      }
+    }
+    .sheet(item: self.$addition) { addition in
+      if let layout = self.model.snapshot(ofSheet: addition.sheet)?.layout {
+        SheetSizeView(isColumns: addition.isColumns,
+                      count: addition.isColumns ? layout.columnCount : layout.rowCount) { count in
+          self.attempt {
+            if addition.isColumns {
+              try self.model.addColumns(count, toSheet: addition.sheet)
+            } else {
+              try self.model.addRows(count, toSheet: addition.sheet)
+            }
           }
         }
       }
@@ -662,6 +678,10 @@ struct WorkbookView: View {
         self.model.removeLibrary(id)
       case .deleteCode:
         break
+      case .addRows:
+        self.askForSize(isColumns: false)
+      case .addColumns:
+        self.askForSize(isColumns: true)
       case .insertImage:
         self.importsImages = self.showsSheet
       case .insertButton:
@@ -1071,7 +1091,7 @@ struct WorkbookView: View {
   private func selection(_ sheet: SheetSnapshot) -> GridSelection {
     let selection = self.cellInput.selections[sheet.id] ??
       GridSelection(CellPosition(column: 0, row: 0))
-    return selection.adjusted(to: sheet.layout.mergedAreas)
+    return selection.clamped(to: sheet.layout).adjusted(to: sheet.layout.mergedAreas)
   }
 
   private func formulaBar(_ sheet: SheetSnapshot) -> some View {
@@ -1356,7 +1376,8 @@ struct WorkbookView: View {
       return true
     }
     #endif
-    return self.namesSheet || self.insertsButton || self.reviewsCode || self.error != nil ||
+    return self.namesSheet || self.insertsButton || self.addition != nil ||
+      self.reviewsCode || self.error != nil ||
       self.merge != nil || self.model.commandError != nil
   }
 
@@ -1532,6 +1553,13 @@ struct WorkbookView: View {
 
   // MARK: - Grid
 
+  /// Asks how many rows or columns to add to the visible sheet.
+  private func askForSize(isColumns: Bool) {
+    if self.isEditable && self.showsSheet, let sheet = self.sheet {
+      self.addition = SheetSizeView.Addition(sheet: sheet.id, isColumns: isColumns)
+    }
+  }
+
   private func grid(_ sheet: SheetSnapshot) -> some View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
               origins: self.scrollOrigins, jump: self.jumps, isEditable: self.isEditable,
@@ -1555,6 +1583,8 @@ struct WorkbookView: View {
         // The user can have selected something else in the meantime
         if let inserted, self.cellInput.selections[sheet.id] == old {
           self.cellInput.selections[sheet.id] = inserted
+          // They can be behind the old end of the grid, which cannot scroll there yet
+          self.jumps += 1
         }
       }
     }, resize: { kind, sizes in
@@ -1577,6 +1607,10 @@ struct WorkbookView: View {
         }
       } catch {
         self.error = error.localizedDescription
+      }
+    }, add: { kind in
+      if self.commit() {
+        self.askForSize(isColumns: kind == .columns)
       }
     }, perform: { action, selection in
       self.perform(action, selection)

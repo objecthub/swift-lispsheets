@@ -506,6 +506,12 @@ nonisolated extension WorkbookSheet {
     for row in message.rowHeights {
       self.layout.rowHeights[Int(row.row)] = length(row.height)
     }
+    if message.columnCount > 0 {
+      self.layout.columnCount = min(Int(message.columnCount), SheetLayout.maxColumnCount)
+    }
+    if message.rowCount > 0 {
+      self.layout.rowCount = min(Int(message.rowCount), SheetLayout.maxRowCount)
+    }
     self.layout.frozenColumns = Int(message.frozenColumns)
     self.layout.frozenRows = Int(message.frozenRows)
     self.layout.mergedAreas = MergedAreas(message.mergedAreas.compactMap { CellArea($0) })
@@ -518,6 +524,9 @@ nonisolated extension WorkbookSheet {
     }
     let cellStyles = message.cellStyles.map { CellStyle($0) }
     for row in message.rows {
+      guard row.row <= CellPosition.maxRow else {
+        throw FormatError("a cell has an invalid row")
+      }
       for cell in row.cells {
         guard cell.column <= CellPosition.maxColumn else {
           throw FormatError("a cell has an invalid column")
@@ -526,6 +535,8 @@ nonisolated extension WorkbookSheet {
         self.cells[pos] = try Cell(cell, styles: cellStyles)
       }
     }
+    // All contents have to be visible, even if another program has written the file
+    self.growToContent()
     self.tables = try message.tables.map { try TableDefinition($0) }
     self.unknown = UnknownFields(message.withUnknownFields)
   }
@@ -549,6 +560,8 @@ nonisolated extension WorkbookSheet {
     }
     message.frozenColumns = UInt32(self.layout.frozenColumns)
     message.frozenRows = UInt32(self.layout.frozenRows)
+    message.columnCount = UInt32(self.layout.columnCount)
+    message.rowCount = UInt32(self.layout.rowCount)
     message.mergedAreas = self.layout.mergedAreas.areas.map(\.description)
     if let style = self.styles.sheet.messageUnlessEmpty {
       message.style = style

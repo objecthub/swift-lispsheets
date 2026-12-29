@@ -16,6 +16,9 @@ nonisolated struct CellPosition: Hashable, Comparable, Sendable, CustomStringCon
   /// The last column is `ZZZ`, as in LispKitCS
   static let maxColumn = 26 + 26 * 26 + 26 * 26 * 26 - 1
 
+  /// The last row that a sheet can have
+  static let maxRow = (1 << 20) - 1
+
   init(column: Int, row: Int) {
     self.column = column
     self.row = row

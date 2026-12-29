@@ -45,6 +45,9 @@ struct SheetGrid: View {
   /// Called when the user changes the number of the first columns or rows that do not scroll
   let freeze: (GridSelection.Kind, Int) -> Void
 
+  /// Called when the user wants to add columns or rows at the end
+  let add: (GridSelection.Kind) -> Void
+
   /// Called when the user chooses an item of the menu of cells, which are then selected
   let perform: (CellAction, GridSelection) -> Void
 
@@ -87,6 +90,12 @@ struct SheetGrid: View {
 
   private static let headerHeight: CGFloat = 24
 
+  #if os(macOS)
+  private static let addButtonSize = CGSize(width: 36, height: 24)
+  #else
+  private static let addButtonSize = CGSize(width: 44, height: 44)
+  #endif
+
   /// The sheet with the size that the user is changing
   private var resizedSheet: WorkbookSheet {
     var sheet = self.sheet.value
@@ -103,10 +112,9 @@ struct SheetGrid: View {
   /// The visible part of the grid. As many of the frozen columns and rows are fixed as fit.
   private var viewport: GridViewport {
     let sheet = self.sheet.value
-    let geometry = GridGeometry(self.resizedSheet, selection: self.selection.last)
+    let geometry = GridGeometry(self.resizedSheet)
     // Their number must not change during a drag of a border, since this would end the drag
-    let fixed = self.resizing == nil ? geometry :
-      GridGeometry(sheet, selection: self.selection.last)
+    let fixed = self.resizing == nil ? geometry : GridGeometry(sheet)
     return GridViewport(geometry, visible: self.visible,
                         frozenColumns: fixed.columns.frozenCount(sheet.layout.frozenColumns,
                                                                  in: self.visible.width),
@@ -157,8 +165,8 @@ struct SheetGrid: View {
         .overlay(alignment: .topLeading) {
           self.frozenCells(viewport)
         }
-        // The frozen cells have the same background
-        .background(.background)
+        // What is behind the end of the sheet looks different from its cells
+        .background(SheetGrid.outside)
         // It would extend into the safe area, but the headers do not
         .clipped()
       }
@@ -197,7 +205,7 @@ struct SheetGrid: View {
     let jump: Int
   }
 
-  /// Scrolls to the selection after a jump. The grid becomes larger if the selection is behind its
+  /// Scrolls to the selection after a jump. The selected columns or rows can be new ones at the
   /// end, but the scroll view cannot scroll there before it knows the new size. So this is called
   /// again when the size has changed.
   private func scrollAfterJump(_ viewport: GridViewport) {
@@ -251,6 +259,10 @@ struct SheetGrid: View {
             .frame(width: axis.size(of: column), height: SheetGrid.headerHeight)
             .offset(x: axis.offset(of: column) - start)
         }
+        if self.isEditable && columns.upperBound == axis.count - 1 {
+          self.addButton(.columns)
+            .offset(x: axis.length - start)
+        }
         ForEach(columns, id: \.self) { column in
           if self.hasResizeHandle(.columns, column) {
             self.resizeHandle(.columns, column, size: axis.size(of: column))
@@ -294,6 +306,10 @@ struct SheetGrid: View {
             .frame(width: self.rowHeaderWidth, height: axis.size(of: row))
             .offset(y: axis.offset(of: row) - start)
         }
+        if self.isEditable && rows.upperBound == axis.count - 1 {
+          self.addButton(.rows)
+            .offset(y: axis.length - start)
+        }
         ForEach(rows, id: \.self) { row in
           if self.hasResizeHandle(.rows, row) {
             self.resizeHandle(.rows, row, size: axis.size(of: row))
@@ -305,6 +321,28 @@ struct SheetGrid: View {
     }
     .clipped()
     .contentShape(Rectangle())
+  }
+
+  #if os(macOS)
+  private static let outside = Color(nsColor: .underPageBackgroundColor)
+  #else
+  private static let outside = Color(uiColor: .secondarySystemBackground)
+  #endif
+
+  /// The button after the last name for adding columns or rows
+  private func addButton(_ kind: GridSelection.Kind) -> some View {
+    let isColumn = kind == .columns
+    return Button {
+      self.add(kind)
+    } label: {
+      Image(systemName: "plus")
+        .font(.caption.bold())
+    }
+    .buttonStyle(HeaderButtonStyle())
+    .frame(width: isColumn ? SheetGrid.addButtonSize.width : self.rowHeaderWidth,
+           height: isColumn ? SheetGrid.headerHeight : SheetGrid.addButtonSize.height)
+    .help(isColumn ? "Add columns at the end of the sheet" : "Add rows at the end of the sheet")
+    .accessibilityLabel(isColumn ? "Add Columns" : "Add Rows")
   }
 
   private func header(_ name: String,
@@ -333,8 +371,8 @@ struct SheetGrid: View {
             Button(item.title, role: item.change.isInsertion ? nil : .destructive) {
               self.change(item.change, target.inserted(by: item.change))
             }
-            // There is nothing after the last possible column
-            .disabled(!item.change.isValid)
+            // Something has to remain, and the size of a sheet has a limit
+            .disabled(!self.sheet.layout.permits(item.change))
           }
           Divider()
           let frozen = self.frozenCount(selection.kind)
@@ -661,6 +699,10 @@ struct SheetGrid: View {
   private func tap(at location: CGPoint,
                    _ kind: GridSelection.Kind,
                    _ viewport: GridViewport) {
+    let point = kind == .cells ? viewport.point(atContent: location) : viewport.point(at: location)
+    guard SheetGrid.isInside(point, kind, viewport) else {
+      return
+    }
     let pos = self.position(at: location, kind, viewport)
     if SheetGrid.isExtending {
       self.select(GridSelection(self.selection.start, kind).extended(to: pos), false)
@@ -796,6 +838,14 @@ struct SheetGrid: View {
     if !selection.adjusted(to: self.mergedAreas).isEquivalent(to: self.selection) {
       self.select(selection, false)
     }
+  }
+
+  /// Is there a cell at a point of the sheet, or a column or row? Its end can be visible.
+  private static func isInside(_ point: CGPoint,
+                               _ kind: GridSelection.Kind,
+                               _ viewport: GridViewport) -> Bool {
+    let size = viewport.geometry.size
+    return (kind == .rows || point.x < size.width) && (kind == .columns || point.y < size.height)
   }
 
   /// Returns the position for a location in the scrolled content or in the names of the columns or
@@ -987,14 +1037,23 @@ struct SheetGrid: View {
   /// The content of the scroll view. It gets all clicks, drags and drops, also those on frozen
   /// cells, so that the grid can be scrolled everywhere.
   private func content(_ viewport: GridViewport) -> some View {
-    ZStack(alignment: .topLeading) {
+    let size = viewport.geometry.size
+    // After the last cells, there is room next to the buttons for adding columns and rows
+    let room = self.isEditable ? SheetGrid.addButtonSize : .zero
+    return ZStack(alignment: .topLeading) {
       Color.clear
-        .frame(width: viewport.geometry.size.width, height: viewport.geometry.size.height)
+        .frame(width: size.width + room.width, height: size.height + room.height)
+      Rectangle()
+        .fill(.background)
+        .frame(width: size.width, height: size.height)
       self.cells(.cells, viewport)
       #if os(macOS)
       ContextMenuArea { location in
         let pos = viewport.position(at: location)
-        return self.menu(for: self.selection.contains(pos) ? self.selection : GridSelection(pos))
+        // Behind the end of the sheet, the menu is about the selected cells
+        let isSelected = self.selection.contains(pos) ||
+          !SheetGrid.isInside(viewport.point(at: location), .cells, viewport)
+        return self.menu(for: isSelected ? self.selection : GridSelection(pos))
       }
       .frame(width: self.visible.width, height: self.visible.height)
       .offset(x: self.visible.minX, y: self.visible.minY)
@@ -1239,6 +1298,35 @@ private struct ResizeHandle: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .contentShape(Rectangle())
     #endif
+  }
+}
+
+///
+/// A button that looks like a header, and that shows when the pointer is over it and when it is
+/// pressed
+///
+private struct HeaderButtonStyle: ButtonStyle {
+
+  @State private var isHovered = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    let isPressed = configuration.isPressed
+    configuration.label
+      .foregroundStyle(.tint)
+      .opacity(isPressed ? 0.5 : 1)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background {
+        Rectangle()
+          .fill(.primary.opacity(isPressed ? 0.2 : self.isHovered ? 0.08 : 0))
+      }
+      .background(.bar)
+      .border(.separator, width: 0.5)
+      .contentShape(Rectangle())
+      .onHover { isHovered in
+        self.isHovered = isHovered
+      }
+      // It reacts to the click at once, and fades when the button is released
+      .animation(isPressed ? nil : .easeOut(duration: 0.2), value: isPressed)
   }
 }
 

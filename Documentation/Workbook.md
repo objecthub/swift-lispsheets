@@ -88,10 +88,16 @@ range are empty. Setting one of them to a value or a formula is an error; `range
 
 ## Rows and columns
 
+A new sheet has 26 columns and 200 rows. If a program sets, formats or merges cells behind the end, the
+sheet gets the missing columns and rows. It can have at most 18,278 columns and 1,048,576 rows, and at
+least one of each remains.
+
 | Procedure | Description |
 | --- | --- |
 | `(rows-insert! sheet row [count])`, `(columns-insert! sheet column [count])` | Inserts rows or columns before _row_ or _column_. Formulas follow the moved cells |
 | `(rows-delete! sheet row [count])`, `(columns-delete! sheet column [count])` | Deletes rows or columns |
+| `(row-count sheet)`, `(column-count sheet)` | The number of rows or columns of the sheet |
+| `(rows-add! sheet count)`, `(columns-add! sheet count)` | Adds rows at the bottom or columns at the right end |
 | `(column-width sheet column)`, `(row-height sheet row)` | The size in points, or `#f` for the default size |
 | `(column-width-set! sheet column width)`, `(row-height-set! sheet row height)` | Sets the size; `#f` is the default size |
 | `(frozen-columns sheet)`, `(frozen-rows sheet)` | How many of the first columns or rows stay fixed while the others scroll |

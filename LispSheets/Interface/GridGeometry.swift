@@ -110,21 +110,11 @@ nonisolated struct GridGeometry: Hashable, Sendable {
   let columns: Axis
   let rows: Axis
 
-  /// The grid has some empty columns and rows after the last used cell and after `selection`.
-  init(_ sheet: WorkbookSheet, selection: CellPosition) {
-    var last = selection
-    for pos in sheet.cells.keys {
-      last.column = max(last.column, pos.column)
-      last.row = max(last.row, pos.row)
-    }
-    for area in sheet.layout.mergedAreas.areas {
-      last.column = max(last.column, area.columns.upperBound)
-      last.row = max(last.row, area.rows.upperBound)
-    }
-    self.columns = Axis(count: min(max(26, last.column + 10), CellPosition.maxColumn + 1),
+  init(_ sheet: WorkbookSheet) {
+    self.columns = Axis(count: sheet.layout.columnCount,
                         defaultSize: GridGeometry.defaultColumnWidth,
                         sizes: sheet.layout.columnWidths)
-    self.rows = Axis(count: max(100, last.row + 50),
+    self.rows = Axis(count: sheet.layout.rowCount,
                      defaultSize: GridGeometry.defaultRowHeight,
                      sizes: sheet.layout.rowHeights)
   }

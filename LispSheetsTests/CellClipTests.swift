@@ -318,6 +318,25 @@ struct CellClipTests {
             .region(try #require(CellArea("C4:D5"))))
   }
 
+  @Test func pastingBehindTheEndMakesTheSheetLarger() async throws {
+    let model = try await self.makeModel(["A1": "1", "B2": "2"])
+    let id = model.workbook.sheets[0].id
+    let clip = try model.copyCells(in: self.area("A1:B2"), ofSheet: id)
+    try await model.paste(clip, into: self.area("Z200"), ofSheet: id)
+    #expect(try self.input("AA201", model) == "2")
+    #expect(model.workbook.sheets[0].layout.columnCount == 27)
+    #expect(model.workbook.sheets[0].layout.rowCount == 201)
+    try await model.paste(text: "1\n2\n3", into: self.area("A200"), ofSheet: id)
+    #expect(model.workbook.sheets[0].layout.rowCount == 202)
+    // A whole column can come from a larger sheet
+    try model.addSheet(named: "New")
+    let column = try model.copyCells(in: StyleArea(columns: 0...0, rows: nil), ofSheet: id)
+    let new = model.workbook.sheets[1].id
+    try await model.paste(column, into: StyleArea(columns: 1...1, rows: nil), ofSheet: new)
+    #expect(model.workbook.sheets[1].layout.columnCount == 26)
+    #expect(model.workbook.sheets[1].layout.rowCount == 202)
+  }
+
   @Test func theCutEndsWhenCellsMove() async throws {
     let model = try await self.makeModel(["A1": "1", "B5": "=A1"])
     let id = model.workbook.sheets[0].id

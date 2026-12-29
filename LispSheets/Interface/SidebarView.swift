@@ -26,6 +26,9 @@ enum WorkbookAction {
   case addProgram
   case addLibrary
   case deleteCode(WorkbookBundle.Part)
+  /// Adds rows or columns at the end of the visible sheet, after asking for their number.
+  case addRows
+  case addColumns
   case insertImage
   case insertButton
   case insertCheckboxes

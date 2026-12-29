@@ -413,6 +413,10 @@ struct ReorganizingTests {
     #expect(find("q1 data!b:b") == (1, "B:B"))
     #expect(find("Nothing.B3") == (nil, nil))
     #expect(find("Data.Sales") == (nil, nil))
+    // Only cells that the sheet has
+    #expect(find("Z200") == (0, "Z200") && find("AA1") == (nil, nil) && find("A201") == (nil, nil))
+    workbook.sheets[1].layout.rowCount = 500
+    #expect(find("Q1 Data.A201:B500") == (1, "A201:B500") && find("A201") == (nil, nil))
   }
 
   @Test func summarizesCells() async throws {

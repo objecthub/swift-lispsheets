@@ -16,6 +16,7 @@
           range-merge! range-unmerge! merged-ranges cell-merged-range
           ;; Rows and columns
           rows-insert! rows-delete! columns-insert! columns-delete!
+          column-count row-count columns-add! rows-add!
           column-width column-width-set! row-height row-height-set!
           frozen-columns frozen-columns-set! frozen-rows frozen-rows-set!
           ;; Styles

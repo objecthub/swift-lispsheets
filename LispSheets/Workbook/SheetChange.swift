@@ -17,10 +17,12 @@ nonisolated extension WorkbookSheet {
   mutating func apply(_ change: CSSheetChange, workbookStyle: CellStyle = CellStyle()) {
     self.cells = change.moved(self.cells)
     if change.affectsRows {
+      self.layout.rowCount = self.layout.count(after: change)
       self.layout.rowHeights = change.moved(self.layout.rowHeights)
       self.layout.frozenRows = change.adjusted(count: self.layout.frozenRows)
       self.styles.rows = change.moved(self.styles.rows)
     } else {
+      self.layout.columnCount = self.layout.count(after: change)
       self.layout.columnWidths = change.moved(self.layout.columnWidths)
       self.layout.frozenColumns = change.adjusted(count: self.layout.frozenColumns)
       self.styles.columns = change.moved(self.styles.columns)
@@ -84,7 +86,8 @@ nonisolated extension Workbook {
 
 nonisolated extension CSSheetChange {
 
-  /// Can the change be applied to a sheet?
+  /// Can the change be applied to a sheet? This also depends on its size (see
+  /// `SheetLayout.permits`).
   var isValid: Bool {
     return self.index >= 0 && self.count >= 1 &&
       (self.affectsRows || self.index <= CellPosition.maxColumn)

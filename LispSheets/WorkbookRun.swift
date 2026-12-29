@@ -147,7 +147,18 @@ nonisolated final class WorkbookRun {
     try change(&self.workbook.sheets[index])
   }
 
-  /// Sets the contents of cells. Their styles stay.
+  /// Makes a sheet large enough for what the program puts into `area`.
+  static func grow(_ content: inout WorkbookSheet, toContain area: StyleArea) throws {
+    guard area.columns?.upperBound ?? 0 <= CellPosition.maxColumn,
+          area.rows?.upperBound ?? 0 <= CellPosition.maxRow else {
+      throw RuntimeError.custom("error", "a sheet can have at most $0 columns and $1 rows",
+                                [.makeNumber(SheetLayout.maxColumnCount),
+                                 .makeNumber(SheetLayout.maxRowCount)])
+    }
+    content.layout.grow(toContain: area)
+  }
+
+  /// Sets the contents of cells. Their styles stay. The sheet grows if it does not have the cells.
   func setContents(_ contents: [CellPosition: CellContent?], of sheet: EngineSheet) throws {
     var changed: Set<CellPosition> = []
     try self.change(sheet) { content in
@@ -159,6 +170,9 @@ nonisolated final class WorkbookRun {
                                       [.makeString(pos.description), .makeString(area.description)])
           }
         }
+      }
+      for (pos, new) in contents where new != nil {
+        try WorkbookRun.grow(&content, toContain: StyleArea(pos))
       }
       for (pos, new) in contents {
         var cell = content.cells[pos] ?? Cell()
@@ -181,6 +195,7 @@ nonisolated final class WorkbookRun {
                     _ change: (inout CellStyle) throws -> Void) throws {
     try self.change(sheet) { content in
       for pos in positions {
+        try WorkbookRun.grow(&content, toContain: StyleArea(pos))
         try content.changeStyle(at: pos, change)
       }
     }
@@ -191,7 +206,10 @@ nonisolated final class WorkbookRun {
   func merge(_ area: CellArea, _ direction: MergeDirection, of sheet: EngineSheet) throws {
     let style = self.workbook.settings.style
     let plan = MergePlan(area, direction, in: try self.content(of: sheet))
-    try self.change(sheet) { $0.split(for: plan) }
+    try self.change(sheet) { content in
+      try WorkbookRun.grow(&content, toContain: StyleArea(plan.area))
+      content.split(for: plan)
+    }
     if !plan.moved.isEmpty {
       self.flush()
       let moves = plan.moves(ofSheet: sheet.id)
@@ -236,6 +254,12 @@ nonisolated final class WorkbookRun {
     for other in self.workbook.sheets where self.workbook.damagedParts.contains(.sheet(other.id)) {
       throw RuntimeError.custom("error", "the sheet $0 is damaged and cannot be changed",
                                 [.makeString(other.name)])
+    }
+    guard try self.content(of: sheet).layout.permits(change) else {
+      throw RuntimeError.custom("error", "a sheet has at least one column and one row, and at " +
+                                  "most $0 columns and $1 rows",
+                                [.makeNumber(SheetLayout.maxColumnCount),
+                                 .makeNumber(SheetLayout.maxRowCount)])
     }
     self.flush()
     try self.change(sheet) { _ in }

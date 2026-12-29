@@ -495,6 +495,7 @@ struct WorkbookBundleTests {
           Cell(.value(CellValue(row * column)), style: column == 0 ? CellStyle(bold: true) : nil)
       }
     }
+    sheet.growToContent()
     workbook.sheets = [sheet]
     let read = try WorkbookBundle(self.makeBundle(workbook).root).sheet(sheet.id)
     #expect(read == sheet)

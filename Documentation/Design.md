@@ -32,6 +32,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Reading, writing](#programs-and-asset-files) and locking assets | Implemented |
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
 | Fixed columns and rows | Implemented |
+| Sheets with a fixed size, adding columns and rows | Implemented |
 | [Merged cells](#merged-cells) | Implemented |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
@@ -88,7 +89,7 @@ struct WorkbookSheet: Identifiable, Sendable {
   let id: SheetID
   var name: String                 // unique; formulas refer to it, e.g. Data.A1
   var cells: [CellPosition: Cell]  // sparse
-  var layout: SheetLayout          // sizes, frozen rows and columns, merged cells
+  var layout: SheetLayout          // number and sizes of columns and rows, frozen rows and columns, merged cells
   var styles: SheetStyles          // defaults of the sheet, its columns and its rows
   var initializer: WorkbookProgram // run as part of the sheet population process
   var isPopulated: Bool            // has `populate` run successfully?
@@ -345,6 +346,21 @@ Users select a range and change its style in a panel. Programs can do the same w
   column or row, they are about this one only.
 - **Selection.** After inserting, the new columns or rows are selected.
 - **Undo.** Each command is one undo step.
+
+**The size of a sheet**
+
+- **Fixed size.** A new sheet has 26 columns and 200 rows. The grid, the arrow keys and selections end
+  at the last cell. The field beside the formula bar refuses cells that the sheet does not have.
+- **Adding.** The button "+" after the last name of the columns, and the one below the last number of
+  the rows, ask how many to add. On macOS, the menu Insert has "Add Rows…" and "Add Columns…", too.
+  Adding is one undo step.
+- **Inserting and deleting** changes the size, so no content gets behind the end. At least one column
+  and one row remain.
+- **Growing.** If pasted cells do not fit, or if a program writes, merges or formats cells behind the
+  end, the sheet gets exactly the missing columns and rows, in the same undo step. Formulas can refer
+  to cells behind the end, which are empty. This does not make the sheet larger.
+- **Limits.** A sheet has at most 18,278 columns, up to `ZZZ`, and 1,048,576 rows.
+- **Tables** from files are not in the grid, so the size does not matter for them.
 
 **Fixed columns and rows**
 
@@ -788,7 +804,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
 | Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!` |
 | Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
-| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
+| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |
@@ -1082,6 +1098,8 @@ message Sheet {
   repeated Style cell_styles = 11;   // the distinct styles of the cells
   repeated Row rows = 12;            // only rows that have cells
   repeated Table tables = 13;
+  uint32 column_count = 15;          // the size of the sheet
+  uint32 row_count = 16;
 }
 
 message Cell {

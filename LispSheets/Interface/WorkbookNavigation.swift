@@ -154,19 +154,24 @@ nonisolated extension Workbook {
   }
 
   /// Returns the cells with a name such as `B3`, `B2:C9` or `Data.B3`. Without a sheet, they belong
-  /// to `sheet`.
+  /// to `sheet`. It is nil if the sheet does not have these cells.
   func selection(named name: String, sheet: SheetID) -> (SheetID, GridSelection)? {
+    func found(_ selection: GridSelection, in sheet: WorkbookSheet?) -> (SheetID, GridSelection)? {
+      guard let sheet, sheet.layout.contains(selection.styleArea) else {
+        return nil
+      }
+      return (sheet.id, selection)
+    }
     if let selection = GridSelection(name) {
-      return (sheet, selection)
+      return found(selection, in: self[sheet: sheet])
     }
     guard let dot = name.lastIndex(where: { $0 == "." || $0 == "!" }),
           let selection = GridSelection(String(name[name.index(after: dot)...])) else {
       return nil
     }
     let sheetName = name[..<dot].trimmingCharacters(in: CharacterSet(charactersIn: "`' "))
-    let found = self.sheets.first { $0.name == sheetName } ??
-      self.sheets.first { $0.name.lowercased() == sheetName.lowercased() }
-    return found.map { ($0.id, selection) }
+    return found(selection, in: self.sheets.first { $0.name == sheetName } ??
+                   self.sheets.first { $0.name.lowercased() == sheetName.lowercased() })
   }
 
   /// Can the user give the item another name in the sidebar? The name of a library is part of its
