@@ -6,8 +6,10 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
+typealias PlatformFont = NSFont
 #else
 import UIKit
+typealias PlatformFont = UIFont
 #endif
 
 ///
@@ -21,7 +23,7 @@ struct CellText {
   static let defaultFontSize: CGFloat = 13
 
   /// The space at the left and right of the text
-  static let padding: CGFloat = 4
+  nonisolated static let padding: CGFloat = 4
 
   /// The space around an image, so that it does not cover the borders
   static let imagePadding: CGFloat = 2
@@ -83,25 +85,66 @@ struct CellText {
   }
 
   private func size(inWidth width: CGFloat) -> CGSize {
-    let limits = CGSize(width: width, height: .greatestFiniteMagnitude)
     var text = self.hasError ? CellText.error : self.text
-    if !(self.style.wrap ?? false) {
-      // The cell shows only one line
+    if self.isButton && !(self.style.wrap ?? false) {
+      // A button shows only one line
       text = String(text.prefix { !$0.isNewline })
+    } else if text.last?.isNewline ?? false {
+      // The last line is empty
+      text += " "
     }
+    return CellText.size(of: text, self.font, inWidth: width)
+  }
+
+  /// The lines of a text that is not wrapped; nil if there is only one
+  static func lines(of text: String) -> [String]? {
+    guard text.contains(where: \.isNewline) else {
+      return nil
+    }
+    return text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+      .map { String($0) }
+  }
+
+  /// Where a value is in its cell: at the left, in the center, or at the right
+  static func alignment(of state: CellState?, _ style: CellStyle) -> HorizontalAlignment {
+    switch style.align {
+      case .left:
+        return .leading
+      case .center:
+        return .center
+      case .right:
+        return .trailing
+      case nil:
+        // Booleans are in the center with and without a checkbox
+        if state?.image != nil || state?.boolean != nil || state?.button != nil {
+          return .center
+        }
+        // Numbers and dates are aligned to the right. Text is never a number, even if it looks
+        // like one.
+        return state?.value != nil ? .trailing : .leading
+    }
+  }
+
+  /// The size of a text whose lines have at most the given width
+  static func size(of text: String, _ font: PlatformFont, inWidth width: CGFloat) -> CGSize {
+    let limits = CGSize(width: width, height: .greatestFiniteMagnitude)
     return (text as NSString).boundingRect(with: limits, options: [.usesLineFragmentOrigin],
-                                           attributes: [.font: self.font], context: nil).size
+                                           attributes: [.font: font], context: nil).size
   }
 
   #if os(macOS)
   private var font: NSFont {
-    let size = self.style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
-    var font = self.style.font.flatMap { NSFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
+    return CellText.font(for: self.style)
+  }
+
+  static func font(for style: CellStyle) -> NSFont {
+    let size = style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
+    var font = style.font.flatMap { NSFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
     let manager = NSFontManager.shared
-    if self.style.bold ?? false {
+    if style.bold ?? false {
       font = manager.convert(font, toHaveTrait: .boldFontMask)
     }
-    if self.style.italic ?? false {
+    if style.italic ?? false {
       font = manager.convert(font, toHaveTrait: .italicFontMask)
     }
     return font
@@ -110,13 +153,17 @@ struct CellText {
   static let fontFamilies = NSFontManager.shared.availableFontFamilies
   #else
   private var font: UIFont {
-    let size = self.style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
-    let font = self.style.font.flatMap { UIFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
+    return CellText.font(for: self.style)
+  }
+
+  static func font(for style: CellStyle) -> UIFont {
+    let size = style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
+    let font = style.font.flatMap { UIFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
     var traits = font.fontDescriptor.symbolicTraits
-    if self.style.bold ?? false {
+    if style.bold ?? false {
       traits.insert(.traitBold)
     }
-    if self.style.italic ?? false {
+    if style.italic ?? false {
       traits.insert(.traitItalic)
     }
     return font.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: 0) } ??

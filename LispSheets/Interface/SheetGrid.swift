@@ -30,6 +30,9 @@ struct SheetGrid: View {
   /// Changes when the user has jumped to the selection, which then gets into the center
   let jump: Int
 
+  /// What the user is typing into a cell
+  let editor: CellEditor?
+
   let isEditable: Bool
 
   /// Called when the user selects cells, and with true if the user wants to edit the active one
@@ -184,6 +187,9 @@ struct SheetGrid: View {
         .overlay(alignment: .topLeading) {
           self.frozenCells(viewport)
         }
+        .overlay(alignment: .topLeading) {
+          self.editedCell(viewport)
+        }
         // What is behind the end of the sheet looks different from its cells
         .background(SheetGrid.outside)
         // It would extend into the safe area, but the headers do not
@@ -212,6 +218,11 @@ struct SheetGrid: View {
     }
     .onChange(of: self.visible.size) {
       self.scrollAfterJump(viewport)
+      // On iOS, the keyboard can cover the cell
+      self.scrollToEditor(viewport)
+    }
+    .onChange(of: self.editor?.position) {
+      self.scrollToEditor(viewport)
     }
     .task(id: self.isDragging) {
       while self.isDragging && !Task.isCancelled {
@@ -271,6 +282,96 @@ struct SheetGrid: View {
       self.scrollPosition.scrollTo(point: point)
     }
     self.isJumping = false
+  }
+
+  // MARK: - Typing in cells
+
+  /// Scrolls to the cell into which the user types. Afterwards, the user can scroll away from it.
+  private func scrollToEditor(_ viewport: GridViewport) {
+    if let editor = self.editor, !self.visible.isEmpty, !self.isJumping,
+       let point = viewport.scrollPoint(toShow: editor.position) {
+      self.scrollPosition.scrollTo(point: point)
+    }
+  }
+
+  /// The text that the user types, on top of its cell and of the ones next to it. It is above the
+  /// scroll view, since the text field would lose the focus if it moved from one part of the grid
+  /// to another.
+  @ViewBuilder
+  private func editedCell(_ viewport: GridViewport) -> some View {
+    if let editor = self.editor {
+      let cell = self.frame(of: editor.position, viewport.geometry)
+      let isFrozenColumn = editor.position.column < viewport.frozenColumns
+      let isFrozenRow = editor.position.row < viewport.frozenRows
+      // Cells that scroll are not visible on top of the frozen ones
+      let start = CGPoint(x: isFrozenColumn ? 0 : viewport.frozenSize.width,
+                          y: isFrozenRow ? 0 : viewport.frozenSize.height)
+      let origin = CGPoint(x: cell.minX - (isFrozenColumn ? 0 : self.visible.minX),
+                           y: cell.minY - (isFrozenRow ? 0 : self.visible.minY))
+      let style = self.sheet.value.effectiveStyle(at: editor.position, workbookStyle:
+        self.model.workbook.settings.style)
+      let font = CellText.font(for: style)
+      let alignment = self.alignment(of: editor, style)
+      let layout = CellEditorLayout(
+        cell: cell.size, room: CGSize(width: self.visible.width - origin.x,
+                                      height: self.visible.height - origin.y),
+        roomBefore: origin.x - start.x, wraps: style.wrap ?? false,
+        horizontal: alignment, alignment: style.valign) { width in
+          // The last line can be empty
+          CellText.size(of: editor.text.isEmpty || editor.text.last?.isNewline ?? false ?
+                          editor.text + " " : editor.text, font, inWidth: width)
+        }
+      ZStack(alignment: .topLeading) {
+        // Hidden cells have no size
+        if !cell.isEmpty {
+          self.editorContent(editor, style, layout, alignment)
+            .frame(width: layout.size.width, height: layout.size.height)
+            .background(style.background.map { AnyShapeStyle(Color($0)) } ??
+                          AnyShapeStyle(.background))
+            .overlay {
+              Rectangle()
+                .strokeBorder(.tint, lineWidth: 2)
+                .allowsHitTesting(false)
+            }
+            .offset(x: origin.x - start.x + layout.offset, y: origin.y - start.y)
+        }
+      }
+      .frame(width: max(0, self.visible.width - start.x),
+             height: max(0, self.visible.height - start.y), alignment: .topLeading)
+      .clipped()
+      .offset(x: start.x, y: start.y)
+    }
+  }
+
+  /// The text is where the value of the cell was before. A formula starts at the left, whatever its
+  /// result is.
+  private func alignment(of editor: CellEditor, _ style: CellStyle) -> HorizontalAlignment {
+    if editor.text.hasPrefix("=") || editor.text.hasPrefix("@") {
+      return .leading
+    }
+    return CellText.alignment(of: self.model.state(of: editor.position, sheet: self.sheet.id),
+                              style)
+  }
+
+  @ViewBuilder
+  private func editorContent(_ editor: CellEditor,
+                             _ style: CellStyle,
+                             _ layout: CellEditorLayout,
+                             _ alignment: HorizontalAlignment) -> some View {
+    #if os(macOS)
+    if let field = editor.field {
+      field(CellTextField.Look(font: CellText.font(for: style),
+                               color: style.color.map { NSColor(Color($0)) } ?? .textColor,
+                               padding: CGSize(width: CellText.padding, height: layout.inset),
+                               alignment: alignment == .center ? .center :
+                                 alignment == .trailing ? .right : .left,
+                               wraps: true))
+    } else {
+      CellMirror(text: editor.text, style: style, inset: layout.inset, alignment: alignment)
+    }
+    #else
+    CellMirror(text: editor.text, style: style, inset: layout.inset, alignment: alignment)
+    #endif
   }
 
   // MARK: - Headers
@@ -1160,7 +1261,8 @@ struct SheetGrid: View {
   /// frozen cells, it is above them instead of in the scrolled content, like the handles on iOS.
   @ViewBuilder
   private func fillHandle(_ viewport: GridViewport) -> some View {
-    if self.isEditable, self.selection.kind == .cells, let area = self.selection.area {
+    if self.isEditable, self.editor == nil, self.selection.kind == .cells,
+       let area = self.selection.area {
       let frame = viewport.geometry.frame(of: StyleArea(area))
       let isFrozen = !viewport.frozenParts.isEmpty
       let isFrozenColumn = area.columns.upperBound < viewport.frozenColumns
@@ -2133,6 +2235,15 @@ private struct CellView: View {
     } else if let isOn = text.checkbox {
       CheckboxFace(isOn: isOn, size: CheckboxFace.size(for: self.style),
                    isEnabled: self.isEnabled)
+    } else if self.state?.error == nil && !(self.style.wrap ?? false),
+              let lines = CellText.lines(of: text.text) {
+      LinesLayout(alignment: alignment.horizontal) {
+        ForEach(lines.indices, id: \.self) { index in
+          // An empty line has the height of the others
+          Text(verbatim: lines[index].isEmpty ? " " : lines[index])
+        }
+      }
+      .padding(.horizontal, CellText.padding)
     } else {
       self.text(text.text)
         .padding(.horizontal, CellText.padding)
@@ -2164,22 +2275,9 @@ private struct CellView: View {
   }
 
   private func alignment(_ text: String) -> Alignment {
-    let horizontal: HorizontalAlignment
     // Images are in the center, too, but they can be aligned
-    let isImage = self.state?.image != nil
-    let isPlaceholder = !isImage && (self.state?.error != nil || text.isEmpty)
-    switch isPlaceholder ? .center : self.style.align {
-      case .left:
-        horizontal = .leading
-      case .center:
-        horizontal = .center
-      case .right:
-        horizontal = .trailing
-      case nil:
-        // Booleans are in the center with and without a checkbox
-        let isCentered = isImage || self.state?.boolean != nil || self.state?.button != nil
-        horizontal = isCentered ? .center : self.isNumber ? .trailing : .leading
-    }
+    let isPlaceholder = self.state?.image == nil && (self.state?.error != nil || text.isEmpty)
+    let horizontal = isPlaceholder ? .center : CellText.alignment(of: self.state, self.style)
     switch self.style.valign {
       case .top:
         return Alignment(horizontal: horizontal, vertical: .top)
@@ -2189,11 +2287,37 @@ private struct CellView: View {
         return Alignment(horizontal: horizontal, vertical: .center)
     }
   }
+}
 
-  /// Numbers and dates are aligned to the right. Text is never a number, even if it looks like
-  /// one.
-  private var isNumber: Bool {
-    return self.state?.value != nil
+///
+/// Puts lines below each other. If there is not enough space, the last ones are not visible.
+///
+private struct LinesLayout: Layout {
+  let alignment: HorizontalAlignment
+
+  func sizeThatFits(proposal: ProposedViewSize,
+                    subviews: Subviews,
+                    cache: inout ()) -> CGSize {
+    let line = ProposedViewSize(width: proposal.width, height: nil)
+    let sizes = subviews.map { $0.sizeThatFits(line) }
+    let size = CGSize(width: sizes.map(\.width).max() ?? 0,
+                      height: sizes.map(\.height).reduce(0, +))
+    return CGSize(width: size.width, height: min(size.height, proposal.height ?? .infinity))
+  }
+
+  func placeSubviews(in bounds: CGRect,
+                     proposal: ProposedViewSize,
+                     subviews: Subviews,
+                     cache: inout ()) {
+    let line = ProposedViewSize(width: bounds.width, height: nil)
+    var y = bounds.minY
+    for subview in subviews {
+      let size = subview.sizeThatFits(line)
+      let space = bounds.width - size.width
+      let x = self.alignment == .center ? space / 2 : self.alignment == .trailing ? space : 0
+      subview.place(at: CGPoint(x: bounds.minX + x, y: y), proposal: line)
+      y += size.height
+    }
   }
 }
 
