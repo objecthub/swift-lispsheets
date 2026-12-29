@@ -118,7 +118,7 @@ struct SortView: View {
     let text = header.flatMap {
       self.model.state(of: CellPosition(column: column, row: $0), sheet: self.request.sheet)?.text
     } ?? ""
-    return text.isEmpty ? "Column \(name)" : "\(text.prefix(40)) (\(name))"
+    return text.isEmpty ? "Column \(name)" : "\(text.prefix(20)) (\(name))"
   }
 
   var body: some View {
