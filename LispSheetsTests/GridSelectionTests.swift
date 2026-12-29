@@ -3,6 +3,7 @@
 //  LispSheetsTests
 //
 
+import LispKitCS
 import Testing
 @testable import LispSheets
 
@@ -72,5 +73,38 @@ struct GridSelectionTests {
     #expect(self.area(selection.extended(2, 2).moved(1, 0)) == "B1:B1")
     let last = GridSelection(CellPosition(column: CellPosition.maxColumn, row: 0))
     #expect(last.moved(1, 0) == last)
+  }
+
+  @Test func changesAllSelectedColumns() throws {
+    let one = GridSelection(try self.position("C1"), .columns).changes
+    #expect(one.map(\.title) == ["Insert Column Before", "Insert Column After", "Delete Column C"])
+    #expect(one.map(\.change) == [.insertColumns(at: 2, count: 1), .insertColumns(at: 3, count: 1),
+                                  .deleteColumns(at: 2, count: 1)])
+    // It does not matter where the user has started to select
+    for (start, end) in [("C1", "E1"), ("E1", "C1")] {
+      let changes = GridSelection(try self.position(start), .columns)
+        .extended(to: try self.position(end)).changes
+      #expect(changes.map(\.title) == ["Insert 3 Columns Before", "Insert 3 Columns After",
+                                       "Delete Columns C–E"])
+      #expect(changes.map(\.change) == [.insertColumns(at: 2, count: 3),
+                                        .insertColumns(at: 5, count: 3),
+                                        .deleteColumns(at: 2, count: 3)])
+    }
+    // Nothing can be inserted after the last possible column
+    let last = try #require(GridSelection("ZZY:ZZZ")).changes
+    #expect(last.map(\.change.isValid) == [true, false, true])
+  }
+
+  @Test func changesAllSelectedRows() throws {
+    let one = GridSelection(try self.position("A3"), .rows).changes
+    #expect(one.map(\.title) == ["Insert Row Above", "Insert Row Below", "Delete Row 3"])
+    let rows = GridSelection(try self.position("A5"), .rows).extended(to: try self.position("A3"))
+    #expect(rows.changes.map(\.title) == ["Insert 3 Rows Above", "Insert 3 Rows Below",
+                                          "Delete Rows 3–5"])
+    #expect(rows.changes.map(\.change) == [.insertRows(at: 2, count: 3),
+                                           .insertRows(at: 5, count: 3),
+                                           .deleteRows(at: 2, count: 3)])
+    #expect(GridSelection(try self.position("A3")).changes.isEmpty)
+    #expect(GridSelection(try self.position("A3"), .sheet).changes.isEmpty)
   }
 }

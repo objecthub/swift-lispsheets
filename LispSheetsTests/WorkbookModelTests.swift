@@ -260,6 +260,23 @@ struct WorkbookModelTests {
     }
   }
 
+  @Test func formulasFollowSeveralColumnsAndRows() async throws {
+    let model = try await self.makeModel([("A1", "7"), ("B1", "1"), ("C1", "2"), ("D1", "=A1 + 1"),
+                                          ("A4", "=D1 + 1")])
+    let sheet = model.workbook.sheets[0].id
+    try await model.apply(.insertColumns(at: 1, count: 2), toSheet: sheet)
+    await model.waitUntilIdle()
+    #expect(try self.input("D1", model) == "1" && self.input("E1", model) == "2")
+    #expect(try self.input("A4", model) == "=F1 + 1")
+    try await model.apply(.deleteColumns(at: 1, count: 4), toSheet: sheet)
+    try await model.apply(.deleteRows(at: 1, count: 2), toSheet: sheet)
+    await model.waitUntilIdle()
+    #expect(try self.input("B1", model) == "=A1 + 1")
+    #expect(try self.input("A2", model) == "=B1 + 1")
+    #expect(try self.text("A2", model) == "9")
+    #expect(model.workbook.sheets[0].cells.count == 3)
+  }
+
   @Test func addedAndRemovedSheets() async throws {
     let model = try await self.makeModel([("A1", "=New.A1")])
     try await self.run("(define rate 3)", model)

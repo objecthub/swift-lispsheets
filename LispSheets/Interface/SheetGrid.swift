@@ -242,9 +242,6 @@ struct SheetGrid: View {
           let pos = CellPosition(column: column, row: viewport.firstRow)
           self.header(CellPosition.columnName(column), selects: GridSelection(pos, .columns),
                       isSelected: self.selection.columns?.contains(column) ?? true,
-                      insert: [("Insert Column Before", .insertColumns(at: column, count: 1)),
-                               ("Insert Column After", .insertColumns(at: column + 1, count: 1))],
-                      delete: ("Delete Column", .deleteColumns(at: column, count: 1)),
                       freeze: ("Freeze up to Column \(CellPosition.columnName(column))",
                                column + 1),
                       unfreeze: "Unfreeze Columns")
@@ -289,9 +286,6 @@ struct SheetGrid: View {
           let pos = CellPosition(column: viewport.firstColumn, row: row)
           self.header("\(row + 1)", selects: GridSelection(pos, .rows),
                       isSelected: self.selection.rows?.contains(row) ?? true,
-                      insert: [("Insert Row Above", .insertRows(at: row, count: 1)),
-                               ("Insert Row Below", .insertRows(at: row + 1, count: 1))],
-                      delete: ("Delete Row", .deleteRows(at: row, count: 1)),
                       freeze: ("Freeze up to Row \(String(row + 1))", row + 1),
                       unfreeze: "Unfreeze Rows")
             .frame(width: self.rowHeaderWidth, height: axis.size(of: row))
@@ -313,8 +307,6 @@ struct SheetGrid: View {
   private func header(_ name: String,
                       selects selection: GridSelection,
                       isSelected: Bool,
-                      insert: [(title: LocalizedStringKey, change: CSSheetChange)],
-                      delete: (title: LocalizedStringKey, change: CSSheetChange),
                       freeze: (title: LocalizedStringKey, count: Int),
                       unfreeze: LocalizedStringKey) -> some View {
     Text(name)
@@ -329,18 +321,17 @@ struct SheetGrid: View {
         self.select(selection, false)
       }
       .contextMenu {
-        self.menu(for: self.isSelected(selection) ? self.selection : selection)
+        // The menu of a selected column or row is about all selected ones
+        let target = self.isSelected(selection) ? self.selection : selection
+        self.menu(for: target)
         if self.isEditable {
           Divider()
-          ForEach(insert, id: \.change) { insert in
-            Button(insert.title) {
-              self.change(insert.change)
+          ForEach(target.changes, id: \.change) { item in
+            Button(item.title, role: item.change.isInsertion ? nil : .destructive) {
+              self.change(item.change)
             }
             // There is nothing after the last possible column
-            .disabled(!insert.change.isValid)
-          }
-          Button(delete.title, role: .destructive) {
-            self.change(delete.change)
+            .disabled(!item.change.isValid)
           }
           Divider()
           let frozen = self.frozenCount(selection.kind)
