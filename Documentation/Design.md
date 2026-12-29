@@ -419,8 +419,8 @@ workbook.
   the grid downwards; in cells with wrapping only downwards. It has the font and the colors of the
   cell. Nothing in the sheet moves.
 - **Arrow keys.** If typing has replaced the content, they put it into the cell and move on. In
-  formulas, and in content that the user has opened, they move the cursor. F2 or a click into the
-  text switches to moving the cursor.
+  content that the user has opened, they move the cursor. In formulas, they can choose cells (see
+  below). F2 or a click into the text switches to moving the cursor.
 - **End.** Return and Tab put the text into the cell and move on, and Escape keeps the old content.
   If the text is not valid, the field stays open, and the error is below the grid.
 - **Scrolling.** The grid scrolls to the cell when typing starts. The user can scroll away from it
@@ -432,6 +432,38 @@ The draft belongs to a certain cell of a certain sheet (`CellInput.target`), not
 selected. The field on the Mac is a view of AppKit (`CellTextField`), used for both places. SwiftUI
 does not know when it has the focus, so `CellInput` keeps track of this. The field in a cell is
 inside of the grid, whose key handlers get every key first and leave it to the field.
+
+### Choosing cells for a formula
+
+*This section is implemented.*
+
+While the user is typing a formula, choosing cells inserts a reference to them.
+
+- **Where.** A reference fits at the start of the formula, and after an operator, an opening
+  bracket, a comma or a keyword such as `then`. In the syntax of LispKit, it fits after an opening
+  bracket, or after a space within brackets. Elsewhere, a click finishes the formula and selects the
+  cell.
+- **What.** A click inserts `B2`, a drag `B2:B9`, and the names of columns and rows `B*` and `*3`.
+  On iPhone and iPad, a tap inserts a cell, and the round handles extend it. Of a merged cell, it is
+  the first one. The cell of the formula itself cannot be chosen alone. Buttons and checkboxes are
+  not used.
+- **Choosing again.** This replaces the reference that was just inserted, until the user types
+  something or moves the cursor. The Shift key extends it.
+- **Arrow keys.** While the user is typing, they choose a cell where a reference fits, and with
+  Shift a range. F2 switches between choosing cells and moving the cursor.
+- **Dollar signs.** F4 changes the reference at the cursor: `A1`, `$A$1`, `A$1`, `$A1`.
+- **Other sheets.** Where a reference fits, a click on the tab of another sheet shows that sheet,
+  and a click there inserts `Data.B2`. Return goes back to the sheet of the formula.
+- **Colors.** Each reference has a color in the text, and its cells have a frame in the same color.
+  References to the same cells have the same one. This also applies to formulas that are opened.
+- **Spaces.** Operators of CS need spaces, since `A1*` is a name. If they are missing around the
+  operator before a chosen cell, they are added: `=A1*` becomes `=A1 * B2`. An operator that is
+  typed directly after a chosen cell gets a space before it.
+- **Brackets.** Closing brackets that are missing at the end of a formula are added with Return.
+
+`FormulaText` finds the references in incomplete text, and the places for new ones. It uses the
+scanner of LispKitCS for CS, and an own one for the syntax of LispKit. `CellInput` has the cursor,
+which both text fields share, and the reference that was inserted last.
 
 ### Merged cells
 

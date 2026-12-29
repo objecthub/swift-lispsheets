@@ -46,6 +46,67 @@ struct CellEditingTests {
     input.reset()
     #expect(!input.arrowsEndInput)
   }
+
+  // MARK: - References
+
+  private let clicked = GridSelection(CellPosition(column: 1, row: 1))
+
+  /// Inserts a reference into what was typed. Returns false if there is no place for it.
+  private func insert(_ name: String, into input: CellInput) throws -> Bool {
+    let formula = try #require(FormulaText(input.draft ?? "", sheet: "Main"))
+    return input.insert(name, to: self.clicked, of: self.first.sheet, into: formula,
+                        for: self.first)
+  }
+
+  @Test func replacesInsertedReference() throws {
+    let input = CellInput()
+    input.type("=A1*", into: self.first)
+    #expect(try self.insert("B2", into: input))
+    #expect(input.draft == "=A1 * B2")
+    #expect(input.cursor == NSRange(location: 8, length: 0))
+    #expect(try self.insert("B2:B9", into: input))
+    #expect(input.draft == "=A1 * B2:B9")
+    #expect(input.inserted?.range == NSRange(location: 6, length: 5))
+    // Typing keeps the reference
+    input.type("=A1 * B2:B9 ", into: self.first)
+    #expect(input.inserted == nil)
+    #expect(try !self.insert("C3", into: input))
+    #expect(input.draft == "=A1 * B2:B9 ")
+  }
+
+  @Test func insertsAtCursor() throws {
+    let input = CellInput()
+    input.type("=f(, 1)", into: self.first)
+    #expect(try !self.insert("B2", into: input))
+    input.moveCursor(to: NSRange(location: 3, length: 0))
+    #expect(try self.insert("B2", into: input))
+    #expect(input.draft == "=f(B2, 1)")
+    input.moveCursor(to: NSRange(location: 9, length: 0))
+    #expect(input.inserted == nil)
+  }
+
+  @Test func togglesDollarsOfInsertedReference() throws {
+    let input = CellInput()
+    input.type("=", into: self.first)
+    #expect(try self.insert("B2", into: input))
+    input.toggleDollars(in: try #require(FormulaText("=B2", sheet: "Main")), for: self.first)
+    #expect(input.draft == "=$B$2")
+    // It is still the one that another click replaces
+    #expect(try self.insert("C3", into: input))
+    #expect(input.draft == "=C3")
+  }
+
+  @Test func arrowsChooseCellsWhileTyping() {
+    let input = CellInput()
+    input.type("=A1 + ", into: self.first)
+    #expect(input.choosesCells)
+    input.moveCursor(to: NSRange(location: 3, length: 0))
+    #expect(!input.choosesCells)
+    input.toggleArrows()
+    #expect(input.choosesCells)
+    input.beginMovingCursor()
+    #expect(!input.choosesCells)
+  }
 }
 
 /// Tests of the size of the text field on top of a cell

@@ -32,6 +32,12 @@ struct CellTextField: NSViewRepresentable {
     /// Ends the input and moves by a number of columns and rows
     let commit: (Int, Int) -> Void
     let cancel: () -> Void
+    /// Handles an arrow key, with true for the Shift key. Returns false if it moves the cursor.
+    let arrow: (Int, Int, Bool) -> Bool
+    /// Adds dollar signs to a reference, or removes them
+    let toggleDollars: () -> Void
+    /// Asks for the references in the text, which have colors
+    let references: () -> [FormulaText.Reference]
     /// Called when the field got the focus
     let began: () -> Void
     /// Called when the field lost the focus
@@ -84,7 +90,11 @@ final class CellTextView: NSTextView {
   /// The undo steps of what is being typed. The document only has one for the whole input.
   private let typingUndoManager = UndoManager()
 
+  /// Is the text or the selection changed by the app rather than by the user?
+  private var isUpdating = false
+
   private static let f2: UInt16 = 120
+  private static let f4: UInt16 = 118
 
   fileprivate func setUp(_ field: CellTextField) {
     self.isRichText = false
@@ -143,6 +153,7 @@ final class CellTextView: NSTextView {
     self.isEditable = field.isEditable || self.isActive
     self.isSelectable = true
     self.updateText()
+    self.updateColors()
     self.updateFocus()
   }
 
@@ -152,19 +163,46 @@ final class CellTextView: NSTextView {
           !self.hasMarkedText() else {
       return
     }
-    let selection = self.selectedRange()
-    let length = (text as NSString).length
-    // Typographic quotes were replaced where the user is typing. Any other text is a new one.
-    let keepsCursor = self.hasFocus && length == (self.string as NSString).length
-    self.string = text
-    if !keepsCursor {
-      self.typingUndoManager.removeAllActions()
+    self.isUpdating = true
+    defer {
+      self.isUpdating = false
     }
-    self.setSelectedRange(keepsCursor ? selection : NSRange(location: length, length: 0))
+    let length = (text as NSString).length
+    if !self.isActive || self.field?.input.draft == nil {
+      self.typingUndoManager.removeAllActions()
+      self.string = text
+    } else if let change = TextChange(from: self.string, to: text) {
+      // Undo also reverts references that were inserted
+      self.insertText(change.replacement, replacementRange: change.range)
+    }
     if self.isActive {
-      self.scrollRangeToVisible(self.selectedRange())
+      self.showCursor()
     } else {
+      self.setSelectedRange(NSRange(location: length, length: 0))
       self.scroll(.zero)
+    }
+  }
+
+  /// Moves the cursor to where it was in the other text field, or behind a new reference.
+  private func showCursor() {
+    let length = (self.string as NSString).length
+    if let cursor = self.field?.input.cursor, cursor.upperBound <= length {
+      self.setSelectedRange(cursor)
+    }
+    self.scrollRangeToVisible(self.selectedRange())
+  }
+
+  private func updateColors() {
+    guard let field = self.field, let layout = self.layoutManager, !self.hasMarkedText() else {
+      return
+    }
+    let length = (self.string as NSString).length
+    layout.removeTemporaryAttribute(.foregroundColor,
+                                    forCharacterRange: NSRange(location: 0, length: length))
+    for reference in field.actions.references() where reference.range.upperBound <= length {
+      layout.addTemporaryAttribute(.foregroundColor,
+                                   value: ReferenceColors.platformColor(reference.color),
+                                   forCharacterRange: reference.range)
     }
   }
 
@@ -177,9 +215,10 @@ final class CellTextView: NSTextView {
          !(view is NSText) {
         field.input.gridView = view
       }
+      self.isUpdating = true
       window.makeFirstResponder(self)
-      self.setSelectedRange(NSRange(location: (self.string as NSString).length, length: 0))
-      self.scrollRangeToVisible(self.selectedRange())
+      self.showCursor()
+      self.isUpdating = false
     } else {
       window.makeFirstResponder(nil)
     }
@@ -218,7 +257,7 @@ final class CellTextView: NSTextView {
 
   /// With a click, the user starts to edit the text itself.
   override func mouseDown(with event: NSEvent) {
-    self.field?.input.isReplacing = false
+    self.field?.input.beginMovingCursor()
     super.mouseDown(with: event)
   }
 
@@ -251,8 +290,35 @@ final class CellTextView: NSTextView {
 
   override func didChangeText() {
     super.didChangeText()
-    // The text is only the next one of the cell when an input method has finished it
-    self.field?.actions.change(self.string)
+    guard !self.isUpdating, let field = self.field else {
+      return
+    }
+    field.actions.change(self.string)
+    field.input.moveCursor(to: self.selectedRange(), afterTyping: true)
+    self.updateColors()
+  }
+
+  override func setSelectedRanges(_ ranges: [NSValue],
+                                  affinity: NSSelectionAffinity,
+                                  stillSelecting: Bool) {
+    super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+    // While a key changes the text, the input still has the old one
+    if !self.isUpdating, self.isActive, self.hasFocus, let field = self.field,
+       field.actions.text() == self.string {
+      field.input.moveCursor(to: self.selectedRange())
+    }
+  }
+
+  override func insertText(_ string: Any, replacementRange: NSRange) {
+    if !self.isUpdating, let typed = string as? String, FormulaText.needsSpaces(typed),
+       let input = self.field?.input, let inserted = input.inserted,
+       inserted.range.upperBound == self.selectedRange().location,
+       input.draft?.hasPrefix("=") ?? false {
+      // Without a space, an operator after a reference would be a part of a name
+      super.insertText(" " + typed, replacementRange: replacementRange)
+      return
+    }
+    super.insertText(string, replacementRange: replacementRange)
   }
 
   override func keyDown(with event: NSEvent) {
@@ -262,7 +328,10 @@ final class CellTextView: NSTextView {
       return
     }
     if event.keyCode == CellTextView.f2, let input = self.field?.input {
-      input.isReplacing.toggle()
+      input.toggleArrows()
+      return
+    } else if event.keyCode == CellTextView.f4 {
+      self.field?.actions.toggleDollars()
       return
     }
     super.keyDown(with: event)
@@ -288,36 +357,55 @@ final class CellTextView: NSTextView {
   override func complete(_ sender: Any?) {}
 
   override func moveLeft(_ sender: Any?) {
-    if !self.endInput(-1, 0) {
+    if !self.handleArrow(-1, 0, false) {
       super.moveLeft(sender)
     }
   }
 
+  override func moveLeftAndModifySelection(_ sender: Any?) {
+    if !self.handleArrow(-1, 0, true) {
+      super.moveLeftAndModifySelection(sender)
+    }
+  }
+
   override func moveRight(_ sender: Any?) {
-    if !self.endInput(1, 0) {
+    if !self.handleArrow(1, 0, false) {
       super.moveRight(sender)
     }
   }
 
+  override func moveRightAndModifySelection(_ sender: Any?) {
+    if !self.handleArrow(1, 0, true) {
+      super.moveRightAndModifySelection(sender)
+    }
+  }
+
   override func moveUp(_ sender: Any?) {
-    if !self.endInput(0, -1) {
+    if !self.handleArrow(0, -1, false) {
       super.moveUp(sender)
     }
   }
 
+  override func moveUpAndModifySelection(_ sender: Any?) {
+    if !self.handleArrow(0, -1, true) {
+      super.moveUpAndModifySelection(sender)
+    }
+  }
+
   override func moveDown(_ sender: Any?) {
-    if !self.endInput(0, 1) {
+    if !self.handleArrow(0, 1, false) {
       super.moveDown(sender)
     }
   }
 
-  /// Handles an arrow key that moves to another cell. Returns false if it moves the cursor.
-  private func endInput(_ columns: Int, _ rows: Int) -> Bool {
-    guard let field = self.field, field.input.arrowsEndInput else {
-      return false
+  override func moveDownAndModifySelection(_ sender: Any?) {
+    if !self.handleArrow(0, 1, true) {
+      super.moveDownAndModifySelection(sender)
     }
-    field.actions.commit(columns, rows)
-    return true
+  }
+
+  private func handleArrow(_ columns: Int, _ rows: Int, _ extends: Bool) -> Bool {
+    return self.field?.actions.arrow(columns, rows, extends) ?? false
   }
 }
 #endif
