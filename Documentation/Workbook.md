@@ -100,6 +100,9 @@ least one of each remains.
 | `(rows-add! sheet count)`, `(columns-add! sheet count)` | Adds rows at the bottom or columns at the right end |
 | `(column-width sheet column)`, `(row-height sheet row)` | The size in points, or `#f` for the default size |
 | `(column-width-set! sheet column width)`, `(row-height-set! sheet row height)` | Sets the size; `#f` is the default size |
+| `(columns-hide! sheet column [count])`, `(rows-hide! sheet row [count])` | Hides columns or rows. They keep their sizes and contents. At least one column and one row stay visible |
+| `(columns-unhide! sheet column [count])`, `(rows-unhide! sheet row [count])` | Shows them again |
+| `(hidden-columns sheet)`, `(hidden-rows sheet)` | A list with the indices of the hidden columns or rows, counted from 0 |
 | `(frozen-columns sheet)`, `(frozen-rows sheet)` | How many of the first columns or rows stay fixed while the others scroll |
 | `(frozen-columns-set! sheet count)`, `(frozen-rows-set! sheet count)` | Sets this number; 0 fixes none |
 

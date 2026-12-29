@@ -205,6 +205,24 @@ struct CellInputTests {
     #expect(sheet.tables[0].source == .region(CellArea("B2:B4")!))
   }
 
+  @Test func hiddenColumnsAndRowsMove() {
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.layout.hiddenColumns = IndexRanges([2...4])
+    sheet.layout.hiddenRows = IndexRanges([1...1, 5...8])
+    // Inserted ones are visible
+    sheet.apply(.insertColumns(at: 3, count: 2))
+    #expect(sheet.layout.hiddenColumns.ranges == [2...2, 5...6])
+    sheet.apply(.insertColumns(at: 2, count: 1))
+    #expect(sheet.layout.hiddenColumns.ranges == [3...3, 6...7])
+    // The ranges become neighbors
+    sheet.apply(.deleteRows(at: 2, count: 4))
+    #expect(sheet.layout.hiddenRows.ranges == [1...4])
+    // Something has to be visible
+    sheet.layout.hiddenRows = IndexRanges([1...199])
+    sheet.apply(.deleteRows(at: 0, count: 1))
+    #expect(sheet.layout.rowCount == 199 && sheet.layout.hiddenRows.isEmpty)
+  }
+
   @Test func tablesDisappearWithTheirColumnNames() {
     var sheet = self.makeSheet()
     sheet.apply(.deleteRows(at: 1, count: 1))

@@ -33,6 +33,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Styles | Implemented, including [editing in the app](#editing-styles-in-the-app) |
 | Fixed columns and rows | Implemented |
 | Sheets with a fixed size, adding columns and rows | Implemented |
+| Hidden columns and rows | Implemented |
 | [Merged cells](#merged-cells) | Implemented |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
@@ -89,7 +90,7 @@ struct WorkbookSheet: Identifiable, Sendable {
   let id: SheetID
   var name: String                 // unique; formulas refer to it, e.g. Data.A1
   var cells: [CellPosition: Cell]  // sparse
-  var layout: SheetLayout          // number and sizes of columns and rows, frozen rows and columns, merged cells
+  var layout: SheetLayout          // number and sizes of columns and rows, hidden and frozen ones, merged cells
   var styles: SheetStyles          // defaults of the sheet, its columns and its rows
   var initializer: WorkbookProgram // run as part of the sheet population process
   var isPopulated: Bool            // has `populate` run successfully?
@@ -361,6 +362,28 @@ Users select a range and change its style in a panel. Programs can do the same w
   to cells behind the end, which are empty. This does not make the sheet larger.
 - **Limits.** A sheet has at most 18,278 columns, up to `ZZZ`, and 1,048,576 rows.
 - **Tables** from files are not in the grid, so the size does not matter for them.
+
+**Hidden columns and rows**
+
+- **Hiding.** The context menu of the names has "Hide Columns C–E", which is about all selected columns
+  or rows if the name is one of them. At least one column and one row stay visible. They keep their
+  sizes and contents, and formulas use them as before. Each command is one undo step.
+- **Marker.** Two small arrows between the names show that something is hidden. A click shows all of
+  it again and selects it. The marker is centered on the border between the names. Since it covers
+  the border of the column names, dragging it changes the size of the column before it. At the edge
+  of the fixed columns or rows, it is beside the slider; at the end of the sheet, it is before the
+  button "+".
+- **Menu.** The menu of the names beside a marker, or of a selection around it, has "Unhide Columns
+  C–E". "Unhide All Columns" is there if more are hidden.
+- **Selecting.** The arrow keys skip hidden cells. A selection across them contains them, so copying,
+  clearing, formatting and deleting is about them, too; only changing sizes leaves them out. The
+  field beside the formula bar can select a hidden cell without showing it. The marker is then
+  highlighted.
+- **Fixed columns and rows.** The number of fixed ones includes hidden ones.
+- **Merged cells** become narrower or lower. They show their content also if their first column or
+  row is hidden.
+- **Inserting and deleting.** Columns or rows that are inserted between hidden ones are visible. If
+  only hidden ones are left after deleting, all of them are shown.
 
 **Fixed columns and rows**
 
@@ -804,7 +827,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
 | Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!` |
 | Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
-| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
+| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `columns-hide!`, `columns-unhide!`, `hidden-columns`, `rows-hide!`, `rows-unhide!`, `hidden-rows`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |
@@ -1100,6 +1123,8 @@ message Sheet {
   repeated Table tables = 13;
   uint32 column_count = 15;          // the size of the sheet
   uint32 row_count = 16;
+  repeated IndexRange hidden_columns = 17;
+  repeated IndexRange hidden_rows = 18;
 }
 
 message Cell {

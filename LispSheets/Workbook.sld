@@ -18,6 +18,7 @@
           rows-insert! rows-delete! columns-insert! columns-delete!
           column-count row-count columns-add! rows-add!
           column-width column-width-set! row-height row-height-set!
+          columns-hide! columns-unhide! hidden-columns rows-hide! rows-unhide! hidden-rows
           frozen-columns frozen-columns-set! frozen-rows frozen-rows-set!
           ;; Styles
           cell-style cell-effective-style cell-style-set! cell-style-update! range-style-update!

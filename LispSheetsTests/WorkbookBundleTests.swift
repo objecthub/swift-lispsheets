@@ -44,6 +44,8 @@ struct WorkbookBundleTests {
     data.layout.columnWidths = [0: 80.5, 27: 120]
     data.layout.rowHeights = [9: 30]
     data.layout.frozenRows = 1
+    data.layout.hiddenColumns = IndexRanges([2...4, 7...7])
+    data.layout.hiddenRows = IndexRanges([3...3])
     data.styles.sheet.font = "Menlo"
     data.styles.columns[1] = CellStyle(align: .right)
     data.styles.rows[0] = CellStyle(background: StyleColor("#DDEBF7"), valign: .middle)

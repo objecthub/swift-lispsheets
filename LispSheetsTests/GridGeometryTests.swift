@@ -173,6 +173,40 @@ struct GridGeometryTests {
     #expect(try point("M51:Z90") == CGPoint(x: 960, y: 1176))
   }
 
+  // MARK: - Hidden columns and rows
+
+  @Test func hiddenColumnsHaveNoSize() {
+    let axis = GridGeometry.Axis(count: 10, defaultSize: 20, sizes: [1: 50, 3: 40],
+                                 hidden: IndexRanges([2...4, 9...9]))
+    #expect((0...10).map { axis.offset(of: $0) } ==
+              [0, 20, 70, 70, 70, 70, 90, 110, 130, 150, 150])
+    #expect(axis.size(of: 3) == 0 && axis.length == 150 && axis.lastVisible == 8)
+    #expect([0, 69, 70, 89, 90, 149, 150, 500].map { axis.index(at: $0) } ==
+              [0, 1, 5, 5, 6, 8, 8, 8])
+    #expect(axis.firstIndex(startingAt: 30) == 5)
+    #expect(axis.firstVisible(from: 2) == 5 && axis.firstVisible(from: 9) == 8)
+    // They do not become frozen with the column before them
+    #expect(axis.count(closestTo: 72) == 2 && axis.count(closestTo: 68) == 2)
+    // One visible column has to scroll
+    #expect(axis.frozenCount(9, in: 10_000) == 8)
+    let first = GridGeometry.Axis(count: 5, defaultSize: 20, sizes: [:],
+                                  hidden: IndexRanges([0...2]))
+    #expect(first.index(at: 0) == 3 && first.count(closestTo: 0) == 0)
+  }
+
+  @Test func hiddenColumnsInTheViewport() throws {
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.layout.hiddenColumns = IndexRanges([0...0, 2...4])
+    let visible = CGRect(x: 0, y: 0, width: 300, height: 100)
+    let viewport = GridViewport(GridGeometry(sheet), visible: visible, frozenColumns: 2)
+    #expect(viewport.frozenSize.width == 96)
+    #expect(viewport.firstColumn == 1 && viewport.scrollingColumns == 5...7)
+    #expect(viewport.position(at: CGPoint(x: 10, y: 0)).column == 1)
+    #expect(viewport.position(at: CGPoint(x: 100, y: 0)).column == 5)
+    // B1:F1 without C to E
+    #expect(viewport.geometry.frame(of: try #require(GridSelection("B1:F1"))).width == 192)
+  }
+
   @Test func countsOfFrozenColumns() {
     let axis = GridGeometry.Axis(count: 10, defaultSize: 20, sizes: [1: 50])
     #expect([-5, 9, 10, 44, 45, 80, 1000].map { axis.count(closestTo: $0) } ==

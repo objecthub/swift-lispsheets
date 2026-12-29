@@ -19,14 +19,17 @@ nonisolated extension WorkbookSheet {
     if change.affectsRows {
       self.layout.rowCount = self.layout.count(after: change)
       self.layout.rowHeights = change.moved(self.layout.rowHeights)
+      self.layout.hiddenRows = self.layout.hiddenRows.moved(by: change)
       self.layout.frozenRows = change.adjusted(count: self.layout.frozenRows)
       self.styles.rows = change.moved(self.styles.rows)
     } else {
       self.layout.columnCount = self.layout.count(after: change)
       self.layout.columnWidths = change.moved(self.layout.columnWidths)
+      self.layout.hiddenColumns = self.layout.hiddenColumns.moved(by: change)
       self.layout.frozenColumns = change.adjusted(count: self.layout.frozenColumns)
       self.styles.columns = change.moved(self.styles.columns)
     }
+    self.layout.showSomething()
     self.moveMergedAreas(change, workbookStyle: workbookStyle)
     self.tables = self.tables.compactMap { table in
       guard case .region(let area) = table.source else {

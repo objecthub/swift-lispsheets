@@ -98,6 +98,33 @@ struct WorkbookModelTests {
     #expect(model.workbook == changed)
   }
 
+  @Test func hidingIsAnUndoStep() async throws {
+    let undoManager = UndoManager()
+    undoManager.groupsByEvent = false
+    let model = try await self.makeModel()
+    model.undoManager = undoManager
+    let id = model.workbook.sheets[0].id
+    let original = model.workbook
+    func step(_ change: () throws -> Void) rethrows {
+      undoManager.beginUndoGrouping()
+      try change()
+      undoManager.endUndoGrouping()
+    }
+    try step { try model.setHidden(true, columns: 2...4, ofSheet: id) }
+    #expect(undoManager.undoActionName == "Hide Columns")
+    try step { try model.setHidden(true, rows: 1...1, ofSheet: id) }
+    #expect(undoManager.undoActionName == "Hide Row")
+    try step { try model.setHidden(false, columns: 0...25, ofSheet: id) }
+    #expect(undoManager.undoActionName == "Unhide Columns")
+    #expect(model.workbook.sheets[0].layout.hiddenColumns.isEmpty)
+    #expect(model.workbook.sheets[0].layout.hiddenRows.ranges == [1...1])
+    #expect(throws: (any Error).self) {
+      try model.setHidden(true, columns: 0...25, ofSheet: id)
+    }
+    (1...3).forEach { _ in undoManager.undo() }
+    #expect(model.workbook == original)
+  }
+
   @Test func freezingIsAnUndoStep() async throws {
     let undoManager = UndoManager()
     undoManager.groupsByEvent = false

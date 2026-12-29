@@ -45,6 +45,9 @@ struct SheetGrid: View {
   /// Called when the user changes the number of the first columns or rows that do not scroll
   let freeze: (GridSelection.Kind, Int) -> Void
 
+  /// Called when the user hides columns or rows (true) or wants to see them again (false)
+  let setHidden: (GridSelection.Kind, ClosedRange<Int>, Bool) -> Void
+
   /// Called when the user wants to add columns or rows at the end
   let add: (GridSelection.Kind) -> Void
 
@@ -249,7 +252,7 @@ struct SheetGrid: View {
     // The headers must not make the grid larger
     return Color.clear.overlay(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
-        ForEach(columns, id: \.self) { column in
+        ForEach(axis.hidden.outside(in: columns), id: \.self) { column in
           let pos = CellPosition(column: column, row: viewport.firstRow)
           self.header(CellPosition.columnName(column), selects: GridSelection(pos, .columns),
                       isSelected: self.selection.columns?.contains(column) ?? true,
@@ -259,16 +262,20 @@ struct SheetGrid: View {
             .frame(width: axis.size(of: column), height: SheetGrid.headerHeight)
             .offset(x: axis.offset(of: column) - start)
         }
-        if self.isEditable && columns.upperBound == axis.count - 1 {
+        if self.isEditable && columns.upperBound == axis.lastVisible {
           self.addButton(.columns)
             .offset(x: axis.length - start)
         }
-        ForEach(columns, id: \.self) { column in
+        ForEach(axis.hidden.outside(in: columns), id: \.self) { column in
           if self.hasResizeHandle(.columns, column) {
             self.resizeHandle(.columns, column, size: axis.size(of: column))
               .offset(x: axis.offset(of: column + 1) - start -
                         self.resizeHandleInset(isLastFrozen: column == viewport.frozenColumns - 1))
           }
+        }
+        ForEach(self.hiddenRanges(.columns, columns, viewport), id: \.self) { range in
+          self.hiddenMarker(.columns, range, viewport)
+            .offset(x: self.markerOffset(.columns, range, viewport) - start)
         }
       }
     }
@@ -297,7 +304,7 @@ struct SheetGrid: View {
     let axis = viewport.geometry.rows
     return Color.clear.overlay(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
-        ForEach(rows, id: \.self) { row in
+        ForEach(axis.hidden.outside(in: rows), id: \.self) { row in
           let pos = CellPosition(column: viewport.firstColumn, row: row)
           self.header("\(row + 1)", selects: GridSelection(pos, .rows),
                       isSelected: self.selection.rows?.contains(row) ?? true,
@@ -306,16 +313,20 @@ struct SheetGrid: View {
             .frame(width: self.rowHeaderWidth, height: axis.size(of: row))
             .offset(y: axis.offset(of: row) - start)
         }
-        if self.isEditable && rows.upperBound == axis.count - 1 {
+        if self.isEditable && rows.upperBound == axis.lastVisible {
           self.addButton(.rows)
             .offset(y: axis.length - start)
         }
-        ForEach(rows, id: \.self) { row in
+        ForEach(axis.hidden.outside(in: rows), id: \.self) { row in
           if self.hasResizeHandle(.rows, row) {
             self.resizeHandle(.rows, row, size: axis.size(of: row))
               .offset(y: axis.offset(of: row + 1) - start -
                         self.resizeHandleInset(isLastFrozen: row == viewport.frozenRows - 1))
           }
+        }
+        ForEach(self.hiddenRanges(.rows, rows, viewport), id: \.self) { range in
+          self.hiddenMarker(.rows, range, viewport)
+            .offset(y: self.markerOffset(.rows, range, viewport) - start)
         }
       }
     }
@@ -375,6 +386,18 @@ struct SheetGrid: View {
             .disabled(!self.sheet.layout.permits(item.change))
           }
           Divider()
+          if let indices = target.indices {
+            Button("Hide \(GridSelection.title(target.kind, indices))") {
+              self.setHidden(target.kind, indices, true)
+            }
+            .disabled(!self.canHide(target.kind, indices))
+          }
+          ForEach(self.unhideItems(target), id: \.self) { item in
+            Button(item.title) {
+              self.setHidden(target.kind, item.indices, false)
+            }
+          }
+          Divider()
           let frozen = self.frozenCount(selection.kind)
           if freeze.count != frozen {
             Button(freeze.title) {
@@ -415,6 +438,107 @@ struct SheetGrid: View {
                     })
   }
 
+  // MARK: - Hidden columns and rows
+
+  #if os(macOS)
+  /// The size of the area that can be clicked
+  private static let markerSize: CGFloat = 16
+  #else
+  private static let markerSize: CGFloat = 28
+  #endif
+
+  private func canHide(_ kind: GridSelection.Kind, _ indices: ClosedRange<Int>) -> Bool {
+    return kind == .columns ? self.sheet.layout.canHide(columns: indices) :
+      self.sheet.layout.canHide(rows: indices)
+  }
+
+  private func unhideItems(_ selection: GridSelection) -> [GridSelection.UnhideItem] {
+    let layout = self.sheet.layout
+    return selection.kind == .columns ?
+      selection.unhideItems(layout.hiddenColumns, count: layout.columnCount) :
+      selection.unhideItems(layout.hiddenRows, count: layout.rowCount)
+  }
+
+  /// Is the marker of hidden columns or rows among the frozen names? If all frozen ones are hidden,
+  /// there is no room.
+  private func hasFrozenMarker(_ kind: GridSelection.Kind,
+                               _ range: ClosedRange<Int>,
+                               _ viewport: GridViewport) -> Bool {
+    return kind == .columns ?
+      range.lowerBound < viewport.frozenColumns && viewport.frozenSize.width > 0 :
+      range.lowerBound < viewport.frozenRows && viewport.frozenSize.height > 0
+  }
+
+  /// Returns what is hidden between the names of `visible` and next to them.
+  private func hiddenRanges(_ kind: GridSelection.Kind,
+                            _ visible: ClosedRange<Int>,
+                            _ viewport: GridViewport) -> [ClosedRange<Int>] {
+    let axis = kind == .columns ? viewport.geometry.columns : viewport.geometry.rows
+    let frozen = kind == .columns ? viewport.frozenColumns : viewport.frozenRows
+    return axis.hidden.ranges(touching: (visible.lowerBound - 1)...(visible.upperBound + 1))
+      .filter {
+        self.hasFrozenMarker(kind, $0, viewport) == (visible.lowerBound < frozen)
+      }
+  }
+
+  /// Returns where the marker of hidden columns or rows starts, as an offset in the sheet. It is
+  /// centered on the border between the names. At the edge of the frozen ones, it is beside the
+  /// slider, and at the end of the sheet before the button for adding.
+  private func markerOffset(_ kind: GridSelection.Kind,
+                            _ range: ClosedRange<Int>,
+                            _ viewport: GridViewport) -> CGFloat {
+    let axis = kind == .columns ? viewport.geometry.columns : viewport.geometry.rows
+    let edge = kind == .columns ? viewport.frozenSize.width : viewport.frozenSize.height
+    let border = axis.offset(of: range.upperBound + 1)
+    if abs(border - edge) < 0.5 {
+      return self.hasFrozenMarker(kind, range, viewport) ?
+        border - SheetGrid.sliderInset - SheetGrid.markerSize :
+        border - SheetGrid.sliderInset + SheetGrid.sliderSize
+    }
+    return border - (range.upperBound == axis.count - 1 ? SheetGrid.markerSize :
+                       SheetGrid.markerSize / 2)
+  }
+
+  /// The marker shows where columns or rows are hidden. A click shows them again. Since it covers
+  /// the border between two names, dragging it changes the size of the column or row before it.
+  private func hiddenMarker(_ kind: GridSelection.Kind,
+                            _ range: ClosedRange<Int>,
+                            _ viewport: GridViewport) -> some View {
+    let isColumn = kind == .columns
+    let axis = isColumn ? viewport.geometry.columns : viewport.geometry.rows
+    let title = "Unhide \(GridSelection.title(kind, range))"
+    let active = isColumn ? self.selection.active.column : self.selection.active.row
+    let previous = axis.hidden.lastOutside(upTo: range.lowerBound - 1)
+    let drag = self.resizeDrag(kind, previous ?? 0, size: axis.size(of: previous ?? 0),
+                               minimumDistance: 3)
+    let tap = TapGesture().onEnded {
+      self.setHidden(kind, range, false)
+    }
+    return HiddenMarker(isColumn: isColumn, isActive: range.contains(active))
+      .frame(width: SheetGrid.markerSize,
+             height: isColumn ? SheetGrid.headerHeight : SheetGrid.markerSize)
+      .contentShape(Rectangle())
+      .highPriorityGesture(drag.exclusively(before: tap),
+                           including: previous == nil ? .subviews : .all)
+      // Before the first column or row, there is nothing to resize
+      .highPriorityGesture(tap, including: previous == nil ? .all : .subviews)
+      .contextMenu {
+        Button(title) {
+          self.setHidden(kind, range, false)
+        }
+      }
+      .help(title)
+      .allowsHitTesting(self.isEditable)
+      .accessibilityElement()
+      .accessibilityLabel(title)
+      .accessibilityAddTraits(.isButton)
+      .accessibilityAction {
+        if self.isEditable {
+          self.setHidden(kind, range, false)
+        }
+      }
+  }
+
   // MARK: - Resizing
 
   /// A drag of the border between two names
@@ -448,19 +572,21 @@ struct SheetGrid: View {
     return self.isEditable
     #else
     let indices = kind == .columns ? self.selection.columns : self.selection.rows
-    return self.isEditable && self.selection.kind == kind && index == indices?.upperBound
+    return self.isEditable && self.selection.kind == kind && index == indices.flatMap {
+      (kind == .columns ? self.sheet.layout.hiddenColumns : self.sheet.layout.hiddenRows)
+        .lastOutside(upTo: $0.upperBound)
+    }
     #endif
   }
 
-  private func resizeHandle(_ kind: GridSelection.Kind,
-                            _ index: Int,
-                            size: CGFloat) -> some View {
+  /// The drag that changes the size of a column or row
+  private func resizeDrag(_ kind: GridSelection.Kind,
+                          _ index: Int,
+                          size: CGFloat,
+                          minimumDistance: CGFloat) -> some Gesture {
     let isColumn = kind == .columns
-    let width = isColumn ? SheetGrid.resizeHandleSize : self.rowHeaderWidth
-    let height = isColumn ? SheetGrid.headerHeight : SheetGrid.resizeHandleSize
-    // It starts immediately, since a single tap must not reach the names below the handle: it would
-    // change the selection, which may contain several columns
-    let drag = DragGesture(minimumDistance: 0, coordinateSpace: .global).onChanged { drag in
+    let drag = DragGesture(minimumDistance: minimumDistance, coordinateSpace: .global)
+    return drag.onChanged { drag in
       let change = isColumn ? drag.translation.width : drag.translation.height
       let isSameDrag = self.resizing.map {
         $0.kind == kind && $0.index == index && $0.location == drag.startLocation
@@ -487,6 +613,17 @@ struct SheetGrid: View {
       }
       self.resizing = nil
     }
+  }
+
+  private func resizeHandle(_ kind: GridSelection.Kind,
+                            _ index: Int,
+                            size: CGFloat) -> some View {
+    let isColumn = kind == .columns
+    let width = isColumn ? SheetGrid.resizeHandleSize : self.rowHeaderWidth
+    let height = isColumn ? SheetGrid.headerHeight : SheetGrid.resizeHandleSize
+    // It starts immediately, since a single tap must not reach the names below the handle: it would
+    // change the selection, which may contain several columns
+    let drag = self.resizeDrag(kind, index, size: size, minimumDistance: 0)
     let taps = TapGesture(count: 2).onEnded {
       self.fit(kind, self.resizedIndices(kind, index))
     }
@@ -498,18 +635,20 @@ struct SheetGrid: View {
       .accessibilityHidden(true)
   }
 
-  /// If the column or row belongs to a selection of whole ones, all of them change.
-  private func resizedIndices(_ kind: GridSelection.Kind, _ index: Int) -> ClosedRange<Int> {
+  /// If the column or row belongs to a selection of whole ones, all visible ones of them change.
+  private func resizedIndices(_ kind: GridSelection.Kind, _ index: Int) -> [Int] {
     let indices = kind == .columns ? self.selection.columns : self.selection.rows
     if self.selection.kind == kind, let indices, indices.contains(index) {
-      return indices
+      let layout = self.sheet.layout
+      return (kind == .columns ? layout.hiddenColumns : layout.hiddenRows).outside(in: indices)
     }
-    return index...index
+    return [index]
   }
 
   /// Fits sizes to the content of the cells. Empty columns and rows get the default size. Cells
   /// that are merged across several of them do not count.
-  private func fit(_ kind: GridSelection.Kind, _ indices: ClosedRange<Int>) {
+  private func fit(_ kind: GridSelection.Kind, _ indices: [Int]) {
+    let indices = Set(indices)
     let settings = self.model.workbook.settings
     var sizes: [Int: Double?] = [:]
     for index in indices {
@@ -527,7 +666,8 @@ struct SheetGrid: View {
       let text = CellText(state, style: style, locale: settings.locale)
       let old = sizes[index].flatMap { $0 } ?? 0
       if kind == .rows {
-        let width = (merged?.columns ?? pos.column...pos.column).reduce(CGFloat(0)) {
+        let columns = merged?.columns ?? pos.column...pos.column
+        let width = self.sheet.layout.hiddenColumns.outside(in: columns).reduce(CGFloat(0)) {
           $0 + (self.sheet.layout.columnWidths[$1].map { CGFloat($0) } ??
                   GridGeometry.defaultColumnWidth)
         }
@@ -664,8 +804,10 @@ struct SheetGrid: View {
       .accessibilityLabel(isColumn ? "Frozen Columns" : "Frozen Rows")
       .accessibilityValue("\(fixed)")
       .accessibilityAdjustableAction { direction in
-        let count = axis.frozenCount(max(0, fixed + (direction == .increment ? 1 : -1)),
-                                     in: length)
+        // A step freezes or unfreezes a visible column or row
+        let next = direction == .increment ? axis.firstVisible(from: fixed) + 1 :
+          axis.hidden.lastOutside(upTo: fixed - 1) ?? 0
+        let count = axis.frozenCount(next, in: length)
         if count != fixed {
           self.freeze(kind, count)
         }
@@ -869,7 +1011,8 @@ struct SheetGrid: View {
   private func selectedArea(_ area: CGRect, _ geometry: GridGeometry) -> some View {
     let frame = geometry.frame(of: self.selection)
       .intersection(area.insetBy(dx: -8, dy: -8))
-    if !frame.isNull && !self.visible.isEmpty {
+    // Hidden cells have no size
+    if !frame.isEmpty && !self.visible.isEmpty {
       let active = self.frame(of: self.selection.active, geometry).intersection(frame)
       ZStack {
         if !self.selection.isSingleCell {
@@ -902,7 +1045,7 @@ struct SheetGrid: View {
   private func cutArea(_ area: CGRect, _ geometry: GridGeometry) -> some View {
     if let cut = self.model.cut, cut.sheet == self.sheet.id {
       let frame = geometry.frame(of: cut.area).intersection(area.insetBy(dx: -8, dy: -8))
-      if !frame.isNull && !self.visible.isEmpty {
+      if !frame.isEmpty && !self.visible.isEmpty {
         ZStack {
           // The gaps have to be visible on top of the selection, too
           Rectangle()
@@ -1115,10 +1258,11 @@ struct SheetGrid: View {
     let area = viewport.area(of: part)
     let columns = viewport.columns(of: part)
     let rows = viewport.rows(of: part)
+    let visibleColumns = geometry.columns.hidden.outside(in: columns)
     let merged = self.mergedAreas.touching(StyleArea(columns: columns, rows: rows))
     return ZStack(alignment: .topLeading) {
-      ForEach(rows, id: \.self) { row in
-        ForEach(columns, id: \.self) { column in
+      ForEach(geometry.rows.hidden.outside(in: rows), id: \.self) { row in
+        ForEach(visibleColumns, id: \.self) { column in
           let pos = CellPosition(column: column, row: row)
           if merged[pos] == nil {
             self.cell(pos, name: pos.description, geometry.frame(of: pos), settings)
@@ -1128,8 +1272,11 @@ struct SheetGrid: View {
       // Each has its full size, also where only some of its cells are visible. So the parts of the
       // grid fit together.
       ForEach(merged.areas, id: \.self) { area in
-        self.cell(area.first, name: String(localized: "\(area.description), merged"),
-                  geometry.frame(of: StyleArea(area)), settings)
+        let frame = geometry.frame(of: StyleArea(area))
+        if !frame.isEmpty {
+          self.cell(area.first, name: String(localized: "\(area.description), merged"), frame,
+                    settings)
+        }
       }
       BorderLayer(sheet: self.sheet, workbookStyle: settings.style, geometry: geometry,
                   columns: columns, rows: rows)
@@ -1327,6 +1474,49 @@ private struct HeaderButtonStyle: ButtonStyle {
       }
       // It reacts to the click at once, and fades when the button is released
       .animation(isPressed ? nil : .easeOut(duration: 0.2), value: isPressed)
+  }
+}
+
+///
+/// Shows that columns or rows are hidden between two names
+///
+private struct HiddenMarker: View {
+  let isColumn: Bool
+  /// Is the active cell a hidden one?
+  let isActive: Bool
+
+  @State private var isHovered = false
+
+  var body: some View {
+    let isHighlighted = self.isHovered || self.isActive
+    let shape = RoundedRectangle(cornerRadius: 4)
+    Arrows()
+      .fill(isHighlighted ? AnyShapeStyle(.white) : AnyShapeStyle(.secondary))
+      .rotationEffect(self.isColumn ? .zero : .degrees(90))
+      .frame(width: 10, height: 10)
+      .frame(width: 14, height: 14)
+      .background(isHighlighted ? AnyShapeStyle(.tint) : AnyShapeStyle(.quaternary), in: shape)
+      // The border between the names must not be visible through it
+      .background(.background, in: shape)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .onHover { isHovered in
+        self.isHovered = isHovered
+      }
+  }
+
+  /// Two triangles that point to the left and to the right
+  private struct Arrows: Shape {
+    nonisolated func path(in rect: CGRect) -> Path {
+      return Path { path in
+        for direction in [CGFloat(-1), 1] {
+          let x = rect.midX + direction
+          path.move(to: CGPoint(x: x, y: rect.minY + 1))
+          path.addLine(to: CGPoint(x: x, y: rect.maxY - 1))
+          path.addLine(to: CGPoint(x: x + direction * (rect.width / 2 - 1), y: rect.midY))
+          path.closeSubpath()
+        }
+      }
+    }
   }
 }
 
@@ -1530,17 +1720,21 @@ private struct BorderLayer: View {
       // default one, would be darker where they overlap
       var lines: [CellBorders.Edge: Path] = [:]
       var grid = Path()
-      for row in self.rows {
-        for column in self.columns {
+      let columns = self.geometry.columns.hidden.outside(in: self.columns)
+      let rows = self.geometry.rows.hidden.outside(in: self.rows)
+      for row in rows {
+        for column in columns {
           let pos = CellPosition(column: column, row: row)
           let frame = self.geometry.frame(of: pos)
           let mergedArea = merged[pos]
-          for side in CellBorders.Side.allCases where mergedArea?.isEdge(side, of: pos) ?? true {
+          for side in CellBorders.Side.allCases {
             // The other sides belong to the cells before
-            if side == .bottom || side == .right || side == .top && row == self.rows.lowerBound ||
-                side == .left && column == self.columns.lowerBound {
-              if let edge = self.sheet.value.border(side, at: pos,
-                                                    workbookStyle: self.workbookStyle) {
+            if side == .bottom || side == .right || side == .top && row == rows.first ||
+                side == .left && column == columns.first {
+              guard let edgePos = self.edgePosition(side, of: pos, in: mergedArea) else {
+                continue
+              }
+              if let edge = self.border(side, at: edgePos) {
                 lines[edge, default: Path()].addRect(self.line(side, of: frame, width: edge.width))
               } else {
                 grid.addRect(self.gridLine(side, of: frame))
@@ -1559,6 +1753,68 @@ private struct BorderLayer: View {
     .offset(x: area.minX, y: area.minY)
     .allowsHitTesting(false)
     .accessibilityHidden(true)
+  }
+
+  /// Returns the next visible cell at one side, or nil at the edge of the sheet.
+  private func visibleNeighbor(_ side: CellBorders.Side, of pos: CellPosition) -> CellPosition? {
+    let (columns, rows) = (self.geometry.columns, self.geometry.rows)
+    var pos = pos
+    switch side {
+      case .left, .top:
+        let previous = side == .left ? columns.hidden.lastOutside(upTo: pos.column - 1) :
+          rows.hidden.lastOutside(upTo: pos.row - 1)
+        guard let previous else {
+          return nil
+        }
+        if side == .left {
+          pos.column = previous
+        } else {
+          pos.row = previous
+        }
+      case .right:
+        pos.column = columns.hidden.firstOutside(from: pos.column + 1)
+      case .bottom:
+        pos.row = rows.hidden.firstOutside(from: pos.row + 1)
+    }
+    return pos.column < columns.count && pos.row < rows.count ? pos : nil
+  }
+
+  /// Returns the cell that has the border at one side of a visible cell. In a merged cell, it is
+  /// the one at the edge, which can be hidden. It is nil if the side is within the merged cell.
+  private func edgePosition(_ side: CellBorders.Side,
+                            of pos: CellPosition,
+                            in merged: CellArea?) -> CellPosition? {
+    guard let merged else {
+      return pos
+    }
+    if let neighbor = self.visibleNeighbor(side, of: pos), merged.contains(neighbor) {
+      return nil
+    }
+    var pos = pos
+    switch side {
+      case .left:
+        pos.column = merged.columns.lowerBound
+      case .right:
+        pos.column = merged.columns.upperBound
+      case .top:
+        pos.row = merged.rows.lowerBound
+      case .bottom:
+        pos.row = merged.rows.upperBound
+    }
+    return pos
+  }
+
+  /// Returns the border at one side of a cell. If the next cell is hidden, it can also be the one
+  /// of the visible cell behind it, since both are at the same place.
+  private func border(_ side: CellBorders.Side, at pos: CellPosition) -> CellBorders.Edge? {
+    if let edge = self.sheet.value.border(side, at: pos, workbookStyle: self.workbookStyle) {
+      return edge
+    }
+    guard let neighbor = self.visibleNeighbor(side, of: pos), neighbor != pos.neighbor(at: side)
+    else {
+      return nil
+    }
+    return self.sheet.value.border(side.opposite, at: neighbor, workbookStyle: self.workbookStyle)
   }
 
   /// Where lines cross, the wider one is on top.

@@ -74,6 +74,12 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("column-width-set!", self.columnWidthSet))
     self.define(Procedure("row-height", self.rowHeight))
     self.define(Procedure("row-height-set!", self.rowHeightSet))
+    self.define(Procedure("columns-hide!", self.columnsHide))
+    self.define(Procedure("columns-unhide!", self.columnsUnhide))
+    self.define(Procedure("hidden-columns", self.hiddenColumns))
+    self.define(Procedure("rows-hide!", self.rowsHide))
+    self.define(Procedure("rows-unhide!", self.rowsUnhide))
+    self.define(Procedure("hidden-rows", self.hiddenRows))
     self.define(Procedure("frozen-columns", self.frozenColumns))
     self.define(Procedure("frozen-columns-set!", self.frozenColumnsSet))
     self.define(Procedure("frozen-rows", self.frozenRows))
@@ -590,6 +596,70 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
       content.layout.rowHeights[row] = height
     }
     return .void
+  }
+
+  /// Hides columns or rows, or shows them again.
+  private func setHidden(_ isHidden: Bool,
+                         _ sheet: Expr,
+                         _ index: Expr,
+                         _ count: Expr?,
+                         isColumn: Bool) throws -> Expr {
+    let run = try self.writingRun()
+    let sheet = try self.sheet(sheet)
+    let layout = try run.content(of: sheet).layout
+    let first = try self.index(index, isColumn: isColumn)
+    let size = isColumn ? layout.columnCount : layout.rowCount
+    guard first < size else {
+      throw self.failure(isColumn ? "the sheet has no column $0" : "the sheet has no row $0", index)
+    }
+    let count = try count?.asInt(above: 1, below: size - first + 1) ?? 1
+    let range = first...(first + count - 1)
+    guard !isHidden || (isColumn ? layout.canHide(columns: range) : layout.canHide(rows: range))
+    else {
+      throw self.failure("$0 cannot be hidden, since nothing would be visible", index)
+    }
+    try run.change(sheet) { content in
+      switch (isColumn, isHidden) {
+        case (true, true):
+          content.layout.hiddenColumns.insert(range)
+        case (true, false):
+          content.layout.hiddenColumns.remove(range)
+        case (false, true):
+          content.layout.hiddenRows.insert(range)
+        case (false, false):
+          content.layout.hiddenRows.remove(range)
+      }
+    }
+    return .void
+  }
+
+  private func columnsHide(_ sheet: Expr, _ column: Expr, _ count: Expr?) throws -> Expr {
+    return try self.setHidden(true, sheet, column, count, isColumn: true)
+  }
+
+  private func columnsUnhide(_ sheet: Expr, _ column: Expr, _ count: Expr?) throws -> Expr {
+    return try self.setHidden(false, sheet, column, count, isColumn: true)
+  }
+
+  private func rowsHide(_ sheet: Expr, _ row: Expr, _ count: Expr?) throws -> Expr {
+    return try self.setHidden(true, sheet, row, count, isColumn: false)
+  }
+
+  private func rowsUnhide(_ sheet: Expr, _ row: Expr, _ count: Expr?) throws -> Expr {
+    return try self.setHidden(false, sheet, row, count, isColumn: false)
+  }
+
+  /// Returns a list with the indices.
+  private func list(_ indices: IndexRanges) -> Expr {
+    return .makeList(Exprs(indices.ranges.joined().map { .makeNumber($0) }))
+  }
+
+  private func hiddenColumns(_ sheet: Expr) throws -> Expr {
+    return self.list(try self.documentSheet(sheet).layout.hiddenColumns)
+  }
+
+  private func hiddenRows(_ sheet: Expr) throws -> Expr {
+    return self.list(try self.documentSheet(sheet).layout.hiddenRows)
   }
 
   private func frozenColumns(_ sheet: Expr) throws -> Expr {

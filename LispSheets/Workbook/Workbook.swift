@@ -265,6 +265,10 @@ nonisolated struct SheetLayout: Hashable, Sendable {
   /// Widths of columns in points, for columns that do not have the default width
   var columnWidths: [Int: Double] = [:]
   var rowHeights: [Int: Double] = [:]
+  /// They keep their sizes and contents (see `IndexRanges.swift`). At least one column and one row
+  /// are visible.
+  var hiddenColumns = IndexRanges()
+  var hiddenRows = IndexRanges()
   var frozenColumns = 0
   var frozenRows = 0
   var mergedAreas = MergedAreas()
