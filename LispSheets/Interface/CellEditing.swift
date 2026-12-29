@@ -179,33 +179,53 @@ final class CellInput {
 
 ///
 /// The place of the text that is typed into a cell. It covers the cell and grows with the text:
-/// first to the right, and at the edge of the grid downwards.
+/// first away from the side where the text is aligned, and at the edge of the grid downwards.
 ///
 nonisolated struct CellEditorLayout: Equatable {
   let size: CGSize
+  /// How far the start is moved from that of the cell; negative if the text grows to the left
+  let offset: CGFloat
   /// The space above the text
   let inset: CGFloat
 
   /// Room for the cursor, and for small differences to what the text field measures
   static let slack: CGFloat = 6
 
-  /// `room` is the size of the grid to the right of the start of the cell and below it, and
+  /// `room` is the size of the grid to the right of the start of the cell and below it,
+  /// `roomBefore` is the width of what is visible to the left of the cell, and
   /// `measure` returns the size of the text in lines of the given width.
   init(cell: CGSize,
        room: CGSize,
+       roomBefore: CGFloat = 0,
        wraps: Bool = false,
+       horizontal: HorizontalAlignment = .leading,
        alignment: CellStyle.VerticalAlignment? = nil,
        measure: (CGFloat) -> CGSize) {
     let padding = 2 * CellText.padding
+    let before = max(0, roomBefore)
     var width = cell.width
+    var offset: CGFloat = 0
     if !wraps {
       let line = measure(.greatestFiniteMagnitude).width.rounded(.up) + padding +
         CellEditorLayout.slack
-      width = max(cell.width, min(line, room.width))
+      switch horizontal {
+        case .trailing:
+          width = max(cell.width, min(line, cell.width + before))
+          offset = cell.width - width
+        case .center:
+          width = max(cell.width, min(line, room.width + before))
+          if width > cell.width {
+            // It grows to both sides, but not over the edges of the grid
+            offset = max(-before, min((cell.width - width) / 2, room.width - width))
+          }
+        default:
+          width = max(cell.width, min(line, room.width))
+      }
     }
     let text = measure(max(1, width - padding)).height.rounded(.up)
     let height = max(cell.height, min(text, room.height))
     self.size = CGSize(width: width, height: height)
+    self.offset = offset
     let space = max(0, height - text)
     switch alignment {
       case .top:
@@ -295,15 +315,19 @@ struct CellMirror: View {
   let references: [FormulaText.Reference]
   let style: CellStyle
   let inset: CGFloat
+  let alignment: HorizontalAlignment
 
   var body: some View {
     Text(ReferenceColors.text(self.text, self.references))
       .font(Font(CellText.font(for: self.style)))
       .foregroundStyle(self.style.color.map { AnyShapeStyle(Color($0)) } ??
                          AnyShapeStyle(.primary))
+      .multilineTextAlignment(self.alignment == .center ? .center :
+                                self.alignment == .trailing ? .trailing : .leading)
       .padding(.horizontal, CellText.padding)
       .padding(.top, self.inset)
-      .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+      .frame(maxWidth: .infinity, maxHeight: .infinity,
+             alignment: Alignment(horizontal: self.alignment, vertical: .top))
       // The formula bar has the same text
       .accessibilityHidden(true)
       .allowsHitTesting(false)

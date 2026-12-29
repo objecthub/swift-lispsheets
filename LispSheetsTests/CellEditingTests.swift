@@ -5,6 +5,7 @@
 
 import CoreGraphics
 import Foundation
+import SwiftUI
 import Testing
 @testable import LispSheets
 
@@ -141,6 +142,24 @@ struct CellEditorLayoutTests {
     #expect(layout.inset == 0)
   }
 
+  @Test func growsAwayFromTheAlignedSide() {
+    func layout(_ length: CGFloat, _ alignment: HorizontalAlignment) -> CellEditorLayout {
+      return CellEditorLayout(cell: self.cell, room: CGSize(width: 180, height: 200),
+                              roomBefore: 100, horizontal: alignment) { width in
+        CGSize(width: min(length, width), height: 16 * max(1, (length / width).rounded(.up)))
+      }
+    }
+    let extra = 2 * CellText.padding + CellEditorLayout.slack
+    #expect(layout(20, .trailing).offset == 0)
+    #expect(layout(100, .trailing).size.width == 100 + extra)
+    #expect(layout(100, .trailing).offset == 80 - 100 - extra)
+    #expect(layout(1000, .trailing).size.width == 180)
+    #expect(layout(1000, .trailing).offset == -100)
+    #expect(layout(100, .center).offset == (80 - 100 - extra) / 2)
+    #expect(layout(1000, .center).size.width == 280)
+    #expect(layout(1000, .center).offset == -100)
+  }
+
   @Test func growsDownwardsWithWrapping() {
     #expect(self.layout(150, wraps: true).size == CGSize(width: 80, height: 48))
   }
@@ -154,5 +173,35 @@ struct CellEditorLayoutTests {
     #expect(self.layout(20).inset == 4)
     #expect(self.layout(20, .top).inset == 0)
     #expect(self.layout(20, .bottom).inset == 8)
+  }
+}
+
+/// Tests of text with several lines
+@MainActor
+struct CellTextTests {
+
+  @Test func splitsLines() {
+    #expect(CellText.lines(of: "One") == nil)
+    #expect(CellText.lines(of: "One\nTwo\r\n\n") == ["One", "Two", "", ""])
+  }
+
+  @Test func measuresAllLines() {
+    func text(_ text: String, wrap: Bool = false) -> CellText {
+      return CellText(CellState(text: text), style: CellStyle(wrap: wrap), locale: nil)
+    }
+    let line = text("Longer").height(inWidth: 200)
+    #expect(text("Longer\nX").height(inWidth: 200) > line)
+    #expect(text("Longer\nX").height(inWidth: 200) ==
+              text("Longer\nX", wrap: true).height(inWidth: 200))
+    #expect(text("Longer\n").height(inWidth: 200) == text("Longer\nX").height(inWidth: 200))
+    #expect(text("X\nLonger").width == text("Longer").width)
+  }
+
+  @Test func alignsLikeTheValue() {
+    let number = CellState(value: .integer(1))
+    #expect(CellText.alignment(of: nil, CellStyle()) == .leading)
+    #expect(CellText.alignment(of: number, CellStyle()) == .trailing)
+    #expect(CellText.alignment(of: number, CellStyle(align: .center)) == .center)
+    #expect(CellText.alignment(of: CellState(boolean: true), CellStyle()) == .center)
   }
 }

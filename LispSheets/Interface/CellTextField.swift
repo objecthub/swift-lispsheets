@@ -19,6 +19,7 @@ struct CellTextField: NSViewRepresentable {
     var color: NSColor = .textColor
     /// The space at the left and right, and at the top
     var padding = CGSize(width: 6, height: 3)
+    var alignment = NSTextAlignment.left
     /// Does the text continue in another line? Otherwise, it scrolls sideways.
     var wraps = false
   }
@@ -145,7 +146,12 @@ final class CellTextView: NSTextView {
       self.font = field.look.font
       self.textColor = field.look.color
       self.insertionPointColor = field.look.color
-      self.typingAttributes = [.font: field.look.font, .foregroundColor: field.look.color]
+      let paragraph = NSMutableParagraphStyle()
+      paragraph.alignment = field.look.alignment
+      self.defaultParagraphStyle = paragraph
+      self.typingAttributes = [.font: field.look.font, .foregroundColor: field.look.color,
+                               .paragraphStyle: paragraph]
+      self.alignment = field.look.alignment
       self.textContainerInset = field.look.padding
     }
     // The document cannot be edited for a moment while it is saved, which must not take the focus
