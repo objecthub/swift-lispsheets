@@ -225,18 +225,24 @@ nonisolated struct GridSelection: Hashable, Sendable {
     return selection
   }
 
-  /// Returns the selection after its end was moved.
-  func extended(_ columns: Int, _ rows: Int) -> GridSelection {
-    return self.extended(to: GridSelection.moved(self.end, columns, rows))
+  /// Returns the selection after its end was moved. With a `layout`, the end skips what is hidden.
+  func extended(_ columns: Int,
+                _ rows: Int,
+                skippingHiddenOf layout: SheetLayout? = nil) -> GridSelection {
+    return self.extended(to: GridSelection.moved(self.end, columns, rows, layout))
   }
 
   /// Returns the selection after its end was moved until other cells are selected. Within a merged
   /// cell, a single step would change nothing.
-  func extended(_ columns: Int, _ rows: Int, in merged: MergedAreas) -> GridSelection {
+  func extended(_ columns: Int,
+                _ rows: Int,
+                in merged: MergedAreas,
+                skippingHiddenOf layout: SheetLayout? = nil) -> GridSelection {
     let old = self.adjusted(to: merged)
     var selection = old
     while true {
-      let new = selection.extended(columns, rows).adjusted(to: merged)
+      let new = selection.extended(columns, rows, skippingHiddenOf: layout)
+        .adjusted(to: merged)
       if new.end == selection.end || !new.isEquivalent(to: old) {
         return new
       }
@@ -246,7 +252,10 @@ nonisolated struct GridSelection: Hashable, Sendable {
 
   /// Returns the selection of a single cell next to the active one. Through a merged cell, the user
   /// moves in a straight line: below a wide one, the column is the same as above it.
-  func moved(_ columns: Int, _ rows: Int) -> GridSelection {
+  /// With a `layout`, the user skips what is hidden.
+  func moved(_ columns: Int,
+             _ rows: Int,
+             skippingHiddenOf layout: SheetLayout? = nil) -> GridSelection {
     var pos = self.kind == .cells ? self.start : self.active
     if let area = self.activeArea {
       if columns != 0 {
@@ -256,12 +265,34 @@ nonisolated struct GridSelection: Hashable, Sendable {
         pos.row = rows > 0 ? area.rows.upperBound : area.rows.lowerBound
       }
     }
-    return GridSelection(GridSelection.moved(pos, columns, rows))
+    return GridSelection(GridSelection.moved(pos, columns, rows, layout))
   }
 
-  private static func moved(_ pos: CellPosition, _ columns: Int, _ rows: Int) -> CellPosition {
-    return CellPosition(column: min(max(0, pos.column + columns), CellPosition.maxColumn),
-                        row: min(max(0, pos.row + rows), CellPosition.maxRow))
+  private static func moved(_ pos: CellPosition,
+                            _ columns: Int,
+                            _ rows: Int,
+                            _ layout: SheetLayout?) -> CellPosition {
+    return CellPosition(column: self.moved(pos.column, by: columns, last: CellPosition.maxColumn,
+                                           layout?.hiddenColumns, count: layout?.columnCount),
+                        row: self.moved(pos.row, by: rows, last: CellPosition.maxRow,
+                                        layout?.hiddenRows, count: layout?.rowCount))
+  }
+
+  /// If there is nothing visible in this direction, the index stays the same.
+  private static func moved(_ index: Int,
+                            by step: Int,
+                            last: Int,
+                            _ hidden: IndexRanges?,
+                            count: Int?) -> Int {
+    let new = min(max(0, index + step), last)
+    guard step != 0, let hidden, let count, hidden.contains(new) else {
+      return new
+    }
+    if step < 0 {
+      return hidden.lastOutside(upTo: new) ?? index
+    }
+    let next = hidden.firstOutside(from: new)
+    return next < count ? next : index
   }
 
   /// Returns the selection without what is behind the end of the sheet, e.g. after rows were
@@ -303,6 +334,49 @@ nonisolated extension GridSelection {
     return GridSelection(first, change.affectsRows ? .rows : .columns).extended(to: last)
   }
 
+  /// Returns what the menus call some columns or rows, e.g. "Column C" or "Rows 3–5".
+  static func title(_ kind: Kind, _ indices: ClosedRange<Int>) -> String {
+    func name(_ index: Int) -> String {
+      return kind == .columns ? CellPosition.columnName(index) : String(index + 1)
+    }
+    let title = kind == .columns ? "Column" : "Row"
+    return indices.count == 1 ? "\(title) \(name(indices.lowerBound))" :
+      "\(title)s \(name(indices.lowerBound))–\(name(indices.upperBound))"
+  }
+
+  /// The selected indices if whole columns or rows are selected
+  var indices: ClosedRange<Int>? {
+    return self.kind == .columns ? self.columns : self.kind == .rows ? self.rows : nil
+  }
+
+  /// An item of the menu that shows hidden columns or rows again
+  nonisolated struct UnhideItem: Hashable {
+    let title: String
+    let indices: ClosedRange<Int>
+  }
+
+  /// Returns the ways to show what is hidden in the selected columns or rows and next to them, and
+  /// to show everything if there is more. `count` is the number of all columns or rows.
+  func unhideItems(_ hidden: IndexRanges, count: Int) -> [UnhideItem] {
+    guard let indices = self.indices else {
+      return []
+    }
+    var near = hidden.ranges(touching: (indices.lowerBound - 1)...(indices.upperBound + 1))
+    let isEverything = near.count == hidden.ranges.count
+    if near.count > 2, let first = near.first, let last = near.last {
+      // The menu must not get too long
+      near = [first.lowerBound...last.upperBound]
+    }
+    var items = near.map {
+      UnhideItem(title: "Unhide \(GridSelection.title(self.kind, $0))", indices: $0)
+    }
+    if !isEverything || near.count > 1 {
+      items.append(UnhideItem(title: self.kind == .columns ? "Unhide All Columns" :
+                                "Unhide All Rows", indices: 0...(count - 1)))
+    }
+    return items
+  }
+
   /// The ways to insert and delete columns or rows if whole ones are selected. As many are inserted
   /// as are selected, and all selected ones are deleted.
   var changes: [ChangeItem] {
@@ -312,9 +386,8 @@ nonisolated extension GridSelection {
           return []
         }
         let (first, count) = (columns.lowerBound, columns.count)
-        let names = (CellPosition.columnName(first), CellPosition.columnName(columns.upperBound))
         let new = count == 1 ? "Column" : "\(count) Columns"
-        let old = count == 1 ? "Column \(names.0)" : "Columns \(names.0)–\(names.1)"
+        let old = GridSelection.title(.columns, columns)
         return [
           ChangeItem(title: "Insert \(new) Before",
                      change: .insertColumns(at: first, count: count)),
@@ -328,7 +401,7 @@ nonisolated extension GridSelection {
         }
         let (first, count) = (rows.lowerBound, rows.count)
         let new = count == 1 ? "Row" : "\(count) Rows"
-        let old = count == 1 ? "Row \(first + 1)" : "Rows \(first + 1)–\(rows.upperBound + 1)"
+        let old = GridSelection.title(.rows, rows)
         return [
           ChangeItem(title: "Insert \(new) Above", change: .insertRows(at: first, count: count)),
           ChangeItem(title: "Insert \(new) Below",

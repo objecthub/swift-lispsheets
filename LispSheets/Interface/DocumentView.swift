@@ -1412,8 +1412,9 @@ struct WorkbookView: View {
     }
     let selection = self.selection(sheet)
     self.cellInput.selections[sheet.id] =
-      extends ? selection.extended(columns, rows, in: sheet.layout.mergedAreas) :
-      selection.moved(columns, rows)
+      extends ? selection.extended(columns, rows, in: sheet.layout.mergedAreas,
+                                   skippingHiddenOf: sheet.layout) :
+      selection.moved(columns, rows, skippingHiddenOf: sheet.layout)
   }
 
   private func clear(_ sheet: SheetSnapshot) {
@@ -1560,6 +1561,35 @@ struct WorkbookView: View {
     }
   }
 
+  /// Hides columns or rows and selects the next one, or shows them again and selects them.
+  private func setHidden(_ isHidden: Bool,
+                         _ kind: GridSelection.Kind,
+                         _ indices: ClosedRange<Int>,
+                         _ sheet: SheetSnapshot) {
+    guard self.commit() else {
+      return
+    }
+    // The other coordinate stays, so that the active cell is still a visible one
+    var first = self.selection(sheet).active
+    var last = first
+    do {
+      if kind == .columns {
+        try self.model.setHidden(isHidden, columns: indices, ofSheet: sheet.id)
+        let next = isHidden ? sheet.layout.visibleNeighbor(ofColumns: indices) : nil
+        first.column = next ?? indices.lowerBound
+        last.column = next ?? indices.upperBound
+      } else {
+        try self.model.setHidden(isHidden, rows: indices, ofSheet: sheet.id)
+        let next = isHidden ? sheet.layout.visibleNeighbor(ofRows: indices) : nil
+        first.row = next ?? indices.lowerBound
+        last.row = next ?? indices.upperBound
+      }
+      self.cellInput.selections[sheet.id] = GridSelection(first, kind).extended(to: last)
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
   private func grid(_ sheet: SheetSnapshot) -> some View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
               origins: self.scrollOrigins, jump: self.jumps, isEditable: self.isEditable,
@@ -1608,6 +1638,8 @@ struct WorkbookView: View {
       } catch {
         self.error = error.localizedDescription
       }
+    }, setHidden: { kind, indices, isHidden in
+      self.setHidden(isHidden, kind, indices, sheet)
     }, add: { kind in
       if self.commit() {
         self.askForSize(isColumns: kind == .columns)

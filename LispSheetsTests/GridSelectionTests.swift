@@ -139,4 +139,56 @@ struct GridSelectionTests {
     #expect(GridSelection(try self.position("A3")).changes.isEmpty)
     #expect(GridSelection(try self.position("A3"), .sheet).changes.isEmpty)
   }
+
+  // MARK: - Hidden columns and rows
+
+  @Test func movingSkipsHiddenCells() throws {
+    var layout = SheetLayout()
+    layout.hiddenColumns = IndexRanges([0...0, 2...4, 25...25])
+    layout.hiddenRows = IndexRanges([1...150])
+    func moved(_ name: String, _ columns: Int, _ rows: Int) throws -> String {
+      return GridSelection(try self.position(name))
+        .moved(columns, rows, skippingHiddenOf: layout).name
+    }
+    #expect(try moved("B1", 1, 0) == "F1" && moved("F1", -1, 0) == "B1")
+    #expect(try moved("B1", 0, 1) == "B152" && moved("B152", 0, -1) == "B1")
+    // There is nothing visible in this direction
+    #expect(try moved("B1", -1, 0) == "B1" && moved("Y1", 1, 0) == "Y1")
+    // From a hidden cell
+    #expect(try moved("D1", 1, 0) == "F1" && moved("D1", 0, 1) == "D152")
+    let selection = GridSelection(try self.position("B1"))
+      .extended(1, 0, in: MergedAreas(), skippingHiddenOf: layout)
+    #expect(selection.name == "B1:F1")
+  }
+
+  @Test func menuItemsForHiddenColumns() throws {
+    func titles(_ name: String, _ hidden: [ClosedRange<Int>]) throws -> [String] {
+      return try #require(GridSelection(name)).unhideItems(IndexRanges(hidden), count: 26)
+        .map(\.title)
+    }
+    #expect(try titles("F:F", [2...4]) == ["Unhide Columns C–E"])
+    #expect(try titles("B:B", [2...4, 9...9]) == ["Unhide Columns C–E", "Unhide All Columns"])
+    #expect(try titles("G:G", [2...4]) == ["Unhide All Columns"])
+    #expect(try titles("A:Z", [2...2, 4...4, 6...7]) == ["Unhide Columns C–H"])
+    #expect(try titles("3:3", [3...3]) == ["Unhide Row 4"])
+    #expect(try titles("A:A", []) == [])
+    #expect(try titles("C3", [2...4]) == [])
+  }
+
+  @Test func rangesOfIndices() {
+    var set = IndexRanges([5...6, 1...2, 9...9])
+    #expect(set.ranges == [1...2, 5...6, 9...9])
+    set.insert(3...4)
+    #expect(set.ranges == [1...6, 9...9])
+    set.remove(3...3)
+    #expect(set.ranges == [1...2, 4...6, 9...9])
+    #expect(set.contains(4) && !set.contains(3) && !set.contains(10))
+    #expect(set.outside(in: 0...10) == [0, 3, 7, 8, 10])
+    #expect(set.firstOutside(from: 4) == 7 && set.firstOutside(from: 3) == 3)
+    #expect(set.lastOutside(upTo: 6) == 3 && set.lastOutside(upTo: -1) == nil)
+    set.insert(0...0)
+    #expect(set.lastOutside(upTo: 2) == nil)
+    set.remove(0...20)
+    #expect(set.isEmpty)
+  }
 }

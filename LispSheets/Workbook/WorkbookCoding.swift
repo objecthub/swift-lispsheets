@@ -537,6 +537,17 @@ nonisolated extension WorkbookSheet {
     }
     // All contents have to be visible, even if another program has written the file
     self.growToContent()
+    func ranges(_ ranges: [(first: UInt32, last: UInt32)], count: Int) -> IndexRanges {
+      return IndexRanges(ranges.compactMap { range in
+        range.first <= range.last && range.first < count ?
+          Int(range.first)...min(Int(range.last), count - 1) : nil
+      })
+    }
+    self.layout.hiddenColumns = ranges(message.hiddenColumns.map { ($0.first, $0.last) },
+                                       count: self.layout.columnCount)
+    self.layout.hiddenRows = ranges(message.hiddenRows.map { ($0.first, $0.last) },
+                                    count: self.layout.rowCount)
+    self.layout.showSomething()
     self.tables = try message.tables.map { try TableDefinition($0) }
     self.unknown = UnknownFields(message.withUnknownFields)
   }
@@ -562,6 +573,18 @@ nonisolated extension WorkbookSheet {
     message.frozenRows = UInt32(self.layout.frozenRows)
     message.columnCount = UInt32(self.layout.columnCount)
     message.rowCount = UInt32(self.layout.rowCount)
+    message.hiddenColumns = self.layout.hiddenColumns.ranges.map { range in
+      .with {
+        $0.first = UInt32(range.lowerBound)
+        $0.last = UInt32(range.upperBound)
+      }
+    }
+    message.hiddenRows = self.layout.hiddenRows.ranges.map { range in
+      .with {
+        $0.first = UInt32(range.lowerBound)
+        $0.last = UInt32(range.upperBound)
+      }
+    }
     message.mergedAreas = self.layout.mergedAreas.areas.map(\.description)
     if let style = self.styles.sheet.messageUnlessEmpty {
       message.style = style

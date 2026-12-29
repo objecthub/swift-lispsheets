@@ -71,6 +71,7 @@ final class WorkbookModel {
     case duplicateSheetName(String)
     case invalidChange
     case invalidSheetSize
+    case nothingVisible
     case damaged(WorkbookBundle.Part)
     case unknownTable
     case invalidTableName(String)
@@ -113,6 +114,8 @@ final class WorkbookModel {
           return "A sheet has at least one column and one row, and at most " +
             "\(SheetLayout.maxColumnCount.formatted()) columns and " +
             "\(SheetLayout.maxRowCount.formatted()) rows."
+        case .nothingVisible:
+          return "At least one column and one row have to stay visible."
         case .damaged(let part):
           return "The \(part.title) is damaged and cannot be changed."
         case .unknownTable:
@@ -1508,6 +1511,40 @@ final class WorkbookModel {
     try self.changeFormat(ofSheet: sheet, count == 0 ? "Unfreeze Rows" : "Freeze Rows") {
       content, _ in
       content.layout.frozenRows = count
+    }
+  }
+
+  /// Hides columns, or shows them again.
+  func setHidden(_ isHidden: Bool, columns: ClosedRange<Int>, ofSheet sheet: SheetID) throws {
+    let layout = self.workbook.sheets[try self.index(of: sheet)].layout
+    guard !isHidden || layout.canHide(columns: columns) else {
+      throw ModelError.nothingVisible
+    }
+    let name = (isHidden ? "Hide Column" : "Unhide Column") + (columns.count == 1 ? "" : "s")
+    try self.changeFormat(ofSheet: sheet, name) { content, _ in
+      if !isHidden {
+        content.layout.hiddenColumns.remove(columns)
+      } else if columns.upperBound < content.layout.columnCount &&
+                  content.layout.canHide(columns: columns) {
+        // Otherwise, a program has changed the sheet in the meantime
+        content.layout.hiddenColumns.insert(columns)
+      }
+    }
+  }
+
+  /// Hides rows, or shows them again.
+  func setHidden(_ isHidden: Bool, rows: ClosedRange<Int>, ofSheet sheet: SheetID) throws {
+    let layout = self.workbook.sheets[try self.index(of: sheet)].layout
+    guard !isHidden || layout.canHide(rows: rows) else {
+      throw ModelError.nothingVisible
+    }
+    let name = (isHidden ? "Hide Row" : "Unhide Row") + (rows.count == 1 ? "" : "s")
+    try self.changeFormat(ofSheet: sheet, name) { content, _ in
+      if !isHidden {
+        content.layout.hiddenRows.remove(rows)
+      } else if rows.upperBound < content.layout.rowCount && content.layout.canHide(rows: rows) {
+        content.layout.hiddenRows.insert(rows)
+      }
     }
   }
 

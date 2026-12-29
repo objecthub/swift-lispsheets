@@ -227,6 +227,33 @@ struct WorkbookProceduresTests {
     #expect(model.workbook.sheets[0].layout == SheetLayout())
   }
 
+  @Test func commandsHideRowsAndColumns() async throws {
+    let model = try await self.run("""
+      (columns-hide! #f "C" 3)
+      (columns-unhide! #f 3)
+      (rows-hide! #f 4)
+      (cell-set! #f "A1" (equal? (hidden-columns #f) '(2 4)))
+      (cell-set! #f "A2" (equal? (hidden-rows #f) '(4)))
+      """)
+    #expect(model.commandError == nil)
+    #expect(model.workbook.sheets[0].layout.hiddenColumns.ranges == [2...2, 4...4])
+    #expect(model.workbook.sheets[0].layout.hiddenRows.ranges == [4...4])
+    for name in ["A1", "A2"] {
+      let content = model.workbook.sheets[0].cells[try self.position(name)]?.content
+      #expect(content == .value(CellValue(true)))
+    }
+  }
+
+  @Test(arguments: [
+    "(columns-hide! #f 0 26)", "(rows-hide! #f 200)", "(rows-hide! #f 199 2)",
+    "(columns-unhide! #f \"AA\")"
+  ])
+  func reportsWhatCannotBeHidden(_ code: String) async throws {
+    let model = try await self.run(code)
+    #expect(model.commandError?.command == "Test")
+    #expect(model.workbook.sheets[0].layout == SheetLayout())
+  }
+
   @Test func commandsFreezeRowsAndColumns() async throws {
     let model = try await self.run("""
       (frozen-columns-set! #f 2)

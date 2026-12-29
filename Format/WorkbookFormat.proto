@@ -84,6 +84,15 @@ message Sheet {
   // The size of the sheet
   uint32 column_count = 15;
   uint32 row_count = 16;
+  // The ranges do not overlap
+  repeated IndexRange hidden_columns = 17;
+  repeated IndexRange hidden_rows = 18;
+}
+
+// Consecutive columns or rows
+message IndexRange {
+  uint32 first = 1;
+  uint32 last = 2;
 }
 
 message ColumnWidth {

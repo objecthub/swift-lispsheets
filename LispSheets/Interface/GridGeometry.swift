@@ -14,34 +14,51 @@ nonisolated struct GridGeometry: Hashable, Sendable {
   nonisolated struct Axis: Hashable, Sendable {
     let count: Int
     let defaultSize: CGFloat
+    /// The hidden columns or rows, which have the size 0. At least one is not hidden.
+    let hidden: IndexRanges
     /// The sizes that differ from the default, ordered by index
     private let sizes: [Item]
 
+    /// Consecutive columns or rows with the same size
     private nonisolated struct Item: Hashable, Sendable {
-      let index: Int
+      let indices: ClosedRange<Int>
       let size: CGFloat
-      /// The offset of the end of the column or row
+      /// The offset of the end of the last one
       let end: CGFloat
     }
 
-    init(count: Int, defaultSize: CGFloat, sizes: [Int: Double]) {
+    init(count: Int,
+         defaultSize: CGFloat,
+         sizes: [Int: Double],
+         hidden: IndexRanges = IndexRanges()) {
       self.count = count
       self.defaultSize = defaultSize
+      self.hidden = hidden
+      var all = sizes.filter { 0..<count ~= $0.key && !hidden.contains($0.key) }.map {
+        (indices: $0.key...$0.key, size: max(0, CGFloat($0.value)))
+      }
+      all.append(contentsOf: hidden.ranges.map { (indices: $0, size: 0) })
+      all.sort { $0.indices.lowerBound < $1.indices.lowerBound }
       var items: [Item] = []
-      for (index, size) in sizes.sorted(by: { $0.key < $1.key }) where 0..<count ~= index {
-        let start = Axis.offset(of: index, after: items.last, defaultSize)
-        let size = max(0, CGFloat(size))
-        items.append(Item(index: index, size: size, end: start + size))
+      for (indices, size) in all {
+        let start = Axis.offset(of: indices.lowerBound, after: items.last, defaultSize)
+        items.append(Item(indices: indices, size: size,
+                          end: start + CGFloat(indices.count) * size))
       }
       self.sizes = items
     }
 
+    /// Returns the offset of a column or row that belongs to `item` or is behind it.
     private static func offset(of index: Int, after item: Item?, _ size: CGFloat) -> CGFloat {
-      return (item?.end ?? 0) + CGFloat(index - (item?.index ?? -1) - 1) * size
+      guard let item else {
+        return CGFloat(index) * size
+      }
+      let distance = CGFloat(index - item.indices.upperBound - 1)
+      return item.end + distance * (distance < 0 ? item.size : size)
     }
 
-    /// The last item for which `predicate` holds, which must hold for the first items only
-    private func last(where predicate: (Item) -> Bool) -> Item? {
+    /// The number of the first items for which `predicate` holds, which must not hold for others
+    private func countOfItems(where predicate: (Item) -> Bool) -> Int {
       var (low, high) = (0, self.sizes.count)
       while low < high {
         let middle = (low + high) / 2
@@ -51,36 +68,49 @@ nonisolated struct GridGeometry: Hashable, Sendable {
           high = middle
         }
       }
-      return low == 0 ? nil : self.sizes[low - 1]
+      return low
     }
 
     func offset(of index: Int) -> CGFloat {
-      return Axis.offset(of: index, after: self.last { $0.index < index }, self.defaultSize)
+      let count = self.countOfItems { $0.indices.lowerBound < index }
+      return Axis.offset(of: index, after: count == 0 ? nil : self.sizes[count - 1],
+                         self.defaultSize)
     }
 
     func size(of index: Int) -> CGFloat {
       return self.offset(of: index + 1) - self.offset(of: index)
     }
 
+    /// Returns the first visible column or row from `index` on, or the last one if there is none.
+    func firstVisible(from index: Int) -> Int {
+      let next = self.hidden.firstOutside(from: index)
+      return next < self.count ? next : self.lastVisible
+    }
+
+    var lastVisible: Int {
+      return self.hidden.lastOutside(upTo: self.count - 1) ?? 0
+    }
+
     var length: CGFloat {
       return self.offset(of: self.count)
     }
 
-    /// Returns the column or row at `offset`. Offsets outside of the sheet belong to the first
-    /// or last one.
+    /// Returns the visible column or row at `offset`. Offsets outside of the sheet belong to the
+    /// first or last one.
     func index(at offset: CGFloat) -> Int {
-      let item = self.last { $0.end <= offset }
-      let first = (item?.index ?? -1) + 1
+      let count = self.countOfItems { $0.end <= offset }
+      let item = count == 0 ? nil : self.sizes[count - 1]
+      let first = (item?.indices.upperBound ?? -1) + 1
       let next = Int(max(0, (offset - (item?.end ?? 0)) / self.defaultSize))
       // The next item is larger than the default if the calculated index is behind it
-      let limit = self.sizes.first { $0.index >= first }?.index ?? self.count
-      return min(first + next, limit, self.count - 1)
+      let limit = count < self.sizes.count ? self.sizes[count].indices.lowerBound : self.count
+      return self.firstVisible(from: min(first + next, limit, self.count - 1))
     }
 
-    /// Returns the first column or row that starts at `offset` or after it.
+    /// Returns the first visible column or row that starts at `offset` or after it.
     func firstIndex(startingAt offset: CGFloat) -> Int {
       let index = self.index(at: offset)
-      return self.offset(of: index) < offset ? min(index + 1, self.count - 1) : index
+      return self.offset(of: index) < offset ? self.firstVisible(from: index + 1) : index
     }
 
     /// Returns the columns or rows that are visible between two offsets.
@@ -89,17 +119,19 @@ nonisolated struct GridGeometry: Hashable, Sendable {
       return first...max(first, self.index(at: end))
     }
 
-    /// Returns the number of columns or rows before the border that is closest to `offset`.
+    /// Returns the number of columns or rows before the border that is closest to `offset`. Hidden
+    /// ones at the border are behind it.
     func count(closestTo offset: CGFloat) -> Int {
       let index = self.index(at: offset)
-      return offset - self.offset(of: index) < self.size(of: index) / 2 ? index : index + 1
+      return offset - self.offset(of: index) < self.size(of: index) / 2 ?
+        self.hidden.lastOutside(upTo: index - 1).map { $0 + 1 } ?? 0 : index + 1
     }
 
     /// Returns how many of the first `count` columns or rows can be frozen in a view with the given
-    /// length. A third of it has to remain for the ones that scroll.
+    /// length. A third of it has to remain for the ones that scroll, of which one is visible.
     func frozenCount(_ count: Int, in length: CGFloat) -> Int {
       let limit = length * 2 / 3
-      let count = max(0, min(count, self.count - 1))
+      let count = max(0, min(count, self.lastVisible))
       return self.offset(of: count) <= limit ? count : min(count, self.index(at: limit))
     }
   }
@@ -113,10 +145,12 @@ nonisolated struct GridGeometry: Hashable, Sendable {
   init(_ sheet: WorkbookSheet) {
     self.columns = Axis(count: sheet.layout.columnCount,
                         defaultSize: GridGeometry.defaultColumnWidth,
-                        sizes: sheet.layout.columnWidths)
+                        sizes: sheet.layout.columnWidths,
+                        hidden: sheet.layout.hiddenColumns)
     self.rows = Axis(count: sheet.layout.rowCount,
                      defaultSize: GridGeometry.defaultRowHeight,
-                     sizes: sheet.layout.rowHeights)
+                     sizes: sheet.layout.rowHeights,
+                     hidden: sheet.layout.hiddenRows)
   }
 
   var size: CGSize {

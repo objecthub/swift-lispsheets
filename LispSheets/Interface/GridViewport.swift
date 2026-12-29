@@ -116,16 +116,17 @@ nonisolated struct GridViewport: Hashable, Sendable {
                                 _ end: CGFloat,
                                 _ frozen: Int) -> ClosedRange<Int> {
     let indices = axis.indices(from: start, to: end)
-    let first = max(indices.lowerBound, frozen)
+    let first = axis.firstVisible(from: max(indices.lowerBound, frozen))
     return first...max(first, indices.upperBound)
   }
 
-  /// Returns the visible columns of a part.
+  /// Returns the visible columns of a part. Some in between can be hidden, and of the frozen ones
+  /// also the first and the last.
   func columns(of part: Part) -> ClosedRange<Int> {
     return part.hasFrozenColumns ? 0...(self.frozenColumns - 1) : self.scrollingColumns
   }
 
-  /// Returns the visible rows of a part.
+  /// Returns the visible rows of a part (see `columns(of:)`).
   func rows(of part: Part) -> ClosedRange<Int> {
     return part.hasFrozenRows ? 0...(self.frozenRows - 1) : self.scrollingRows
   }
@@ -134,13 +135,14 @@ nonisolated struct GridViewport: Hashable, Sendable {
 
   /// The first column that is completely visible
   var firstColumn: Int {
-    return self.frozenColumns > 0 ? 0 :
+    return self.frozenColumns > 0 ? self.geometry.columns.firstVisible(from: 0) :
       self.geometry.columns.firstIndex(startingAt: self.visible.minX)
   }
 
   /// The first row that is completely visible
   var firstRow: Int {
-    return self.frozenRows > 0 ? 0 : self.geometry.rows.firstIndex(startingAt: self.visible.minY)
+    return self.frozenRows > 0 ? self.geometry.rows.firstVisible(from: 0) :
+      self.geometry.rows.firstIndex(startingAt: self.visible.minY)
   }
 
   /// Returns the point of the sheet that is visible at a point of the view.
