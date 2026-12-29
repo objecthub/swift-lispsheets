@@ -188,19 +188,19 @@ struct SortTests {
 
   @Test func adjustsReferences() async throws {
     let formulas = ["=B1", "=B1 + $B$1", "=sum(B1:B3)", "=sum(C$1:C1)", "=E9", "=Data.B1",
-                    "=Other.B1", "=sum(B*)", "#=(+ B1 1)"]
+                    "=Other.B1", "=sum(B*)", "@=(+ B1 1)"]
     let model = try await self.makeModel([["3"] + formulas, ["2"], ["1"]])
     try await self.sort(model, by: "A")
     let row = try "BCDEFGHIJ".map { try #require(self.inputs(String($0), model).last) }
     #expect(row == ["=B3", "=B3 + $B$1", "=sum(B1:B3)", "=sum(C$1:C3)", "=E9", "=Data.B3",
-                    "=Other.B1", "=sum(B*)", "#=(+ B3 1)"])
+                    "=Other.B1", "=sum(B*)", "@=(+ B3 1)"])
   }
 
   @Test func adjustsReferencesBeforeTheSheet() async throws {
-    let model = try await self.makeModel([["3"], ["2"], ["1", "=A2", "#=A2"]])
+    let model = try await self.makeModel([["3"], ["2"], ["1", "=A2", "@=A2"]])
     try await self.sort(model, by: "A")
     #expect(try self.inputs("B", model).first == "=#REF")
-    #expect(try self.inputs("C", model).first == "#=|#REF|")
+    #expect(try self.inputs("C", model).first == "@=|#REF|")
   }
 
   @Test func leavesReferencesBesideSelection() async throws {
