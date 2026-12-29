@@ -34,7 +34,10 @@ struct SheetGrid: View {
 
   /// Called when the user selects cells, and with true if the user wants to edit the active one
   let select: (GridSelection, Bool) -> Void
-  let change: (CSSheetChange) -> Void
+
+  /// Called when the user inserts or deletes columns or rows. The selection is the one after
+  /// inserting them, and nil if they are deleted.
+  let change: (CSSheetChange, GridSelection?) -> Void
 
   /// Called when the user changes the sizes of columns or rows; nil is the default size
   let resize: (GridSelection.Kind, [Int: Double?]) -> Void
@@ -328,7 +331,7 @@ struct SheetGrid: View {
           Divider()
           ForEach(target.changes, id: \.change) { item in
             Button(item.title, role: item.change.isInsertion ? nil : .destructive) {
-              self.change(item.change)
+              self.change(item.change, target.inserted(by: item.change))
             }
             // There is nothing after the last possible column
             .disabled(!item.change.isValid)

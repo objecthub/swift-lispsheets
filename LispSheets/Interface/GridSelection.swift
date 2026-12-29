@@ -282,6 +282,24 @@ nonisolated extension GridSelection {
     let change: CSSheetChange
   }
 
+  /// Returns what is selected after `change` was made: the inserted columns or rows. It is nil if
+  /// some are deleted, since the selection then stays where it is.
+  func inserted(by change: CSSheetChange) -> GridSelection? {
+    guard change.isInsertion, change.isValid else {
+      return nil
+    }
+    // The other coordinate stays, so that the active cell is still a visible one
+    var (first, last) = (self.start, self.start)
+    if change.affectsRows {
+      first.row = change.index
+      last.row = change.index + change.count - 1
+    } else {
+      first.column = change.index
+      last.column = min(change.index + change.count - 1, CellPosition.maxColumn)
+    }
+    return GridSelection(first, change.affectsRows ? .rows : .columns).extended(to: last)
+  }
+
   /// The ways to insert and delete columns or rows if whole ones are selected. As many are inserted
   /// as are selected, and all selected ones are deleted.
   var changes: [ChangeItem] {

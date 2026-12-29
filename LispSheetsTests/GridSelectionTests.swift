@@ -95,6 +95,23 @@ struct GridSelectionTests {
     #expect(last.map(\.change.isValid) == [true, false, true])
   }
 
+  @Test func selectsInsertedColumnsAndRows() throws {
+    // The active cell stays in its row, which can be anywhere in the sheet
+    let columns = GridSelection(try self.position("E7"), .columns)
+      .extended(to: try self.position("C1"))
+    #expect(columns.changes.map { columns.inserted(by: $0.change)?.name } == ["C:E", "F:H", nil])
+    #expect(try columns.inserted(by: .insertColumns(at: 5, count: 3))?.active ==
+              self.position("F7"))
+    let rows = GridSelection(try self.position("D3"), .rows).extended(to: try self.position("A5"))
+    #expect(rows.changes.map { rows.inserted(by: $0.change)?.name } == ["3:5", "6:8", nil])
+    #expect(try rows.inserted(by: .insertRows(at: 5, count: 3))?.active == self.position("D6"))
+    // Only as many columns as possible are selected
+    let last = GridSelection(try self.position("ZZX1"), .columns)
+      .extended(to: try self.position("ZZY1"))
+    #expect(last.inserted(by: .insertColumns(at: CellPosition.maxColumn, count: 2))?.name ==
+              "ZZZ:ZZZ")
+  }
+
   @Test func changesAllSelectedRows() throws {
     let one = GridSelection(try self.position("A3"), .rows).changes
     #expect(one.map(\.title) == ["Insert Row Above", "Insert Row Below", "Delete Row 3"])

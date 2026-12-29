@@ -343,6 +343,7 @@ Users select a range and change its style in a panel. Programs can do the same w
   columns C to E selected, "Insert 3 Columns Before" and "Insert 3 Columns After" insert three
   columns next to the selection, and "Delete Columns C–E" deletes all three. In the menu of another
   column or row, they are about this one only.
+- **Selection.** After inserting, the new columns or rows are selected.
 - **Undo.** Each command is one undo step.
 
 **Fixed columns and rows**
