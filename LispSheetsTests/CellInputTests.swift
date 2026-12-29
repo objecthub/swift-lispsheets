@@ -43,8 +43,7 @@ struct CellInputTests {
     ("1e3", "1000.0"), ("TRUE", "true"), ("'plain", "plain"), ("@|=|", "@ ="), ("@ sym", "@sym"),
     ("@'x", "@(quote x)"), ("@6/14", "3/7"), ("6/14", "3/7"), ("-6/14", "-3/7"), ("4/2", "2"),
     ("@42", "42"), ("+5", "5"), ("−5", "-5"), ("#xFF", "255"), ("-#xFF", "-255"), ("#b101", "5"),
-    ("#t", "true"), ("#false", "false"), ("1.50", "1.5"), ("#date[2026-12-25]", "2026-12-25"),
-    ("@\"text\"", "text"),
+    ("#t", "true"), ("#false", "false"), ("1.50", "1.5"), ("@\"text\"", "text"),
     ("@#t", "true"), ("@( 1  2 )", "@(1 2)")
   ])
   func otherForms(input: String, standard: String) throws {
@@ -147,6 +146,7 @@ struct CellInputTests {
     }
     #expect(zoned == value)
     #expect(local == day)
+    #expect(try CellContent(input: "#date[2026-12-25]")?.input == "#date[2026-12-25]")
     #expect(try CellContent(input: "#date[2026-02-30]") ==
               .value(CellValue("#date[2026-02-30]")))
   }

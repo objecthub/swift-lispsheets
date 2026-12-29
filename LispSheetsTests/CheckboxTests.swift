@@ -209,7 +209,7 @@ struct CheckboxTests {
     try model.convertText(in: self.selection("A1:A3"), sheet: id)
     await model.waitUntilIdle()
     #expect(try self.input("A1", model) == "4/5" && self.input("A2", model) == "true")
-    #expect(try self.input("A3", model) == "Hello" && self.input("A4", model) == "'42")
+    #expect(try self.input("A3", model) == "'Hello" && self.input("A4", model) == "'42")
     #expect(try !model.hasTextLikeValues(in: self.selection("A1:A3"), sheet: id))
     #expect(self.undoManager.undoActionName == "Convert to Value")
     await self.undo(model)

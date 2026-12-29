@@ -673,15 +673,6 @@ struct WorkbookView: View {
     }
   }
 
-  /// Performs a change right away, so that the sidebar never shows the old state again.
-  private func attempt(_ action: () throws -> Void) {
-    do {
-      try action()
-    } catch {
-      self.error = error.localizedDescription
-    }
-  }
-
   /// The sheet for a new table. A table belongs to a sheet, so there is an error without one.
   private func target(_ id: SheetID?) -> SheetSnapshot? {
     let sheet = id.flatMap { self.model.snapshot(ofSheet: $0) } ?? self.sheet
@@ -1018,6 +1009,15 @@ struct WorkbookView: View {
 
   private var isEditable: Bool {
     return self.documentConfiguration?.isEditable ?? true
+  }
+
+  /// Performs a change right away, so that the sidebar never shows the old state again.
+  private func attempt(_ action: () throws -> Void) {
+    do {
+      try action()
+    } catch {
+      self.error = error.localizedDescription
+    }
   }
 
   private func perform(_ action: @escaping () async throws -> Void) {
