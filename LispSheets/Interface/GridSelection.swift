@@ -277,7 +277,7 @@ nonisolated struct GridSelection: Hashable, Sendable {
 nonisolated extension GridSelection {
 
   /// An item of the menu of column names and row numbers
-  nonisolated struct ChangeItem: Hashable, Sendable {
+  nonisolated struct ChangeItem: Hashable {
     let title: String
     let change: CSSheetChange
   }
