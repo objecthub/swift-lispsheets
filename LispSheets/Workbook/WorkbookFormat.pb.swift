@@ -212,67 +212,108 @@ nonisolated struct ProtoSettings: Sendable {
 }
 
 /// sheets/<id>/sheet.pb. Columns and rows are counted from 0.
-nonisolated struct ProtoSheet: Sendable {
+nonisolated struct ProtoSheet: @unchecked Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
   // methods supported on all messages.
 
-  var name: String = String()
+  var name: String {
+    get {_storage._name}
+    set {_uniqueStorage()._name = newValue}
+  }
 
-  var isPopulated: Bool = false
+  var isPopulated: Bool {
+    get {_storage._isPopulated}
+    set {_uniqueStorage()._isPopulated = newValue}
+  }
 
   var initializer: ProtoProgram {
-    get {_initializer ?? ProtoProgram()}
-    set {_initializer = newValue}
+    get {_storage._initializer ?? ProtoProgram()}
+    set {_uniqueStorage()._initializer = newValue}
   }
   /// Returns true if `initializer` has been explicitly set.
-  var hasInitializer: Bool {self._initializer != nil}
+  var hasInitializer: Bool {_storage._initializer != nil}
   /// Clears the value of `initializer`. Subsequent reads from it will return its default value.
-  mutating func clearInitializer() {self._initializer = nil}
+  mutating func clearInitializer() {_uniqueStorage()._initializer = nil}
 
-  var columnWidths: [ProtoColumnWidth] = []
+  var columnWidths: [ProtoColumnWidth] {
+    get {_storage._columnWidths}
+    set {_uniqueStorage()._columnWidths = newValue}
+  }
 
-  var rowHeights: [ProtoRowHeight] = []
+  var rowHeights: [ProtoRowHeight] {
+    get {_storage._rowHeights}
+    set {_uniqueStorage()._rowHeights = newValue}
+  }
 
-  var frozenColumns: UInt32 = 0
+  var frozenColumns: UInt32 {
+    get {_storage._frozenColumns}
+    set {_uniqueStorage()._frozenColumns = newValue}
+  }
 
-  var frozenRows: UInt32 = 0
+  var frozenRows: UInt32 {
+    get {_storage._frozenRows}
+    set {_uniqueStorage()._frozenRows = newValue}
+  }
 
   /// The default style of the sheet
   var style: ProtoStyle {
-    get {_style ?? ProtoStyle()}
-    set {_style = newValue}
+    get {_storage._style ?? ProtoStyle()}
+    set {_uniqueStorage()._style = newValue}
   }
   /// Returns true if `style` has been explicitly set.
-  var hasStyle: Bool {self._style != nil}
+  var hasStyle: Bool {_storage._style != nil}
   /// Clears the value of `style`. Subsequent reads from it will return its default value.
-  mutating func clearStyle() {self._style = nil}
+  mutating func clearStyle() {_uniqueStorage()._style = nil}
 
-  var columnStyles: [ProtoColumnStyle] = []
+  var columnStyles: [ProtoColumnStyle] {
+    get {_storage._columnStyles}
+    set {_uniqueStorage()._columnStyles = newValue}
+  }
 
-  var rowStyles: [ProtoRowStyle] = []
+  var rowStyles: [ProtoRowStyle] {
+    get {_storage._rowStyles}
+    set {_uniqueStorage()._rowStyles = newValue}
+  }
 
   /// The distinct styles of the cells
-  var cellStyles: [ProtoStyle] = []
+  var cellStyles: [ProtoStyle] {
+    get {_storage._cellStyles}
+    set {_uniqueStorage()._cellStyles = newValue}
+  }
 
-  var rows: [ProtoRow] = []
+  var rows: [ProtoRow] {
+    get {_storage._rows}
+    set {_uniqueStorage()._rows = newValue}
+  }
 
-  var tables: [ProtoTable] = []
+  var tables: [ProtoTable] {
+    get {_storage._tables}
+    set {_uniqueStorage()._tables = newValue}
+  }
 
   /// The merged cells, e.g. A1:D1. The areas do not overlap.
-  var mergedAreas: [String] = []
+  var mergedAreas: [String] {
+    get {_storage._mergedAreas}
+    set {_uniqueStorage()._mergedAreas = newValue}
+  }
 
   /// The size of the sheet
-  var columnCount: UInt32 = 0
+  var columnCount: UInt32 {
+    get {_storage._columnCount}
+    set {_uniqueStorage()._columnCount = newValue}
+  }
 
-  var rowCount: UInt32 = 0
+  var rowCount: UInt32 {
+    get {_storage._rowCount}
+    set {_uniqueStorage()._rowCount = newValue}
+  }
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
 
-  fileprivate var _initializer: ProtoProgram? = nil
-  fileprivate var _style: ProtoStyle? = nil
+  fileprivate var _storage = _StorageClass.defaultInstance
 }
 
 nonisolated struct ProtoColumnWidth: Sendable {
@@ -2092,106 +2133,172 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
   static let protoMessageName: String = _protobuf_package + ".Sheet"
   static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0\u{3}merged_areas\0\u{3}column_count\0\u{3}row_count\0")
 
+  fileprivate class _StorageClass {
+    var _name: String = String()
+    var _isPopulated: Bool = false
+    var _initializer: ProtoProgram? = nil
+    var _columnWidths: [ProtoColumnWidth] = []
+    var _rowHeights: [ProtoRowHeight] = []
+    var _frozenColumns: UInt32 = 0
+    var _frozenRows: UInt32 = 0
+    var _style: ProtoStyle? = nil
+    var _columnStyles: [ProtoColumnStyle] = []
+    var _rowStyles: [ProtoRowStyle] = []
+    var _cellStyles: [ProtoStyle] = []
+    var _rows: [ProtoRow] = []
+    var _tables: [ProtoTable] = []
+    var _mergedAreas: [String] = []
+    var _columnCount: UInt32 = 0
+    var _rowCount: UInt32 = 0
+
+      // This property is used as the initial default value for new instances of the type.
+      // The type itself is protecting the reference to its storage via CoW semantics.
+      // This will force a copy to be made of this reference when the first mutation occurs;
+      // hence, it is safe to mark this as `nonisolated(unsafe)`.
+      static nonisolated(unsafe) let defaultInstance = _StorageClass()
+
+    private init() {}
+
+    init(copying source: _StorageClass) {
+      _name = source._name
+      _isPopulated = source._isPopulated
+      _initializer = source._initializer
+      _columnWidths = source._columnWidths
+      _rowHeights = source._rowHeights
+      _frozenColumns = source._frozenColumns
+      _frozenRows = source._frozenRows
+      _style = source._style
+      _columnStyles = source._columnStyles
+      _rowStyles = source._rowStyles
+      _cellStyles = source._cellStyles
+      _rows = source._rows
+      _tables = source._tables
+      _mergedAreas = source._mergedAreas
+      _columnCount = source._columnCount
+      _rowCount = source._rowCount
+    }
+  }
+
+  fileprivate mutating func _uniqueStorage() -> _StorageClass {
+    if !isKnownUniquelyReferenced(&_storage) {
+      _storage = _StorageClass(copying: _storage)
+    }
+    return _storage
+  }
+
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
-    while let fieldNumber = try decoder.nextFieldNumber() {
-      // The use of inline closures is to circumvent an issue where the compiler
-      // allocates stack space for every case branch when no optimizations are
-      // enabled. https://github.com/apple/swift-protobuf/issues/1034
-      switch fieldNumber {
-      case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
-      case 2: try { try decoder.decodeSingularBoolField(value: &self.isPopulated) }()
-      case 3: try { try decoder.decodeSingularMessageField(value: &self._initializer) }()
-      case 4: try { try decoder.decodeRepeatedMessageField(value: &self.columnWidths) }()
-      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.rowHeights) }()
-      case 6: try { try decoder.decodeSingularUInt32Field(value: &self.frozenColumns) }()
-      case 7: try { try decoder.decodeSingularUInt32Field(value: &self.frozenRows) }()
-      case 8: try { try decoder.decodeSingularMessageField(value: &self._style) }()
-      case 9: try { try decoder.decodeRepeatedMessageField(value: &self.columnStyles) }()
-      case 10: try { try decoder.decodeRepeatedMessageField(value: &self.rowStyles) }()
-      case 11: try { try decoder.decodeRepeatedMessageField(value: &self.cellStyles) }()
-      case 12: try { try decoder.decodeRepeatedMessageField(value: &self.rows) }()
-      case 13: try { try decoder.decodeRepeatedMessageField(value: &self.tables) }()
-      case 14: try { try decoder.decodeRepeatedStringField(value: &self.mergedAreas) }()
-      case 15: try { try decoder.decodeSingularUInt32Field(value: &self.columnCount) }()
-      case 16: try { try decoder.decodeSingularUInt32Field(value: &self.rowCount) }()
-      default: break
+    _ = _uniqueStorage()
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      while let fieldNumber = try decoder.nextFieldNumber() {
+        // The use of inline closures is to circumvent an issue where the compiler
+        // allocates stack space for every case branch when no optimizations are
+        // enabled. https://github.com/apple/swift-protobuf/issues/1034
+        switch fieldNumber {
+        case 1: try { try decoder.decodeSingularStringField(value: &_storage._name) }()
+        case 2: try { try decoder.decodeSingularBoolField(value: &_storage._isPopulated) }()
+        case 3: try { try decoder.decodeSingularMessageField(value: &_storage._initializer) }()
+        case 4: try { try decoder.decodeRepeatedMessageField(value: &_storage._columnWidths) }()
+        case 5: try { try decoder.decodeRepeatedMessageField(value: &_storage._rowHeights) }()
+        case 6: try { try decoder.decodeSingularUInt32Field(value: &_storage._frozenColumns) }()
+        case 7: try { try decoder.decodeSingularUInt32Field(value: &_storage._frozenRows) }()
+        case 8: try { try decoder.decodeSingularMessageField(value: &_storage._style) }()
+        case 9: try { try decoder.decodeRepeatedMessageField(value: &_storage._columnStyles) }()
+        case 10: try { try decoder.decodeRepeatedMessageField(value: &_storage._rowStyles) }()
+        case 11: try { try decoder.decodeRepeatedMessageField(value: &_storage._cellStyles) }()
+        case 12: try { try decoder.decodeRepeatedMessageField(value: &_storage._rows) }()
+        case 13: try { try decoder.decodeRepeatedMessageField(value: &_storage._tables) }()
+        case 14: try { try decoder.decodeRepeatedStringField(value: &_storage._mergedAreas) }()
+        case 15: try { try decoder.decodeSingularUInt32Field(value: &_storage._columnCount) }()
+        case 16: try { try decoder.decodeSingularUInt32Field(value: &_storage._rowCount) }()
+        default: break
+        }
       }
     }
   }
 
   func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
-    // The use of inline closures is to circumvent an issue where the compiler
-    // allocates stack space for every if/case branch local when no optimizations
-    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
-    // https://github.com/apple/swift-protobuf/issues/1182
-    if !self.name.isEmpty {
-      try visitor.visitSingularStringField(value: self.name, fieldNumber: 1)
-    }
-    if self.isPopulated != false {
-      try visitor.visitSingularBoolField(value: self.isPopulated, fieldNumber: 2)
-    }
-    try { if let v = self._initializer {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    } }()
-    if !self.columnWidths.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.columnWidths, fieldNumber: 4)
-    }
-    if !self.rowHeights.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.rowHeights, fieldNumber: 5)
-    }
-    if self.frozenColumns != 0 {
-      try visitor.visitSingularUInt32Field(value: self.frozenColumns, fieldNumber: 6)
-    }
-    if self.frozenRows != 0 {
-      try visitor.visitSingularUInt32Field(value: self.frozenRows, fieldNumber: 7)
-    }
-    try { if let v = self._style {
-      try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
-    } }()
-    if !self.columnStyles.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.columnStyles, fieldNumber: 9)
-    }
-    if !self.rowStyles.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.rowStyles, fieldNumber: 10)
-    }
-    if !self.cellStyles.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.cellStyles, fieldNumber: 11)
-    }
-    if !self.rows.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.rows, fieldNumber: 12)
-    }
-    if !self.tables.isEmpty {
-      try visitor.visitRepeatedMessageField(value: self.tables, fieldNumber: 13)
-    }
-    if !self.mergedAreas.isEmpty {
-      try visitor.visitRepeatedStringField(value: self.mergedAreas, fieldNumber: 14)
-    }
-    if self.columnCount != 0 {
-      try visitor.visitSingularUInt32Field(value: self.columnCount, fieldNumber: 15)
-    }
-    if self.rowCount != 0 {
-      try visitor.visitSingularUInt32Field(value: self.rowCount, fieldNumber: 16)
+    try withExtendedLifetime(_storage) { (_storage: _StorageClass) in
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every if/case branch local when no optimizations
+      // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+      // https://github.com/apple/swift-protobuf/issues/1182
+      if !_storage._name.isEmpty {
+        try visitor.visitSingularStringField(value: _storage._name, fieldNumber: 1)
+      }
+      if _storage._isPopulated != false {
+        try visitor.visitSingularBoolField(value: _storage._isPopulated, fieldNumber: 2)
+      }
+      try { if let v = _storage._initializer {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+      } }()
+      if !_storage._columnWidths.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._columnWidths, fieldNumber: 4)
+      }
+      if !_storage._rowHeights.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._rowHeights, fieldNumber: 5)
+      }
+      if _storage._frozenColumns != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._frozenColumns, fieldNumber: 6)
+      }
+      if _storage._frozenRows != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._frozenRows, fieldNumber: 7)
+      }
+      try { if let v = _storage._style {
+        try visitor.visitSingularMessageField(value: v, fieldNumber: 8)
+      } }()
+      if !_storage._columnStyles.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._columnStyles, fieldNumber: 9)
+      }
+      if !_storage._rowStyles.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._rowStyles, fieldNumber: 10)
+      }
+      if !_storage._cellStyles.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._cellStyles, fieldNumber: 11)
+      }
+      if !_storage._rows.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._rows, fieldNumber: 12)
+      }
+      if !_storage._tables.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._tables, fieldNumber: 13)
+      }
+      if !_storage._mergedAreas.isEmpty {
+        try visitor.visitRepeatedStringField(value: _storage._mergedAreas, fieldNumber: 14)
+      }
+      if _storage._columnCount != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._columnCount, fieldNumber: 15)
+      }
+      if _storage._rowCount != 0 {
+        try visitor.visitSingularUInt32Field(value: _storage._rowCount, fieldNumber: 16)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: ProtoSheet, rhs: ProtoSheet) -> Bool {
-    if lhs.name != rhs.name {return false}
-    if lhs.isPopulated != rhs.isPopulated {return false}
-    if lhs._initializer != rhs._initializer {return false}
-    if lhs.columnWidths != rhs.columnWidths {return false}
-    if lhs.rowHeights != rhs.rowHeights {return false}
-    if lhs.frozenColumns != rhs.frozenColumns {return false}
-    if lhs.frozenRows != rhs.frozenRows {return false}
-    if lhs._style != rhs._style {return false}
-    if lhs.columnStyles != rhs.columnStyles {return false}
-    if lhs.rowStyles != rhs.rowStyles {return false}
-    if lhs.cellStyles != rhs.cellStyles {return false}
-    if lhs.rows != rhs.rows {return false}
-    if lhs.tables != rhs.tables {return false}
-    if lhs.mergedAreas != rhs.mergedAreas {return false}
-    if lhs.columnCount != rhs.columnCount {return false}
-    if lhs.rowCount != rhs.rowCount {return false}
+    if lhs._storage !== rhs._storage {
+      let storagesAreEqual: Bool = withExtendedLifetime((lhs._storage, rhs._storage)) { (_args: (_StorageClass, _StorageClass)) in
+        let _storage = _args.0
+        let rhs_storage = _args.1
+        if _storage._name != rhs_storage._name {return false}
+        if _storage._isPopulated != rhs_storage._isPopulated {return false}
+        if _storage._initializer != rhs_storage._initializer {return false}
+        if _storage._columnWidths != rhs_storage._columnWidths {return false}
+        if _storage._rowHeights != rhs_storage._rowHeights {return false}
+        if _storage._frozenColumns != rhs_storage._frozenColumns {return false}
+        if _storage._frozenRows != rhs_storage._frozenRows {return false}
+        if _storage._style != rhs_storage._style {return false}
+        if _storage._columnStyles != rhs_storage._columnStyles {return false}
+        if _storage._rowStyles != rhs_storage._rowStyles {return false}
+        if _storage._cellStyles != rhs_storage._cellStyles {return false}
+        if _storage._rows != rhs_storage._rows {return false}
+        if _storage._tables != rhs_storage._tables {return false}
+        if _storage._mergedAreas != rhs_storage._mergedAreas {return false}
+        if _storage._columnCount != rhs_storage._columnCount {return false}
+        if _storage._rowCount != rhs_storage._rowCount {return false}
+        return true
+      }
+      if !storagesAreEqual {return false}
+    }
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

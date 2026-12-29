@@ -205,9 +205,9 @@ struct SheetGrid: View {
     let jump: Int
   }
 
-  /// Scrolls to the selection after a jump. The selected columns or rows can be new ones at the end,
-  /// but the scroll view cannot scroll there before it knows the new size. So this is called again
-  /// when the size has changed.
+  /// Scrolls to the selection after a jump. The selected columns or rows can be new ones at the
+  /// end, but the scroll view cannot scroll there before it knows the new size. So this is called
+  /// again when the size has changed.
   private func scrollAfterJump(_ viewport: GridViewport) {
     guard self.isJumping, !self.visible.isEmpty else {
       return
