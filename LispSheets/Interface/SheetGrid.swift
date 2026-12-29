@@ -39,6 +39,9 @@ struct SheetGrid: View {
   /// inserting them, and nil if they are deleted.
   let change: (CSSheetChange, GridSelection?) -> Void
 
+  /// Called when the user drags the names of selected columns or rows to another place
+  let move: (IndexMove) -> Void
+
   /// Called when the user changes the sizes of columns or rows; nil is the default size
   let resize: (GridSelection.Kind, [Int: Double?]) -> Void
 
@@ -92,6 +95,11 @@ struct SheetGrid: View {
   /// The columns or rows that the user is about to freeze. It is nil again when the drag ends, also
   /// if it is cancelled.
   @GestureState private var freezing: Freezing? = nil
+  /// The drag that moves the selected columns or rows
+  @State private var moving: Moving? = nil
+  #if os(macOS)
+  @State private var escapeKey = EscapeKeyMonitor()
+  #endif
   @ScaledMetric private var rowHeaderWidth: CGFloat = 48
 
   private static let headerHeight: CGFloat = 24
@@ -195,12 +203,33 @@ struct SheetGrid: View {
     .onChange(of: self.visible.size) {
       self.scrollAfterJump(viewport)
     }
+    .task(id: self.isMoving) {
+      while self.isMoving && !Task.isCancelled {
+        self.scrollWhileMoving()
+        try? await Task.sleep(for: .milliseconds(16))
+      }
+    }
+    #if os(macOS)
+    .onChange(of: self.isMoving) { _, isMoving in
+      if isMoving {
+        self.escapeKey.start {
+          self.moving?.isCancelled = true
+        }
+      } else {
+        self.escapeKey.stop()
+      }
+    }
+    #endif
     .onAppear {
       if let point = self.origins.points[self.sheet.id] {
         self.scrollPosition.scrollTo(point: point)
       }
     }
     .onDisappear {
+      self.moving = nil
+      #if os(macOS)
+      self.escapeKey.stop()
+      #endif
       self.origins.points[self.sheet.id] = self.visible.origin
     }
   }
@@ -244,7 +273,7 @@ struct SheetGrid: View {
     }
     .clipped()
     .contentShape(Rectangle())
-    .gesture(self.selecting(.columns, viewport))
+    .gesture(self.namesGesture(.columns, viewport))
   }
 
   /// The names of some columns; `start` is the offset at the left.
@@ -298,7 +327,7 @@ struct SheetGrid: View {
     }
     .clipped()
     .contentShape(Rectangle())
-    .gesture(self.selecting(.rows, viewport))
+    .gesture(self.namesGesture(.rows, viewport))
   }
 
   private func rowHeaders(_ rows: ClosedRange<Int>,
@@ -323,7 +352,8 @@ struct SheetGrid: View {
         ForEach(axis.hidden.outside(in: rows), id: \.self) { row in
           if self.hasResizeHandle(.rows, row) {
             self.resizeHandle(.rows, row, size: axis.size(of: row))
-              .offset(y: axis.offset(of: row + 1) - start -
+              .offset(x: self.rowHeaderWidth - self.rowHandleWidth,
+                      y: axis.offset(of: row + 1) - start -
                         self.resizeHandleInset(isLastFrozen: row == viewport.frozenRows - 1))
           }
         }
@@ -375,6 +405,19 @@ struct SheetGrid: View {
       .accessibilityAction {
         self.select(selection, false)
       }
+      .accessibilityActions {
+        ForEach([false, true], id: \.self) { forward in
+          if let move = self.step(selection, forward: forward) {
+            Button(selection.kind == .columns ? forward ? "Move Right" : "Move Left" :
+                     forward ? "Move Down" : "Move Up") {
+              self.move(move)
+            }
+          }
+        }
+      }
+      #if os(macOS)
+      .pointerStyle(self.canMove(selection) ? self.isMoving ? .grabActive : .grabIdle : nil)
+      #endif
       .contextMenu {
         // The menu of a selected column or row is about all selected ones
         let target = self.isSelected(selection) ? self.selection : selection
@@ -581,6 +624,16 @@ struct SheetGrid: View {
   private static let resizeHandleSize: CGFloat = 28
   #endif
 
+  /// On iOS, the handle of a row is high. So it only covers the right half of the number, and
+  /// dragging the other half moves the row.
+  private var rowHandleWidth: CGFloat {
+    #if os(macOS)
+    return self.rowHeaderWidth
+    #else
+    return self.rowHeaderWidth / 2
+    #endif
+  }
+
   /// How far a handle starts before the border. The slider for freezing is on the border of the
   /// last frozen column or row and covers the end of its handle. If the handle was completely
   /// before the slider, it would be in the middle of a row, where users click to select it.
@@ -642,7 +695,7 @@ struct SheetGrid: View {
                             _ index: Int,
                             size: CGFloat) -> some View {
     let isColumn = kind == .columns
-    let width = isColumn ? SheetGrid.resizeHandleSize : self.rowHeaderWidth
+    let width = isColumn ? SheetGrid.resizeHandleSize : self.rowHandleWidth
     let height = isColumn ? SheetGrid.headerHeight : SheetGrid.resizeHandleSize
     // It starts immediately, since a single tap must not reach the names below the handle: it would
     // change the selection, which may contain several columns
@@ -741,6 +794,7 @@ struct SheetGrid: View {
         .allowsHitTesting(false)
       self.edge(.rows, viewport)
       self.edge(.columns, viewport)
+      self.movedNames(viewport)
       if self.isEditable {
         self.slider(.rows, viewport)
         self.slider(.columns, viewport)
@@ -837,6 +891,169 @@ struct SheetGrid: View {
       }
   }
 
+  // MARK: - Moving
+
+  /// A drag of the names of the selected columns or rows
+  private struct Moving {
+    let kind: GridSelection.Kind
+    let indices: ClosedRange<Int>
+    /// Identifies the drag, since it can also end without a notice
+    let start: CGPoint
+    /// How far the pointer is behind the start of the first column or row
+    let distance: CGFloat
+    /// Where the pointer is in the view, along the names
+    var location: CGFloat
+    /// Has the user pressed Escape? The drag goes on until the mouse button is released.
+    var isCancelled = false
+  }
+
+  /// How close to the edge of the view the pointer has to be for scrolling
+  private static let scrollMargin: CGFloat = 24
+
+  private var isMoving: Bool {
+    return self.moving.map { !$0.isCancelled } ?? false
+  }
+
+  /// Is this column or row a selected one, and is there another place for the selection?
+  private func canMove(_ header: GridSelection) -> Bool {
+    let layout = self.sheet.layout
+    let count = header.kind == .columns ? layout.columnCount : layout.rowCount
+    return self.isEditable && self.isSelected(header) &&
+      self.selection.indices.map { $0.count < count && $0.upperBound < count } ?? false
+  }
+
+  /// Returns the move by one place for VoiceOver. It is about all selected columns or rows if the
+  /// one of `header` is selected.
+  private func step(_ header: GridSelection, forward: Bool) -> IndexMove? {
+    let selection = self.isSelected(header) ? self.selection : header
+    let geometry = GridGeometry(self.sheet.value)
+    let axis = header.kind == .columns ? geometry.columns : geometry.rows
+    guard self.isEditable, let indices = selection.indices, indices.upperBound < axis.count,
+          let target = axis.target(moving: indices, forward: forward) else {
+      return nil
+    }
+    return IndexMove(isColumns: header.kind == .columns, indices: indices, target: target)
+  }
+
+  /// Handles a drag that moves the selected columns or rows. Returns false if it does not start at
+  /// the name of one of them.
+  private func dragNames(_ drag: DragGesture.Value,
+                         _ kind: GridSelection.Kind,
+                         _ viewport: GridViewport) -> Bool {
+    guard kind == .columns || kind == .rows else {
+      return false
+    }
+    let isColumn = kind == .columns
+    let location = isColumn ? drag.location.x : drag.location.y
+    if self.moving?.start == drag.startLocation {
+      self.moving?.location = location
+      return true
+    }
+    self.moving = nil
+    let header = GridSelection(self.position(at: drag.startLocation, kind, viewport), kind)
+    guard !SheetGrid.isExtending, self.canMove(header), let indices = self.selection.indices,
+          SheetGrid.isInside(viewport.point(at: drag.startLocation), kind, viewport) else {
+      return false
+    }
+    let axis = isColumn ? viewport.geometry.columns : viewport.geometry.rows
+    let point = viewport.point(at: drag.startLocation)
+    self.moving = Moving(kind: kind, indices: indices, start: drag.startLocation,
+                         distance: (isColumn ? point.x : point.y) -
+                           axis.offset(of: indices.lowerBound), location: location)
+    return true
+  }
+
+  private func dropNames(_ drag: DragGesture.Value) {
+    if let moving = self.moving, moving.start == drag.startLocation, !moving.isCancelled,
+       let target = self.target(of: moving, self.viewport) {
+      self.move(IndexMove(isColumns: moving.kind == .columns, indices: moving.indices,
+                          target: target))
+    }
+    self.moving = nil
+  }
+
+  /// Returns the column or row before which the moved ones are inserted, or nil if nothing changes.
+  private func target(of moving: Moving, _ viewport: GridViewport) -> Int? {
+    let isColumn = moving.kind == .columns
+    let length = isColumn ? self.visible.width : self.visible.height
+    // Outside of the view, it is the last visible place
+    let location = max(0, min(moving.location, length - 1))
+    let point = viewport.point(at: CGPoint(x: isColumn ? location : 0, y: isColumn ? 0 : location))
+    let axis = isColumn ? viewport.geometry.columns : viewport.geometry.rows
+    return axis.target(moving: moving.indices, to: isColumn ? point.x : point.y)
+  }
+
+  /// Scrolls if the user drags names to the edge of the view.
+  private func scrollWhileMoving() {
+    guard let moving = self.moving else {
+      return
+    }
+    let isColumn = moving.kind == .columns
+    let viewport = self.viewport
+    let frozen = isColumn ? viewport.frozenSize.width : viewport.frozenSize.height
+    let length = isColumn ? self.visible.width : self.visible.height
+    let start = isColumn ? moving.start.x : moving.start.y
+    let offset = isColumn ? self.visible.minX : self.visible.minY
+    let end = (isColumn ? self.contentSize.width : self.contentSize.height) - length
+    let new: CGFloat
+    // A drag can start at the edge, so the direction matters, too
+    if moving.location > length - SheetGrid.scrollMargin && moving.location > start {
+      let distance = moving.location - length + SheetGrid.scrollMargin
+      new = min(offset + min(16, 2 + distance / 4), max(offset, end))
+    } else if moving.location < frozen + SheetGrid.scrollMargin && moving.location < start &&
+                (frozen == 0 || moving.location >= frozen) {
+      let distance = frozen + SheetGrid.scrollMargin - moving.location
+      new = max(offset - min(16, 2 + distance / 4), min(offset, 0))
+    } else {
+      return
+    }
+    if new != offset {
+      self.scrollPosition.scrollTo(point: CGPoint(x: isColumn ? new : self.visible.minX,
+                                                  y: isColumn ? self.visible.minY : new))
+    }
+  }
+
+  /// The columns or rows that the user drags, and a line where they will be inserted
+  @ViewBuilder
+  private func movedNames(_ viewport: GridViewport) -> some View {
+    if let moving = self.moving, !moving.isCancelled {
+      let isColumn = moving.kind == .columns
+      let axis = isColumn ? viewport.geometry.columns : viewport.geometry.rows
+      let header = isColumn ? self.rowHeaderWidth : SheetGrid.headerHeight
+      let length = isColumn ? self.visible.width : self.visible.height
+      let size = axis.offset(of: moving.indices.upperBound + 1) -
+        axis.offset(of: moving.indices.lowerBound)
+      let start = max(0, moving.location - moving.distance)
+      let end = min(length, moving.location - moving.distance + size)
+      if start < end {
+        Rectangle()
+          .fill(.tint.opacity(0.2))
+          .strokeBorder(.tint, lineWidth: 1)
+          .overlay(alignment: .topLeading) {
+            Text(GridSelection.title(moving.kind, moving.indices))
+              .font(.caption.bold())
+              .foregroundStyle(.white)
+              .fixedSize()
+              .padding(.horizontal, 6)
+              .padding(.vertical, 2)
+              .background(.tint, in: RoundedRectangle(cornerRadius: 4))
+              .padding(2)
+          }
+          .frame(width: isColumn ? end - start : nil, height: isColumn ? nil : end - start)
+          .offset(x: isColumn ? header + start : 0, y: isColumn ? 0 : header + start)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
+      if let target = self.target(of: moving, viewport) {
+        let frozen = isColumn ? viewport.frozenSize.width : viewport.frozenSize.height
+        let offset = axis.offset(of: target)
+        let scrolled = offset - (isColumn ? self.visible.minX : self.visible.minY)
+        self.line(isColumn: isColumn,
+                  at: header + (offset <= frozen ? offset : max(frozen, scrolled)), width: 4, .tint)
+      }
+    }
+  }
+
   // MARK: - Selecting
 
   /// Selects cells, or whole columns or rows if this is the gesture of their names. Dragging
@@ -847,17 +1064,36 @@ struct SheetGrid: View {
     }
     #if os(macOS)
     let drag = DragGesture(minimumDistance: 3).onChanged { drag in
+      if self.dragStart == nil && self.dragNames(drag, kind, viewport) {
+        return
+      }
       let start = self.dragStart ?? (SheetGrid.isExtending ? self.selection.start :
         self.position(at: drag.startLocation, kind, viewport))
       self.dragStart = start
       let pos = self.position(at: drag.location, kind, viewport)
       self.extend(GridSelection(start, kind).extended(to: pos))
-    }.onEnded { _ in
+    }.onEnded { drag in
       self.dragStart = nil
+      self.dropNames(drag)
     }
     return drag.exclusively(before: tap)
     #else
     return tap
+    #endif
+  }
+
+  /// The gesture of the names of columns or rows. Dragging selected ones moves them.
+  private func namesGesture(_ kind: GridSelection.Kind,
+                            _ viewport: GridViewport) -> some Gesture {
+    #if os(macOS)
+    return self.selecting(kind, viewport)
+    #else
+    let drag = DragGesture(minimumDistance: 6).onChanged { drag in
+      _ = self.dragNames(drag, kind, viewport)
+    }.onEnded { drag in
+      self.dropNames(drag)
+    }
+    return drag.exclusively(before: self.selecting(kind, viewport))
     #endif
   }
 
@@ -1360,6 +1596,34 @@ struct SheetGrid: View {
     }
   }
 }
+
+#if os(macOS)
+///
+/// Tells when the user presses Escape during a drag, whichever view has the focus
+///
+@MainActor
+private final class EscapeKeyMonitor {
+  private var monitor: Any? = nil
+
+  func start(_ action: @escaping () -> Void) {
+    self.stop()
+    self.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+      guard event.keyCode == 53 else {
+        return event
+      }
+      action()
+      return nil
+    }
+  }
+
+  func stop() {
+    if let monitor = self.monitor {
+      NSEvent.removeMonitor(monitor)
+    }
+    self.monitor = nil
+  }
+}
+#endif
 
 ///
 /// Finds the cell onto which files, images or an asset are dropped

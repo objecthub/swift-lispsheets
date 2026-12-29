@@ -42,6 +42,9 @@ nonisolated final class WorkbookRun {
   /// The sheets in which rows or columns were inserted or deleted
   private(set) var movedSheets: Set<SheetID> = []
 
+  /// Were columns or rows moved to another place?
+  private(set) var hasMovedCells = false
+
   /// Changed cells whose dependents are not pending yet. They are collected, since finding the
   /// dependents takes time.
   private var written: [SheetID: Set<CellPosition>] = [:]
@@ -300,6 +303,50 @@ nonisolated final class WorkbookRun {
     self.movedSheets.insert(sheet.id)
     let sources = self.engine.apply(change, toSheet: sheet.id)
     self.workbook.apply(change, toSheet: sheet.id, sources: sources)
+    self.engine.setTables(self.workbook[sheet: sheet.id]?.tables ?? [], ofSheet: sheet.id)
+  }
+
+  /// Moves columns or rows to another place in their sheet, like the user can do it.
+  func move(_ move: IndexMove, of sheet: EngineSheet) throws {
+    try self.checkWriting()
+    for other in self.workbook.sheets where self.workbook.damagedParts.contains(.sheet(other.id)) {
+      throw RuntimeError.custom("error", "the sheet $0 is damaged and cannot be changed",
+                                [.makeString(other.name)])
+    }
+    let content = try self.content(of: sheet)
+    guard content.layout.permits(move) else {
+      throw RuntimeError.custom("error", "the sheet does not have these rows or columns", [])
+    }
+    guard !move.isEmpty else {
+      return
+    }
+    self.flush()
+    let plan: MovePlan
+    do {
+      plan = try MovePlan(move, in: content)
+    } catch let error as MoveError {
+      throw RuntimeError.custom("error", error.localizedDescription, [])
+    }
+    let old = self.workbook
+    self.hasChanges = true
+    self.hasMovedCells = true
+    self.workbook.move(plan, ofSheet: sheet.id,
+                       sources: self.engine.sources(after: plan, ofSheet: sheet.id))
+    for new in self.workbook.sheets {
+      guard let engineSheet = self.engine.sheet(new.id) else {
+        continue
+      }
+      let oldCells = old[sheet: new.id]?.cells ?? [:]
+      let changed = Set(oldCells.keys).union(new.cells.keys).filter {
+        oldCells[$0]?.content != new.cells[$0]?.content
+      }
+      for pos in changed {
+        engineSheet.set(new.cells[pos]?.content, at: pos)
+      }
+      if !changed.isEmpty {
+        self.written[new.id, default: []].formUnion(changed)
+      }
+    }
     self.engine.setTables(self.workbook[sheet: sheet.id]?.tables ?? [], ofSheet: sheet.id)
   }
 

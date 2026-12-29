@@ -432,6 +432,18 @@ nonisolated final class EngineSheet: CSSheet {
     return sources
   }
 
+  /// Returns the new sources of the formulas that change when columns or rows of `sheet` are moved,
+  /// for their old positions. The sheet itself does not change.
+  func sources(after plan: MovePlan, of sheet: EngineSheet) -> [CellPosition: String] {
+    var sources: [CellPosition: String] = [:]
+    for (pos, content) in self.contents {
+      if case .formula(let formula, _) = content {
+        sources[pos] = formula.source(after: plan, ofSheet: sheet.name, isInSheet: self === sheet)
+      }
+    }
+    return sources
+  }
+
   // MARK: - Sorting
 
   /// Returns the value by which the row of a cell is sorted. The formula must not be pending.

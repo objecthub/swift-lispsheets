@@ -334,6 +334,20 @@ nonisolated extension GridSelection {
     return GridSelection(first, change.affectsRows ? .rows : .columns).extended(to: last)
   }
 
+  /// Returns the selection of the columns or rows that were moved, at their new place.
+  func following(_ move: IndexMove) -> GridSelection {
+    // The other coordinate stays, so that the active cell is still a visible one
+    var (first, last) = (self.start, self.start)
+    if move.isColumns {
+      first.column = move.newIndices.lowerBound
+      last.column = move.newIndices.upperBound
+    } else {
+      first.row = move.newIndices.lowerBound
+      last.row = move.newIndices.upperBound
+    }
+    return GridSelection(first, move.isColumns ? .columns : .rows).extended(to: last)
+  }
+
   /// Returns what the menus call some columns or rows, e.g. "Column C" or "Rows 3–5".
   static func title(_ kind: Kind, _ indices: ClosedRange<Int>) -> String {
     func name(_ index: Int) -> String {
