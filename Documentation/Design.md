@@ -336,6 +336,16 @@ Users select a range and change its style in a panel. Programs can do the same w
 - **Fitting.** A double click, or a double tap on the handle, fits the size to the content. Empty
   columns and rows get the default size.
 
+**Inserting and deleting columns and rows**
+
+- **Menu.** The context menu of the names inserts columns before or after, and rows above or below.
+  In the menu of a selected column or row, the commands are about all selected ones: with the
+  columns C to E selected, "Insert 3 Columns Before" and "Insert 3 Columns After" insert three
+  columns next to the selection, and "Delete Columns C–E" deletes all three. In the menu of another
+  column or row, they are about this one only.
+- **Selection.** After inserting, the new columns or rows are selected.
+- **Undo.** Each command is one undo step.
+
 **Fixed columns and rows**
 
 - **Sliders.** The first columns and rows can stay fixed while the others scroll. One slider is at the

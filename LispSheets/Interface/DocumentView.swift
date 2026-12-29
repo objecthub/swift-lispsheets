@@ -1545,12 +1545,17 @@ struct WorkbookView: View {
       } else if self.focus != .grid || self.cellInput.isFormulaActive {
         self.requestFocus(.grid)
       }
-    }, change: { change in
+    }, change: { change, inserted in
       guard self.commit() else {
         return
       }
+      let old = self.cellInput.selections[sheet.id]
       self.perform {
         try await self.model.apply(change, toSheet: sheet.id)
+        // The user can have selected something else in the meantime
+        if let inserted, self.cellInput.selections[sheet.id] == old {
+          self.cellInput.selections[sheet.id] = inserted
+        }
       }
     }, resize: { kind, sizes in
       // Not in a task, since the old sizes would be visible until it runs

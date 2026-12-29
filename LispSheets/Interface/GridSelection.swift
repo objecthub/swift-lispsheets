@@ -3,6 +3,8 @@
 //  LispSheets
 //
 
+import LispKitCS
+
 ///
 /// The selected cells of a sheet: a rectangle, whole columns, whole rows, or the whole sheet
 ///
@@ -269,5 +271,69 @@ nonisolated struct GridSelection: Hashable, Sendable {
   private static func moved(_ pos: CellPosition, _ columns: Int, _ rows: Int) -> CellPosition {
     return CellPosition(column: min(max(0, pos.column + columns), CellPosition.maxColumn),
                         row: max(0, pos.row + rows))
+  }
+}
+
+nonisolated extension GridSelection {
+
+  /// An item of the menu of column names and row numbers
+  nonisolated struct ChangeItem: Hashable {
+    let title: String
+    let change: CSSheetChange
+  }
+
+  /// Returns what is selected after `change` was made: the inserted columns or rows. It is nil if
+  /// some are deleted, since the selection then stays where it is.
+  func inserted(by change: CSSheetChange) -> GridSelection? {
+    guard change.isInsertion, change.isValid else {
+      return nil
+    }
+    // The other coordinate stays, so that the active cell is still a visible one
+    var (first, last) = (self.start, self.start)
+    if change.affectsRows {
+      first.row = change.index
+      last.row = change.index + change.count - 1
+    } else {
+      first.column = change.index
+      last.column = min(change.index + change.count - 1, CellPosition.maxColumn)
+    }
+    return GridSelection(first, change.affectsRows ? .rows : .columns).extended(to: last)
+  }
+
+  /// The ways to insert and delete columns or rows if whole ones are selected. As many are inserted
+  /// as are selected, and all selected ones are deleted.
+  var changes: [ChangeItem] {
+    switch self.kind {
+      case .columns:
+        guard let columns = self.columns else {
+          return []
+        }
+        let (first, count) = (columns.lowerBound, columns.count)
+        let names = (CellPosition.columnName(first), CellPosition.columnName(columns.upperBound))
+        let new = count == 1 ? "Column" : "\(count) Columns"
+        let old = count == 1 ? "Column \(names.0)" : "Columns \(names.0)–\(names.1)"
+        return [
+          ChangeItem(title: "Insert \(new) Before",
+                     change: .insertColumns(at: first, count: count)),
+          ChangeItem(title: "Insert \(new) After",
+                     change: .insertColumns(at: first + count, count: count)),
+          ChangeItem(title: "Delete \(old)", change: .deleteColumns(at: first, count: count))
+        ]
+      case .rows:
+        guard let rows = self.rows else {
+          return []
+        }
+        let (first, count) = (rows.lowerBound, rows.count)
+        let new = count == 1 ? "Row" : "\(count) Rows"
+        let old = count == 1 ? "Row \(first + 1)" : "Rows \(first + 1)–\(rows.upperBound + 1)"
+        return [
+          ChangeItem(title: "Insert \(new) Above", change: .insertRows(at: first, count: count)),
+          ChangeItem(title: "Insert \(new) Below",
+                     change: .insertRows(at: first + count, count: count)),
+          ChangeItem(title: "Delete \(old)", change: .deleteRows(at: first, count: count))
+        ]
+      case .cells, .sheet:
+        return []
+    }
   }
 }
