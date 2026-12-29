@@ -1351,6 +1351,67 @@ final class WorkbookModel {
     self.change(actionName, to: Revision(workbook: workbook, states: self.states), edit: edit)
   }
 
+  // MARK: - Filling cells
+
+  /// Fills the cells next to some others as one undo step. This is an edit, so it can call change
+  /// handlers. It waits until the engine is free, since it finds the references of formulas.
+  func fill(_ plan: FillPlan, _ mode: FillMode = .series, ofSheet id: SheetID) async throws {
+    try await self.whenFree {
+      try self.fill(plan, mode, "Fill", ofSheet: id)
+    }
+  }
+
+  /// Fills the rest of the selected cells. If there is nothing to copy, this does nothing.
+  func fill(_ command: FillCommand, in area: StyleArea, ofSheet id: SheetID) async throws {
+    try await self.whenFree {
+      let index = try self.index(of: id)
+      if let plan = try self.workbook.sheets[index].fillPlan(for: command, in: area) {
+        try self.fill(plan, command.mode, command.actionName, ofSheet: id)
+      }
+    }
+  }
+
+  private func fill(_ plan: FillPlan,
+                    _ mode: FillMode,
+                    _ actionName: String,
+                    ofSheet id: SheetID) throws {
+    let index = try self.index(of: id)
+    try self.checkUndamaged(.sheet(id))
+    try self.checkSize(of: StyleArea(plan.area))
+    let engine = self.engine?.sheet(id)
+    var workbook = self.workbook
+    let settings = workbook.settings
+    try workbook.sheets[index].fill(plan, mode, locale: settings.fillLocale,
+                                    workbookStyle: settings.style) { content, columns, rows in
+      engine?.relocated(content, columns: columns, rows: rows) ?? content
+    }
+    self.commitPaste(workbook, actionName, edited: [(id, StyleArea(plan.target))])
+  }
+
+  /// Returns what the last cell will show if cells are filled. It is nil if the cell will be empty,
+  /// or if its formula cannot be found since the engine is not free.
+  func preview(of plan: FillPlan, _ mode: FillMode, ofSheet id: SheetID) -> String? {
+    guard let sheet = self.workbook[sheet: id] else {
+      return nil
+    }
+    let settings = self.workbook.settings
+    let engine = self.activity == .idle ? self.engine?.sheet(id) : nil
+    let (content, pos) = sheet.lastFilled(plan, mode, locale: settings.fillLocale) {
+      engine?.relocated($0, columns: $1, rows: $2) ?? $0
+    }
+    switch content {
+      case .value:
+        let style = sheet.effectiveStyle(at: pos, workbookStyle: settings.style)
+        let state = content.map { WorkbookModel.preliminaryState(of: $0) }
+        let text = CellText(state, style: style, locale: settings.locale).text
+        return text.isEmpty ? nil : text
+      case .formula:
+        return engine == nil ? nil : content?.input
+      case .unavailable, nil:
+        return nil
+    }
+  }
+
   // MARK: - Merging cells
 
   /// What the user has to confirm before cells are merged

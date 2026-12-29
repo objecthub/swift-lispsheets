@@ -1504,6 +1504,12 @@ struct WorkbookView: View {
         if self.isEditable {
           self.clear(sheet)
         }
+      case .fill(let command):
+        if self.isEditable {
+          self.perform {
+            try await self.model.fill(command, in: area, ofSheet: sheet.id)
+          }
+        }
       case .merge(let direction):
         if self.isEditable && self.selection(sheet).mergeDirections.contains(direction) {
           self.merge = self.model.lossOfMerging(area, direction, ofSheet: sheet.id)
@@ -1640,6 +1646,18 @@ struct WorkbookView: View {
         // The user can have selected something else in the meantime
         if self.selection(sheet) == old {
           self.cellInput.selections[sheet.id] = old.following(move)
+        }
+      }
+    }, fill: { plan, mode in
+      guard self.commit() else {
+        return
+      }
+      let old = self.selection(sheet)
+      self.perform {
+        try await self.model.fill(plan, mode, ofSheet: sheet.id)
+        // The user can have selected something else in the meantime
+        if self.selection(sheet) == old {
+          self.cellInput.selections[sheet.id] = GridSelection(StyleArea(plan.area))
         }
       }
     }, resize: { kind, sizes in

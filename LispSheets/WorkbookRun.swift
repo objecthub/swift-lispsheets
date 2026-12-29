@@ -283,6 +283,34 @@ nonisolated final class WorkbookRun {
     self.written[sheet.id, default: []].formUnion(changed)
   }
 
+  /// Fills cells like the user can do it. The sheet grows if it does not have them.
+  func fill(_ plan: FillPlan, of sheet: EngineSheet) throws {
+    let old = try self.content(of: sheet).cells
+    let settings = self.workbook.settings
+    try self.change(sheet) { content in
+      try WorkbookRun.grow(&content, toContain: StyleArea(plan.target))
+      do {
+        try content.fill(plan, .series, locale: settings.fillLocale,
+                         workbookStyle: settings.style) { content, columns, rows in
+          sheet.relocated(content, columns: columns, rows: rows)
+        }
+      } catch let error as FillError {
+        throw RuntimeError.custom("error", error.localizedDescription, [])
+      }
+    }
+    let new = try self.content(of: sheet).cells
+    let target = plan.target
+    let changed = Set(target.rows.flatMap { row in
+      target.columns.map { CellPosition(column: $0, row: row) }
+    }.filter { old[$0]?.content != new[$0]?.content })
+    for pos in changed {
+      sheet.set(new[pos]?.content, at: pos)
+    }
+    if !changed.isEmpty {
+      self.written[sheet.id, default: []].formUnion(changed)
+    }
+  }
+
   /// Inserts or deletes rows or columns. Formulas follow the moved cells.
   func apply(_ change: CSSheetChange, to sheet: EngineSheet) throws {
     guard change.isValid else {
