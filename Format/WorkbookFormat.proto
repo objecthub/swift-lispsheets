@@ -81,6 +81,9 @@ message Sheet {
   repeated Table tables = 13;
   // The merged cells, e.g. A1:D1. The areas do not overlap.
   repeated string merged_areas = 14;
+  // The size of the sheet
+  uint32 column_count = 15;
+  uint32 row_count = 16;
 }
 
 message ColumnWidth {

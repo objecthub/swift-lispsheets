@@ -208,6 +208,25 @@ struct WorkbookCodingTests {
     #expect(try self.reread(sheet) == sheet)
   }
 
+  @Test func sizesAreStored() throws {
+    var sheet = WorkbookSheet(name: "Data")
+    #expect(sheet.message.columnCount == 26 && sheet.message.rowCount == 200)
+    sheet.layout.columnCount = 3
+    sheet.layout.rowCount = 1000
+    #expect(try self.reread(sheet) == sheet)
+    // Contents are always visible
+    var message = sheet.message
+    message.rows = [.with {
+      $0.row = 1999
+      $0.cells = [.with {
+        $0.column = 4
+        $0.value.integer = 5
+      }]
+    }]
+    let layout = try WorkbookSheet(id: sheet.id, message).layout
+    #expect(layout.columnCount == 5 && layout.rowCount == 2000)
+  }
+
   @Test func contentOfNewerVersionsIsKept() throws {
     var message = WorkbookSheet(name: "Data").message
     message.cellStyles = [.with { $0.bold = true }]
@@ -248,7 +267,7 @@ struct WorkbookCodingTests {
   }
 
   @Test func invalidSheets() throws {
-    var messages = Array(repeating: WorkbookSheet(name: "Data").message, count: 5)
+    var messages = Array(repeating: WorkbookSheet(name: "Data").message, count: 6)
     messages[0].name = ""
     messages[1].initializer.id = "../x"
     messages[2].rows = [.with { $0.cells = [.with { $0.style = 0 }] }]
@@ -258,6 +277,10 @@ struct WorkbookCodingTests {
     messages[4].rows = [.with { $0.cells = [.with {
       $0.formula.syntax = .UNRECOGNIZED(9)
     }] }]
+    messages[5].rows = [.with {
+      $0.row = UInt32(CellPosition.maxRow) + 1
+      $0.cells = [ProtoCell()]
+    }]
     for message in messages {
       #expect(throws: FormatError.self) {
         try WorkbookSheet(id: SheetID(), message)

@@ -28,9 +28,6 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   /// mistake.
   static let maxCells = 1_000_000
 
-  /// The last row that code can use
-  static let maxRow = Int(Int32.max)
-
   /// Set when the workbook is created
   weak var workbook: EngineWorkbook? = nil
 
@@ -69,6 +66,10 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("rows-delete!", self.rowsDelete))
     self.define(Procedure("columns-insert!", self.columnsInsert))
     self.define(Procedure("columns-delete!", self.columnsDelete))
+    self.define(Procedure("column-count", self.columnCount))
+    self.define(Procedure("row-count", self.rowCount))
+    self.define(Procedure("columns-add!", self.columnsAdd))
+    self.define(Procedure("rows-add!", self.rowsAdd))
     self.define(Procedure("column-width", self.columnWidth))
     self.define(Procedure("column-width-set!", self.columnWidthSet))
     self.define(Procedure("row-height", self.rowHeight))
@@ -184,7 +185,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     }
     guard let reference = self.name(cell).flatMap({ CSReferenceName.parse($0) }),
           reference.isCell, let column = reference.from.column, let row = reference.from.row,
-          row <= WorkbookProcedures.maxRow else {
+          row <= CellPosition.maxRow else {
       throw self.failure("$0 is not a cell", cell)
     }
     return (try self.sheet(sheet), CellPosition(column: column, row: row))
@@ -244,7 +245,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     }
     let (count, overflow) = cells.columns.count.multipliedReportingOverflow(by: cells.rows.count)
     guard !overflow, count <= WorkbookProcedures.maxCells,
-          cells.rows.upperBound <= WorkbookProcedures.maxRow else {
+          cells.rows.upperBound <= CellPosition.maxRow else {
       throw self.failure("$0 has too many cells", range)
     }
     return cells.rows.flatMap { row in
@@ -273,7 +274,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
       return column
     }
     guard case .fixnum(let number) = expr, number >= 0,
-          number <= Int64(isColumn ? CellPosition.maxColumn : WorkbookProcedures.maxRow) else {
+          number <= Int64(isColumn ? CellPosition.maxColumn : CellPosition.maxRow) else {
       throw self.failure(isColumn ? "$0 is not a column" : "$0 is not a row", expr)
     }
     return Int(number)
@@ -392,7 +393,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
       for (columnOffset, value) in row.enumerated() {
         let pos = CellPosition(column: first.columns.lowerBound + columnOffset,
                                row: first.rows.lowerBound + rowOffset)
-        guard pos.column <= CellPosition.maxColumn, pos.row <= WorkbookProcedures.maxRow else {
+        guard pos.column <= CellPosition.maxColumn, pos.row <= CellPosition.maxRow else {
           throw self.failure("the values do not fit into the sheet")
         }
         contents.updateValue(try self.content(value), forKey: pos)
@@ -515,6 +516,34 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     }
   }
 
+  private func columnCount(_ sheet: Expr) throws -> Expr {
+    return .makeNumber(try self.documentSheet(sheet).layout.columnCount)
+  }
+
+  private func rowCount(_ sheet: Expr) throws -> Expr {
+    return .makeNumber(try self.documentSheet(sheet).layout.rowCount)
+  }
+
+  private func columnsAdd(_ sheet: Expr, _ count: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let count = try count.asInt(above: 1, below: SheetLayout.maxColumnCount)
+    try run.change(self.sheet(sheet)) { content in
+      let last = content.layout.columnCount + count - 1
+      try WorkbookRun.grow(&content, toContain: StyleArea(columns: 0...last, rows: nil))
+    }
+    return .void
+  }
+
+  private func rowsAdd(_ sheet: Expr, _ count: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let count = try count.asInt(above: 1, below: SheetLayout.maxRowCount)
+    try run.change(self.sheet(sheet)) { content in
+      let last = content.layout.rowCount + count - 1
+      try WorkbookRun.grow(&content, toContain: StyleArea(columns: nil, rows: 0...last))
+    }
+    return .void
+  }
+
   /// Returns a size in points, or nil for `#f`, the default size.
   private func size(_ expr: Expr) throws -> Double? {
     if expr.isFalse {
@@ -536,7 +565,12 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     let run = try self.writingRun()
     let column = try self.index(column, isColumn: true)
     let width = try self.size(width)
-    try run.change(self.sheet(sheet)) { $0.layout.columnWidths[column] = width }
+    try run.change(self.sheet(sheet)) { content in
+      if width != nil {
+        try WorkbookRun.grow(&content, toContain: StyleArea(columns: column...column, rows: nil))
+      }
+      content.layout.columnWidths[column] = width
+    }
     return .void
   }
 
@@ -549,7 +583,12 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     let run = try self.writingRun()
     let row = try self.index(row, isColumn: false)
     let height = try self.size(height)
-    try run.change(self.sheet(sheet)) { $0.layout.rowHeights[row] = height }
+    try run.change(self.sheet(sheet)) { content in
+      if height != nil {
+        try WorkbookRun.grow(&content, toContain: StyleArea(columns: nil, rows: row...row))
+      }
+      content.layout.rowHeights[row] = height
+    }
     return .void
   }
 
@@ -559,9 +598,10 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
 
   private func frozenColumnsSet(_ sheet: Expr, _ count: Expr) throws -> Expr {
     let run = try self.writingRun()
+    let sheet = try self.sheet(sheet)
     // One column has to remain that can scroll
-    let count = try count.asInt(above: 0, below: CellPosition.maxColumn + 1)
-    try run.change(self.sheet(sheet)) { $0.layout.frozenColumns = count }
+    let count = try count.asInt(above: 0, below: run.content(of: sheet).layout.columnCount)
+    try run.change(sheet) { $0.layout.frozenColumns = count }
     return .void
   }
 
@@ -571,8 +611,9 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
 
   private func frozenRowsSet(_ sheet: Expr, _ count: Expr) throws -> Expr {
     let run = try self.writingRun()
-    let count = try count.asInt(above: 0, below: GridSelection.maxRow)
-    try run.change(self.sheet(sheet)) { $0.layout.frozenRows = count }
+    let sheet = try self.sheet(sheet)
+    let count = try count.asInt(above: 0, below: run.content(of: sheet).layout.rowCount)
+    try run.change(sheet) { $0.layout.frozenRows = count }
     return .void
   }
 
@@ -634,7 +675,9 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
       throw self.failure("$0 has too many cells", range)
     }
     try run.change(area.sheet) { content in
-      try content.changeStyles(in: StyleArea(columns: area.columns, rows: area.rows)) {
+      let styleArea = StyleArea(columns: area.columns, rows: area.rows)
+      try WorkbookRun.grow(&content, toContain: styleArea)
+      try content.changeStyles(in: styleArea) {
         try coder.update(&$0, style)
       }
     }

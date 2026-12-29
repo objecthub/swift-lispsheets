@@ -54,9 +54,6 @@ nonisolated struct GridSelection: Hashable, Sendable {
     self.end.row = area.rows?.upperBound ?? first.row
   }
 
-  /// The last row that the user can jump to
-  static let maxRow = 1 << 20
-
   /// Parses what the user types for selecting cells: `B3`, `B2:C9`, whole columns such as `B:D`, or
   /// whole rows such as `3:5`. The references of formulas work, too, e.g. `$B$3` or `B*`.
   init?(_ name: String) {
@@ -88,7 +85,7 @@ nonisolated struct GridSelection: Hashable, Sendable {
     guard columns != nil || rows != nil,
           (columns == nil) == (first.column == nil && last.column == nil),
           (rows == nil) == (first.row == nil && last.row == nil),
-          rows?.upperBound ?? 0 < GridSelection.maxRow else {
+          rows?.upperBound ?? 0 <= CellPosition.maxRow else {
       return nil
     }
     self.init(StyleArea(columns: columns, rows: rows))
@@ -146,12 +143,6 @@ nonisolated struct GridSelection: Hashable, Sendable {
   /// The cell at the top left
   var first: CellPosition {
     return CellPosition(column: self.columns?.lowerBound ?? 0, row: self.rows?.lowerBound ?? 0)
-  }
-
-  /// The last column and row that the grid needs for showing both ends
-  var last: CellPosition {
-    return CellPosition(column: max(self.active.column, self.columns?.upperBound ?? 0),
-                        row: max(self.active.row, self.rows?.upperBound ?? 0))
   }
 
   /// Is a single cell selected, which can be a merged one?
@@ -270,7 +261,19 @@ nonisolated struct GridSelection: Hashable, Sendable {
 
   private static func moved(_ pos: CellPosition, _ columns: Int, _ rows: Int) -> CellPosition {
     return CellPosition(column: min(max(0, pos.column + columns), CellPosition.maxColumn),
-                        row: max(0, pos.row + rows))
+                        row: min(max(0, pos.row + rows), CellPosition.maxRow))
+  }
+
+  /// Returns the selection without what is behind the end of the sheet, e.g. after rows were
+  /// deleted. It is not adjusted to merged cells.
+  func clamped(to layout: SheetLayout) -> GridSelection {
+    func clamped(_ pos: CellPosition) -> CellPosition {
+      return CellPosition(column: min(pos.column, layout.columnCount - 1),
+                          row: min(pos.row, layout.rowCount - 1))
+    }
+    var selection = GridSelection(clamped(self.start), self.kind)
+    selection.end = clamped(self.end)
+    return selection
   }
 }
 

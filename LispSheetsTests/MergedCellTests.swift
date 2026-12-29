@@ -470,7 +470,7 @@ struct MergedCellTests {
     #expect(try cell.isEquivalent(to: self.selection("B2", merged)))
     let area = try self.selection("A1:B2", merged)
     #expect(area.name == "A1:D3" && area.canMerge && !area.isSingleCell)
-    #expect(try area.active == self.position("A1") && area.last == self.position("D3"))
+    #expect(try area.active == self.position("A1"))
     // Merged cells that were split no longer matter
     #expect(area.adjusted(to: MergedAreas()).name == "A1:B2")
   }
@@ -513,8 +513,7 @@ struct MergedCellTests {
   @Test func scrollsToMergedCells() throws {
     var sheet = WorkbookSheet(name: "Data")
     sheet.layout.mergedAreas = try self.merged(["B1:D2", "A200:A300"])
-    let geometry = GridGeometry(sheet, selection: CellPosition(column: 0, row: 0))
-    #expect(geometry.rows.count == 349)
+    let geometry = GridGeometry(sheet)
     let selection = try self.selection("C1", sheet.layout.mergedAreas)
     #expect(geometry.frame(of: selection) == CGRect(x: 96, y: 0, width: 288, height: 48))
     let old = try self.selection("A1", sheet.layout.mergedAreas)

@@ -277,6 +277,59 @@ struct WorkbookModelTests {
     #expect(model.workbook.sheets[0].cells.count == 3)
   }
 
+  @Test func addsRowsAndColumns() async throws {
+    let undoManager = UndoManager()
+    undoManager.groupsByEvent = false
+    let model = try await self.makeModel([("A1", "=A500")])
+    await model.waitUntilIdle()
+    model.undoManager = undoManager
+    let sheet = model.workbook.sheets[0].id
+    var size: [Int] {
+      let layout = model.workbook.sheets[0].layout
+      return [layout.columnCount, layout.rowCount]
+    }
+    // A formula can refer to cells behind the end
+    #expect(size == [26, 200])
+    undoManager.beginUndoGrouping()
+    try model.addRows(100, toSheet: sheet)
+    undoManager.endUndoGrouping()
+    undoManager.beginUndoGrouping()
+    try model.addColumns(1, toSheet: sheet)
+    undoManager.endUndoGrouping()
+    #expect(size == [27, 300] && undoManager.undoActionName == "Add Column")
+    undoManager.undo()
+    #expect(size == [26, 300] && undoManager.undoActionName == "Add Rows")
+    undoManager.undo()
+    #expect(size == [26, 200])
+    undoManager.redo()
+    #expect(size == [26, 300])
+    #expect(throws: WorkbookModel.ModelError.invalidSheetSize) {
+      try model.addRows(0, toSheet: sheet)
+    }
+    #expect(throws: WorkbookModel.ModelError.invalidSheetSize) {
+      try model.addColumns(SheetLayout.maxColumnCount, toSheet: sheet)
+    }
+  }
+
+  @Test func insertingAndDeletingChangesTheSize() async throws {
+    let model = try await self.makeModel([("Z200", "7")])
+    let sheet = model.workbook.sheets[0].id
+    try await model.apply(.insertRows(at: 200, count: 3), toSheet: sheet)
+    try await model.apply(.insertColumns(at: 0, count: 2), toSheet: sheet)
+    // Nothing gets behind the end
+    #expect(try self.input("AB200", model) == "7")
+    #expect(model.workbook.sheets[0].layout.columnCount == 28)
+    #expect(model.workbook.sheets[0].layout.rowCount == 203)
+    try await model.apply(.deleteRows(at: 1, count: 202), toSheet: sheet)
+    #expect(model.workbook.sheets[0].layout.rowCount == 1)
+    for change in [CSSheetChange.deleteRows(at: 0, count: 1), .deleteColumns(at: 0, count: 28),
+                   .insertColumns(at: 0, count: SheetLayout.maxColumnCount)] {
+      await #expect(throws: WorkbookModel.ModelError.invalidSheetSize) {
+        try await model.apply(change, toSheet: sheet)
+      }
+    }
+  }
+
   @Test func addedAndRemovedSheets() async throws {
     let model = try await self.makeModel([("A1", "=New.A1")])
     try await self.run("(define rate 3)", model)

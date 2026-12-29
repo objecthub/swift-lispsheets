@@ -71,6 +71,15 @@ struct WorkbookInsertButtons: View {
       self.perform(.addLibrary)
     }
     Divider()
+    Button("Add Rows…") {
+      self.perform(.addRows)
+    }
+    .disabled(!self.canInsertIntoCells)
+    Button("Add Columns…") {
+      self.perform(.addColumns)
+    }
+    .disabled(!self.canInsertIntoCells)
+    Divider()
     Button("Image…") {
       self.perform(.insertImage)
     }

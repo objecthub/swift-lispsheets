@@ -259,6 +259,9 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
 }
 
 nonisolated struct SheetLayout: Hashable, Sendable {
+  /// The size of the sheet (see `SheetSize.swift`)
+  var columnCount = SheetLayout.defaultColumnCount
+  var rowCount = SheetLayout.defaultRowCount
   /// Widths of columns in points, for columns that do not have the default width
   var columnWidths: [Int: Double] = [:]
   var rowHeights: [Int: Double] = [:]

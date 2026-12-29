@@ -188,6 +188,45 @@ struct WorkbookProceduresTests {
     #expect(try self.text("B3", model) == nil)
   }
 
+  @Test func commandsChangeTheSize() async throws {
+    func size(_ body: String) async throws -> [Int] {
+      let model = try await self.run(body)
+      #expect(model.commandError == nil)
+      let layout = model.workbook.sheets[0].layout
+      model.undoManager?.undo()
+      #expect(model.workbook.sheets[0].layout == SheetLayout())
+      return [layout.columnCount, layout.rowCount]
+    }
+    #expect(try await size("(rows-add! #f 10) (columns-add! #f 2)") == [28, 210])
+    // What a program writes behind the end makes the sheet larger
+    #expect(try await size("(cell-set! #f \"AB300\" 1)") == [28, 300])
+    #expect(try await size("(cell-style-update! #f \"A201\" '((bold . #t)))") == [26, 201])
+    #expect(try await size("(range-style-update! #f \"AC*\" '((bold . #t)))") == [29, 200])
+    #expect(try await size("(range-merge! #f \"Z200:AA201\")") == [27, 201])
+    #expect(try await size("(row-height-set! #f 250 40)") == [26, 251])
+    #expect(try await size("(rows-insert! #f 0 5) (columns-delete! #f 0 6)") == [20, 205])
+    // Reading does not
+    #expect(try await size("(cell-set! #f \"A1\" (cell-ref #f 0 999))") == [26, 200])
+    let model = try await self.run("""
+
+      (rows-add! #f 1)
+      (cell-set! #f "A1" (row-count #f))
+      (cell-set! #f "B1" (column-count #f))
+      """)
+
+    #expect(try self.input("A1", model) == "201" && self.input("B1", model) == "26")
+  }
+
+  @Test(arguments: [
+    "(rows-delete! #f 0 200)", "(columns-delete! #f 0 26)", "(rows-add! #f 0)",
+    "(columns-add! #f 18270)", "(cell-set! #f \"A1048577\" 1)", "(frozen-columns-set! #f 26)"
+  ])
+  func reportsInvalidSizes(_ code: String) async throws {
+    let model = try await self.run(code)
+    #expect(model.commandError?.command == "Test")
+    #expect(model.workbook.sheets[0].layout == SheetLayout())
+  }
+
   @Test func commandsFreezeRowsAndColumns() async throws {
     let model = try await self.run("""
       (frozen-columns-set! #f 2)

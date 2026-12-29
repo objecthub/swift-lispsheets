@@ -27,7 +27,6 @@ struct GridSelectionTests {
     #expect(selection.contains(try self.position("B4")))
     #expect(!selection.contains(try self.position("D4")))
     #expect(!selection.contains(try self.position("B6")))
-    #expect(try selection.last == self.position("C5"))
   }
 
   @Test func parsesNames() throws {
@@ -73,6 +72,22 @@ struct GridSelectionTests {
     #expect(self.area(selection.extended(2, 2).moved(1, 0)) == "B1:B1")
     let last = GridSelection(CellPosition(column: CellPosition.maxColumn, row: 0))
     #expect(last.moved(1, 0) == last)
+  }
+
+  @Test func staysWithinTheSheet() throws {
+    var layout = SheetLayout()
+    layout.columnCount = 3
+    layout.rowCount = 5
+    func name(_ name: String) throws -> String {
+      return try #require(GridSelection(name)).clamped(to: layout).name
+    }
+    #expect(try name("C5") == "C5" && name("D6") == "C5" && name("B2:Z9") == "B2:C5")
+    #expect(try name("B:F") == "B:C" && name("E:F") == "C:C" && name("4:9") == "4:5")
+    #expect(GridSelection(try self.position("Z9"), .sheet).clamped(to: layout).kind == .sheet)
+    // The arrow keys stop at the end
+    let last = GridSelection(try self.position("C5"))
+    #expect(last.moved(1, 0).clamped(to: layout) == last)
+    #expect(last.extended(0, 1).clamped(to: layout) == last)
   }
 
   @Test func changesAllSelectedColumns() throws {

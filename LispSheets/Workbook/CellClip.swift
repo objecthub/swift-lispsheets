@@ -195,7 +195,8 @@ nonisolated extension CellClip {
     let (columns, columnOffsets) = CellClip.place(self.area.columns, in: selection.columns,
                                                   columnCount)
     let (rows, rowOffsets) = CellClip.place(self.area.rows, in: selection.rows, rowCount)
-    guard (columns?.upperBound ?? 0) <= CellPosition.maxColumn else {
+    guard (columns?.upperBound ?? 0) <= CellPosition.maxColumn,
+          (rows?.upperBound ?? 0) <= CellPosition.maxRow else {
       throw TargetError.doesNotFit
     }
     return Target(area: StyleArea(columns: columns, rows: rows), columnOffsets: columnOffsets,
@@ -227,7 +228,7 @@ nonisolated extension CellClip {
 
 nonisolated extension WorkbookSheet {
 
-  /// Pastes copied cells. `relocate` returns the content of a cell that is copied by a number of
+  /// Pastes copied cells. The sheet grows if they do not fit. `relocate` returns the content of a cell that is copied by a number of
   /// columns and rows. Throws a `MergedCellError` if a merged cell is in the way.
   mutating func paste(_ clip: CellClip,
                       _ part: CellClip.Part,
@@ -235,6 +236,7 @@ nonisolated extension WorkbookSheet {
                       workbookStyle: CellStyle,
                       relocate: (CellContent, _ columns: Int, _ rows: Int) -> CellContent) throws {
     try self.pasteMergedAreas(clip, part, to: target)
+    self.layout.grow(toContain: target.area)
     if let columns = clip.area.columns, let rows = clip.area.rows {
       for rowOffset in target.rowOffsets {
         for columnOffset in target.columnOffsets {
@@ -284,6 +286,8 @@ nonisolated extension WorkbookSheet {
         }
       }
     }
+    // Whole columns and rows can come from a larger sheet
+    self.growToContent()
   }
 
   /// Pastes the default styles, and also the sizes, of whole columns, rows or a sheet.

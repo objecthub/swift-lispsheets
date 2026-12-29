@@ -144,7 +144,7 @@ nonisolated struct GridViewport: Hashable, Sendable {
   }
 
   /// Returns the point of the sheet that is visible at a point of the view.
-  private func sheetPoint(at point: CGPoint) -> CGPoint {
+  func point(at point: CGPoint) -> CGPoint {
     let x = point.x < self.frozenSize.width ? point.x :
       max(point.x + self.visible.minX, self.frozenSize.width)
     let y = point.y < self.frozenSize.height ? point.y :
@@ -155,13 +155,13 @@ nonisolated struct GridViewport: Hashable, Sendable {
   /// Returns the point of the sheet that is visible at a point of the scrolled content (see
   /// `position(atContent:)`).
   func point(atContent point: CGPoint) -> CGPoint {
-    return self.sheetPoint(at: CGPoint(x: point.x - self.visible.minX,
-                                       y: point.y - self.visible.minY))
+    return self.point(at: CGPoint(x: point.x - self.visible.minX,
+                                  y: point.y - self.visible.minY))
   }
 
   /// Returns the cell at a point of the view.
   func position(at point: CGPoint) -> CellPosition {
-    return self.geometry.position(at: self.sheetPoint(at: point))
+    return self.geometry.position(at: self.point(at: point))
   }
 
   /// Returns the cell that is visible at a point of the scrolled content. It can be a frozen one,

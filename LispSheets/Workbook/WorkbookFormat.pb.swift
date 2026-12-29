@@ -262,6 +262,11 @@ nonisolated struct ProtoSheet: Sendable {
   /// The merged cells, e.g. A1:D1. The areas do not overlap.
   var mergedAreas: [String] = []
 
+  /// The size of the sheet
+  var columnCount: UInt32 = 0
+
+  var rowCount: UInt32 = 0
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -2085,7 +2090,7 @@ nonisolated extension ProtoSettings.TableRefresh: SwiftProtobuf._ProtoNameProvid
 
 nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Sheet"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0\u{3}merged_areas\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0\u{3}merged_areas\0\u{3}column_count\0\u{3}row_count\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2107,6 +2112,8 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 12: try { try decoder.decodeRepeatedMessageField(value: &self.rows) }()
       case 13: try { try decoder.decodeRepeatedMessageField(value: &self.tables) }()
       case 14: try { try decoder.decodeRepeatedStringField(value: &self.mergedAreas) }()
+      case 15: try { try decoder.decodeSingularUInt32Field(value: &self.columnCount) }()
+      case 16: try { try decoder.decodeSingularUInt32Field(value: &self.rowCount) }()
       default: break
       }
     }
@@ -2159,6 +2166,12 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if !self.mergedAreas.isEmpty {
       try visitor.visitRepeatedStringField(value: self.mergedAreas, fieldNumber: 14)
     }
+    if self.columnCount != 0 {
+      try visitor.visitSingularUInt32Field(value: self.columnCount, fieldNumber: 15)
+    }
+    if self.rowCount != 0 {
+      try visitor.visitSingularUInt32Field(value: self.rowCount, fieldNumber: 16)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2177,6 +2190,8 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.rows != rhs.rows {return false}
     if lhs.tables != rhs.tables {return false}
     if lhs.mergedAreas != rhs.mergedAreas {return false}
+    if lhs.columnCount != rhs.columnCount {return false}
+    if lhs.rowCount != rhs.rowCount {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
