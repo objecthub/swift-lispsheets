@@ -1359,6 +1359,15 @@ struct WorkbookView: View {
       self.focusRequest = nil
       return
     }
+    #if os(macOS)
+    if field == .grid && mayBeOutdated, let grid = self.cellInput.gridView,
+       let window = grid.window, window.makeFirstResponder(grid) {
+      // The next key can arrive before the views are updated, and it must not get into the field
+      self.focusRequest = (field, .now)
+      self.focus = field
+      return
+    }
+    #endif
     if self.focus == field && mayBeOutdated {
       // It did not notice that a text field for cells had the focus
       self.focus = nil
@@ -1620,6 +1629,22 @@ struct WorkbookView: View {
 
   // MARK: - Grid
 
+  /// Does the text field in a cell have the focus? It is inside of the grid, which gets the keys
+  /// first and has to leave them to the field.
+  private var isFieldFocused: Bool {
+    #if os(macOS)
+    return NSApp.keyWindow?.firstResponder is CellTextView
+    #else
+    return false
+    #endif
+  }
+
+  /// Will a text field get the focus with the next update of the views? Until then, the grid gets
+  /// the keys.
+  private var isOpening: Bool {
+    return self.cellInput.isFormulaActive && !self.cellInput.isBrowsing
+  }
+
   /// Asks how many rows or columns to add to the visible sheet.
   private func askForSize(isColumns: Bool) {
     if self.isEditable && self.showsSheet, let sheet = self.sheet {
@@ -1776,17 +1801,18 @@ struct WorkbookView: View {
     .focusEffectDisabled()
     .focused(self.$focus, equals: .grid)
     .focusedValue(\.cellAction, self.cellAction)
-    .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .tab, .return],
+    .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .tab, .backTab, .return],
                 phases: [.down, .repeat]) { press in
-      guard press.modifiers.isDisjoint(with: [.command, .option, .control]) else {
+      guard !self.isFieldFocused &&
+              press.modifiers.isDisjoint(with: [.command, .option, .control]) else {
         return .ignored
       }
       // The first keys after typing starts can still arrive here
-      if let draft = self.cellInput.draft {
+      if self.cellInput.draft != nil || self.isOpening {
         switch press.key {
           case .return:
             _ = self.commitAndMove(0, 1)
-          case .tab:
+          case .tab, .backTab:
             _ = self.commitAndMove(press.modifiers.contains(.shift) ? -1 : 1, 0)
           case .upArrow where self.cellInput.arrowsEndInput:
             _ = self.commitAndMove(0, -1)
@@ -1797,12 +1823,14 @@ struct WorkbookView: View {
           case .rightArrow where self.cellInput.arrowsEndInput:
             _ = self.commitAndMove(1, 0)
           default:
-            self.edit(draft)
+            if !self.isOpening {
+              self.edit(self.cellInput.draft)
+            }
         }
         return .handled
       }
       switch press.key {
-        case .tab:
+        case .tab, .backTab:
           self.move(press.modifiers.contains(.shift) ? -1 : 1, 0)
         case .return:
           self.edit()
@@ -1813,28 +1841,41 @@ struct WorkbookView: View {
     }
     .onKeyPress(keys: [KeyEquivalent("\u{F705}")]) { _ in
       // F2
-      guard self.isEditable && self.cellInput.draft == nil else {
+      guard self.isEditable && !self.isFieldFocused else {
         return .ignored
       }
-      self.edit()
+      if self.cellInput.draft == nil {
+        self.edit()
+      } else {
+        self.cellInput.isReplacing.toggle()
+      }
       return .handled
     }
     // The Delete key of a Mac sends U+007F, which is not `.delete`
     .onKeyPress(keys: [.delete, .deleteForward, "\u{7F}"]) { _ in
-      guard self.isEditable else {
+      guard self.isEditable && !self.isFieldFocused else {
         return .ignored
       }
-      if let draft = self.cellInput.draft {
+      if self.isOpening {
+        self.type(String(self.input.dropLast()))
+        return .handled
+      } else if let draft = self.cellInput.draft {
         self.edit(String(draft.dropLast()))
         return .handled
       }
       self.clear(sheet)
       return .handled
     }
+    // This gets the keys before the handlers above, which move to another cell with Tab
     .onKeyPress(characters: .alphanumerics.union(.punctuationCharacters).union(.symbols)
-      .union(.whitespaces)) { press in
-      guard self.isEditable && press.modifiers.isDisjoint(with: [.command, .control]) else {
+      .union(.whitespaces).subtracting(["\t"])) { press in
+      guard self.isEditable && !self.isFieldFocused &&
+              press.modifiers.isDisjoint(with: [.command, .control]) else {
         return .ignored
+      }
+      if self.isOpening {
+        self.type(self.input + press.characters)
+        return .handled
       }
       let active = self.selection(sheet).active
       if press.characters == " " && self.cellInput.draft == nil,
@@ -1856,7 +1897,9 @@ struct WorkbookView: View {
       return .handled
     }
     .onKeyPress(.escape) {
-      if self.cellInput.draft != nil {
+      if self.isFieldFocused {
+        return .ignored
+      } else if self.cellInput.draft != nil || self.isOpening {
         self.cancel()
       } else if self.model.cut != nil {
         self.model.cancelCut()
@@ -1885,6 +1928,12 @@ struct WorkbookView: View {
             Button {
               if self.commit() {
                 self.show(.sheet(sheet.id))
+                #if os(macOS)
+                // Otherwise, the sidebar gets the keys. The grid of the sheet does not exist yet.
+                Task {
+                  self.requestFocus(.grid)
+                }
+                #endif
               }
             } label: {
               Text(verbatim: sheet.name)
@@ -1939,6 +1988,11 @@ struct WorkbookView: View {
     }
     return "Sheet\(number)"
   }
+}
+
+private extension KeyEquivalent {
+  /// What a Mac sends for Tab with the Shift key
+  static let backTab = KeyEquivalent("\u{19}")
 }
 
 ///

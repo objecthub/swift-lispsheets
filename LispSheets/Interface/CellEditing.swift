@@ -4,6 +4,9 @@
 //
 
 import SwiftUI
+#if os(macOS)
+import AppKit
+#endif
 
 ///
 /// The selected cells, and what the user is typing. In contrast to `@State` variables, an object
@@ -48,6 +51,12 @@ final class CellInput {
 
   /// The text field that has the focus, or that had it last
   var place = Place.bar
+
+  #if os(macOS)
+  /// The view of SwiftUI that has the focus while the grid gets the keys. The field in the cell
+  /// takes the focus from it.
+  @ObservationIgnored weak var gridView: NSView? = nil
+  #endif
 
   /// Did the user start to type without opening the cell first? Arrow keys then end the input,
   /// until the user moves the cursor in the text.

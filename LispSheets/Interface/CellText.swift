@@ -23,7 +23,7 @@ struct CellText {
   static let defaultFontSize: CGFloat = 13
 
   /// The space at the left and right of the text
-  static let padding: CGFloat = 4
+  nonisolated static let padding: CGFloat = 4
 
   /// The space around an image, so that it does not cover the borders
   static let imagePadding: CGFloat = 2

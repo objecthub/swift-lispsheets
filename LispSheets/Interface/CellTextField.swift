@@ -173,6 +173,10 @@ final class CellTextView: NSTextView {
       return
     }
     if self.isActive {
+      if let field = self.field, field.place == .cell, let view = window.firstResponder as? NSView,
+         !(view is NSText) {
+        field.input.gridView = view
+      }
       window.makeFirstResponder(self)
       self.setSelectedRange(NSRange(location: (self.string as NSString).length, length: 0))
       self.scrollRangeToVisible(self.selectedRange())
@@ -224,6 +228,27 @@ final class CellTextView: NSTextView {
     return self.typingUndoManager
   }
 
+  /// The menu Edit sends these to the view with the focus. Otherwise, the window would undo changes
+  /// of the document.
+  @objc func undo(_ sender: Any?) {
+    self.typingUndoManager.undo()
+  }
+
+  @objc func redo(_ sender: Any?) {
+    self.typingUndoManager.redo()
+  }
+
+  override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+    switch item.action {
+      case #selector(self.undo(_:)):
+        return self.typingUndoManager.canUndo
+      case #selector(self.redo(_:)):
+        return self.typingUndoManager.canRedo
+      default:
+        return super.validateUserInterfaceItem(item)
+    }
+  }
+
   override func didChangeText() {
     super.didChangeText()
     // The text is only the next one of the cell when an input method has finished it
@@ -231,6 +256,11 @@ final class CellTextView: NSTextView {
   }
 
   override func keyDown(with event: NSEvent) {
+    guard self.isActive else {
+      // The input has ended, but the views are not updated yet. The key is not for the old text.
+      self.nextResponder?.keyDown(with: event)
+      return
+    }
     if event.keyCode == CellTextView.f2, let input = self.field?.input {
       input.isReplacing.toggle()
       return

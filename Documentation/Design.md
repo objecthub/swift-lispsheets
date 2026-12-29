@@ -430,7 +430,8 @@ workbook.
 
 The draft belongs to a certain cell of a certain sheet (`CellInput.target`), not to what is
 selected. The field on the Mac is a view of AppKit (`CellTextField`), used for both places. SwiftUI
-does not know when it has the focus, so `CellInput` keeps track of this.
+does not know when it has the focus, so `CellInput` keeps track of this. The field in a cell is
+inside of the grid, whose key handlers get every key first and leave it to the field.
 
 ### Merged cells
 
