@@ -86,11 +86,43 @@ struct CellText {
 
   private func size(inWidth width: CGFloat) -> CGSize {
     var text = self.hasError ? CellText.error : self.text
-    if !(self.style.wrap ?? false) {
-      // The cell shows only one line
+    if self.isButton && !(self.style.wrap ?? false) {
+      // A button shows only one line
       text = String(text.prefix { !$0.isNewline })
+    } else if text.last?.isNewline ?? false {
+      // The last line is empty
+      text += " "
     }
     return CellText.size(of: text, self.font, inWidth: width)
+  }
+
+  /// The lines of a text that is not wrapped; nil if there is only one
+  static func lines(of text: String) -> [String]? {
+    guard text.contains(where: \.isNewline) else {
+      return nil
+    }
+    return text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+      .map { String($0) }
+  }
+
+  /// Where a value is in its cell: at the left, in the center, or at the right
+  static func alignment(of state: CellState?, _ style: CellStyle) -> HorizontalAlignment {
+    switch style.align {
+      case .left:
+        return .leading
+      case .center:
+        return .center
+      case .right:
+        return .trailing
+      case nil:
+        // Booleans are in the center with and without a checkbox
+        if state?.image != nil || state?.boolean != nil || state?.button != nil {
+          return .center
+        }
+        // Numbers and dates are aligned to the right. Text is never a number, even if it looks
+        // like one.
+        return state?.value != nil ? .trailing : .leading
+    }
   }
 
   /// The size of a text whose lines have at most the given width

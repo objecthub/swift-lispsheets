@@ -415,9 +415,14 @@ workbook.
   the user always types into the bar, and the cell shows the text.
 - **Start.** Typing replaces the content of the active cell. Return, F2 or a click on the selected
   cell opens its content.
-- **Size.** The text field covers the cell. It grows with the text to the right, and at the edge of
-  the grid downwards; in cells with wrapping only downwards. It has the font and the colors of the
-  cell. Nothing in the sheet moves.
+- **Size.** The text field covers the cell. It grows with the text, and at the edge of the grid
+  downwards; in cells with wrapping only downwards. It has the font and the colors of the cell.
+  Nothing in the sheet moves.
+- **Alignment.** The text is aligned like the value of the cell, and the field grows to the other
+  side; if it is in the center, to both sides. Formulas are always at the left.
+- **Several lines.** Option-Return starts a new line. The cell shows all lines, with and without
+  wrapping. Without it, each line that is too long is cut off. If the row is too low, the first
+  lines are visible, and fitting its height makes room for all.
 - **Arrow keys.** If typing has replaced the content, they put it into the cell and move on. In
   formulas, and in content that the user has opened, they move the cursor. F2 or a click into the
   text switches to moving the cursor.
