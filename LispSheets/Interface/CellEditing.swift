@@ -29,6 +29,15 @@ final class CellInput {
     case cell
   }
 
+  /// A reference that was inserted by choosing cells, until the user goes on typing. Choosing
+  /// others replaces it.
+  struct Inserted: Equatable {
+    /// Where it is in the draft, in UTF-16 code units
+    var range: NSRange
+    let sheet: SheetID
+    let selection: GridSelection
+  }
+
   var selections: [SheetID: GridSelection] = [:]
 
   /// What the user is typing into `target`; nil if the content of the cell was not changed
@@ -37,6 +46,11 @@ final class CellInput {
   /// The cell to which the draft belongs. This is not always the selected one, since a draft that
   /// is not valid stays when another sheet is shown.
   private(set) var target: Target? = nil
+
+  /// The cursor or the selected text in the text fields, in UTF-16 code units
+  private(set) var cursor = NSRange(location: 0, length: 0)
+
+  private(set) var inserted: Inserted? = nil
 
   /// Why the draft cannot be the content of the cell
   var error: String? = nil
@@ -62,7 +76,27 @@ final class CellInput {
   /// until the user moves the cursor in the text.
   var isReplacing = false
 
-  /// Do arrow keys end the input and move to another cell? In a formula, they move the cursor.
+  /// Do arrow keys choose cells where a reference fits into a formula? This is so while the user is
+  /// typing. After moving the cursor, they move it further.
+  private(set) var choosesCells = false
+
+  /// Switches between moving the cursor with the arrow keys and what they do otherwise.
+  func toggleArrows() {
+    if self.draft?.hasPrefix("=") ?? true || self.draft?.hasPrefix("@") ?? false {
+      self.choosesCells.toggle()
+    } else {
+      self.isReplacing.toggle()
+    }
+  }
+
+  /// The user has clicked into the text, and arrow keys then move the cursor.
+  func beginMovingCursor() {
+    self.isReplacing = false
+    self.choosesCells = false
+  }
+
+  /// Do arrow keys end the input and move to another cell? In a formula, they choose cells or move
+  /// the cursor.
   var arrowsEndInput: Bool {
     return self.isReplacing && self.draft.map { !$0.hasPrefix("=") && !$0.hasPrefix("@") } ?? false
   }
@@ -74,6 +108,62 @@ final class CellInput {
     }
     self.draft = CellContent.straightened(text)
     self.error = nil
+    self.inserted = nil
+    self.cursor = NSRange(location: text.utf16.count, length: 0)
+    self.choosesCells = true
+  }
+
+  /// Notes where the cursor is, either after typing or because the user has moved it.
+  func moveCursor(to range: NSRange, afterTyping: Bool = false) {
+    if range != self.cursor {
+      self.cursor = range
+      self.inserted = nil
+      self.choosesCells = afterTyping
+    }
+  }
+
+  /// Can a reference be inserted into `formula`, which is what the text fields show?
+  func acceptsReference(_ formula: FormulaText) -> Bool {
+    return self.inserted != nil ||
+      self.cursor.length == 0 && formula.insertion(at: self.cursor.location) != nil
+  }
+
+  /// Inserts the reference `name` to the cells of `selection`, or replaces the one that was
+  /// inserted last. Returns false if there is no place for it.
+  func insert(_ name: String,
+              to selection: GridSelection,
+              of sheet: SheetID,
+              into formula: FormulaText,
+              for target: Target) -> Bool {
+    let range: NSRange
+    var prefix = ""
+    if let inserted = self.inserted {
+      range = inserted.range
+    } else if self.cursor.length == 0,
+              let insertion = formula.insertion(at: self.cursor.location) {
+      range = insertion.range
+      prefix = insertion.prefix
+    } else {
+      return false
+    }
+    let text = (formula.text as NSString).replacingCharacters(in: range, with: prefix + name)
+    let new = NSRange(location: range.location + prefix.utf16.count, length: name.utf16.count)
+    self.type(text, into: target)
+    self.cursor = NSRange(location: new.upperBound, length: 0)
+    self.inserted = Inserted(range: new, sheet: sheet, selection: selection)
+    return true
+  }
+
+  /// Adds dollar signs to the reference at the cursor, or removes them.
+  func toggleDollars(in formula: FormulaText, for target: Target) {
+    guard let (range, name) = formula.togglingDollars(at: self.cursor.upperBound) else {
+      return
+    }
+    var inserted = self.inserted
+    inserted?.range.length += name.utf16.count - range.length
+    self.type((formula.text as NSString).replacingCharacters(in: range, with: name), into: target)
+    self.cursor = NSRange(location: range.location + name.utf16.count, length: 0)
+    self.inserted = inserted
   }
 
   /// Forgets what was typed.
@@ -81,7 +171,9 @@ final class CellInput {
     self.draft = nil
     self.target = nil
     self.error = nil
+    self.inserted = nil
     self.isReplacing = false
+    self.choosesCells = false
   }
 }
 
@@ -152,6 +244,8 @@ nonisolated struct CellEditorLayout: Equatable {
 struct CellEditor {
   let position: CellPosition
   let text: String
+  /// The references in the text, which have colors
+  let references: [FormulaText.Reference]
 
   #if os(macOS)
   /// The text field for the cell; nil if the user types into the formula bar, so that the cell only
@@ -161,16 +255,70 @@ struct CellEditor {
 }
 
 ///
+/// What the grid shows of a formula that the user is typing, which can belong to another sheet
+///
+struct FormulaSelection: Equatable {
+
+  struct Area: Hashable {
+    let area: StyleArea
+    let color: Int
+  }
+
+  /// The cells of this sheet to which the formula refers
+  let areas: [Area]
+
+  /// Does choosing cells insert a reference?
+  let isInserting: Bool
+
+  /// The cells of this sheet that the user has chosen last
+  let inserted: GridSelection?
+}
+
+///
+/// The colors of references in formulas and of the frames around their cells
+///
+enum ReferenceColors {
+  #if os(macOS)
+  typealias PlatformColor = NSColor
+  #else
+  typealias PlatformColor = UIColor
+  #endif
+
+  private static let colors: [PlatformColor] =
+    [.systemOrange, .systemPurple, .systemGreen, .systemPink, .systemTeal, .systemBrown]
+
+  static func platformColor(_ index: Int) -> PlatformColor {
+    return self.colors[index % self.colors.count]
+  }
+
+  static func color(_ index: Int) -> Color {
+    return Color(self.platformColor(index))
+  }
+
+  /// Returns the text with the colors of its references.
+  static func text(_ text: String, _ references: [FormulaText.Reference]) -> AttributedString {
+    var result = AttributedString(text)
+    for reference in references {
+      if let range = Range(reference.range, in: result) {
+        result[range].foregroundColor = self.color(reference.color)
+      }
+    }
+    return result
+  }
+}
+
+///
 /// Shows in a cell what the user types into the formula bar
 ///
 struct CellMirror: View {
   let text: String
+  let references: [FormulaText.Reference]
   let style: CellStyle
   let inset: CGFloat
   let alignment: HorizontalAlignment
 
   var body: some View {
-    Text(verbatim: self.text)
+    Text(ReferenceColors.text(self.text, self.references))
       .font(Font(CellText.font(for: self.style)))
       .foregroundStyle(self.style.color.map { AnyShapeStyle(Color($0)) } ??
                          AnyShapeStyle(.primary))
