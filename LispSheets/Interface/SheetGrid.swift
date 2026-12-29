@@ -1186,8 +1186,10 @@ struct SheetGrid: View {
       }.onEnded { drag in
         self.dropFilling(drag)
       }
-      let doubleClick = TapGesture(count: 2).onEnded {
-        if let plan = self.sheet.value.fillPlan(below: area) {
+      // A gesture for two clicks would let the grid select a cell while it waits for the second one
+      let click = TapGesture().onEnded {
+        if NSApp.currentEvent?.clickCount == 2,
+           let plan = self.sheet.value.fillPlan(below: area) {
           self.fill(plan, SheetGrid.fillMode)
         }
       }
@@ -1199,8 +1201,7 @@ struct SheetGrid: View {
         .contentShape(Rectangle())
         .pointerStyle(.rectSelection)
         // A single click must not select the cell below the square
-        .highPriorityGesture(drag.exclusively(before: doubleClick.exclusively(before:
-                                                                                TapGesture())))
+        .highPriorityGesture(drag.exclusively(before: click))
         .offset(x: corner.x + origin.x - size / 2, y: corner.y + origin.y - size / 2)
         .opacity(isVisible ? 1 : 0)
         .allowsHitTesting(isVisible || self.isFilling)
