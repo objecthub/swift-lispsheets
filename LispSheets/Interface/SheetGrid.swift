@@ -337,13 +337,8 @@ struct SheetGrid: View {
     } label: {
       Image(systemName: "plus")
         .font(.caption.bold())
-        .foregroundStyle(.tint)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.bar)
-        .border(.separator, width: 0.5)
-        .contentShape(Rectangle())
     }
-    .buttonStyle(.plain)
+    .buttonStyle(HeaderButtonStyle())
     .frame(width: isColumn ? SheetGrid.addButtonSize.width : self.rowHeaderWidth,
            height: isColumn ? SheetGrid.headerHeight : SheetGrid.addButtonSize.height)
     .help(isColumn ? "Add columns at the end of the sheet" : "Add rows at the end of the sheet")
@@ -1303,6 +1298,35 @@ private struct ResizeHandle: View {
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .contentShape(Rectangle())
     #endif
+  }
+}
+
+///
+/// A button that looks like a header, and that shows when the pointer is over it and when it is
+/// pressed
+///
+private struct HeaderButtonStyle: ButtonStyle {
+
+  @State private var isHovered = false
+
+  func makeBody(configuration: Configuration) -> some View {
+    let isPressed = configuration.isPressed
+    configuration.label
+      .foregroundStyle(.tint)
+      .opacity(isPressed ? 0.5 : 1)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+      .background {
+        Rectangle()
+          .fill(.primary.opacity(isPressed ? 0.2 : self.isHovered ? 0.08 : 0))
+      }
+      .background(.bar)
+      .border(.separator, width: 0.5)
+      .contentShape(Rectangle())
+      .onHover { isHovered in
+        self.isHovered = isHovered
+      }
+      // It reacts to the click at once, and fades when the button is released
+      .animation(isPressed ? nil : .easeOut(duration: 0.2), value: isPressed)
   }
 }
 
