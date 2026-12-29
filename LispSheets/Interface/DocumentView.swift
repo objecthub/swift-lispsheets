@@ -158,6 +158,10 @@ struct WorkbookView: View {
   @State private var insertsButton = false
   /// The dialog for adding rows or columns
   @State private var addition: SheetSizeView.Addition? = nil
+  /// What the user is asked to sort
+  @State private var sorting: SortView.Request? = nil
+  /// The columns by which the user has sorted each sheet last in the dialog
+  @State private var sortColumns: [SheetID: [SortColumn]] = [:]
   @State private var programDraft = ProgramDraft()
   @State private var reviewsCode = false
   @State private var showsProblems = true
@@ -293,6 +297,15 @@ struct WorkbookView: View {
               try self.model.addRows(count, toSheet: addition.sheet)
             }
           }
+        }
+      }
+    }
+    .sheet(item: self.$sorting) { request in
+      SortView(model: self.model, request: request,
+               columns: self.sortColumns[request.sheet] ?? []) { area, columns in
+        self.sortColumns[request.sheet] = columns
+        self.perform {
+          try await self.model.sort(area, by: columns, ofSheet: request.sheet)
         }
       }
     }
@@ -1377,7 +1390,7 @@ struct WorkbookView: View {
     }
     #endif
     return self.namesSheet || self.insertsButton || self.addition != nil ||
-      self.reviewsCode || self.error != nil ||
+      self.sorting != nil || self.reviewsCode || self.error != nil ||
       self.merge != nil || self.model.commandError != nil
   }
 
@@ -1646,6 +1659,18 @@ struct WorkbookView: View {
       }
     }, perform: { action, selection in
       self.perform(action, selection)
+    }, sort: { command in
+      guard self.commit() else {
+        return
+      }
+      switch command {
+        case .sort(let area, let column):
+          self.perform {
+            try await self.model.sort(area, by: [column], ofSheet: sheet.id)
+          }
+        case .choose(let column, let selection):
+          self.sorting = SortView.Request(sheet: sheet.id, column: column, selection: selection)
+      }
     }, press: { pos in
       self.pressButton(at: pos, sheet: sheet.id)
     }, toggle: { pos in

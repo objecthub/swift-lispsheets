@@ -432,6 +432,50 @@ nonisolated final class EngineSheet: CSSheet {
     return sources
   }
 
+  // MARK: - Sorting
+
+  /// Returns the value by which the row of a cell is sorted. The formula must not be pending.
+  func sortKey(at pos: CellPosition) -> SortKey {
+    switch self.contents[pos] {
+      case .none:
+        return .empty
+      case .value(let value, _):
+        return value.withExpr { expr, _ in SortKey(expr) }
+      case .formula(_, let result):
+        return result?.error != nil ? .error : SortKey(result?.value ?? .void)
+      case .unavailable:
+        return .error
+    }
+  }
+
+  /// Returns the formulas that have to be computed before the rows of `area` can be sorted by
+  /// `columns`. `sheet` is the sheet of the document.
+  func pendingCells(for area: SortArea,
+                    by columns: [SortColumn],
+                    in sheet: WorkbookSheet) -> [CellPosition] {
+    let columns = Set(columns.map(\.column))
+    return self.pendingCells.filter {
+      columns.contains($0.column) && area.rows.contains($0.row) &&
+        !sheet.layout.hiddenRows.contains($0.row)
+    }
+  }
+
+  /// Returns the new sources of the formulas that change when rows are sorted, for their old
+  /// positions. The sheet itself does not change.
+  func sources(sortedBy plan: SortPlan) -> [CellPosition: String] {
+    var sources: [CellPosition: String] = [:]
+    for (pos, content) in self.contents {
+      if case .formula(let formula, _) = content {
+        let target = plan.target(of: pos)
+        if target != pos {
+          sources[pos] = formula.source(sortedBy: plan, from: pos.row, to: target.row,
+                                        sheet: self.name)
+        }
+      }
+    }
+    return sources
+  }
+
   // MARK: - State for the interface
 
   /// Returns the cells whose state may have changed since the last call.

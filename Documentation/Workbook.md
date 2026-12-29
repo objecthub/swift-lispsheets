@@ -73,6 +73,20 @@ A formula that calls `cell-formula` or `cell-input` is not computed again when t
 | `(range-set! sheet range rows)` | Sets cells to the values in _rows_, a list of rows, which are lists or vectors. The numbers of rows and columns have to match. If _range_ is a single cell, it is the first cell |
 | `(range-clear! sheet range)` | Makes the cells empty; their styles stay |
 | `(range-fill! sheet range value)` | Sets all cells to _value_. This needs a range with an end |
+| `(range-sort! sheet range columns)` | Sorts the rows of the range by the values in _columns_, of which the first one is the most important |
+
+`range-sort!` takes a list of columns, or of pairs of a column and `ascending` or `descending`:
+
+```scheme
+(range-sort! #f "A2:D48" '(("C" . descending) ("A" . ascending)))
+```
+
+It sorts exactly the given cells, so the range should not contain a header. Hidden rows stay where they
+are. Whole rows, such as `"*2:*48"`, take their heights and default styles along. The order of values is
+the same as in the app: numbers, dates, text, `#f`, `#t`; then other values, errors, and empty cells,
+which are at the end in both directions. Rows with equal values stay in their order. Relative references
+of the formulas move with their row. It is an error if a merged cell with several rows would be sorted, or
+the names of the columns of a table.
 
 ## Merged cells
 

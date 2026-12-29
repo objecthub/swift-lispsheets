@@ -58,6 +58,8 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("range-set!", self.rangeSet))
     self.define(Procedure("range-clear!", self.rangeClear))
     self.define(Procedure("range-fill!", self.rangeFill))
+    self.define(Procedure("pending-sort-cells", self.pendingSortCells))
+    self.define(Procedure("sort-range!", self.sortRange))
     self.define(Procedure("range-merge!", self.rangeMerge))
     self.define(Procedure("range-unmerge!", self.rangeUnmerge))
     self.define(Procedure("merged-ranges", self.mergedRanges))
@@ -431,6 +433,63 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
       contents.updateValue(content, forKey: pos)
     }
     try run.setContents(contents, of: area.sheet)
+    return .void
+  }
+
+  // MARK: - Sorting
+
+  /// Returns the arguments of `range-sort!`: exactly the cells of the range, and the columns by
+  /// which they are sorted. Each one is the name or number of a column, or a pair of it and
+  /// `ascending` or `descending`.
+  private func sortArguments(_ sheet: Expr, _ range: Expr, _ columns: Expr) throws
+      -> (run: WorkbookRun, sheet: EngineSheet, area: SortArea, columns: [SortColumn]) {
+    let run = try self.writingRun()
+    let area = try self.area(sheet, range)
+    let sortColumns = try self.elements(columns).map { element in
+      var (column, isDescending) = (element, false)
+      if case .pair(let first, let direction) = element {
+        column = first
+        switch self.name(direction) {
+          case "ascending":
+            isDescending = false
+          case "descending":
+            isDescending = true
+          default:
+            throw self.failure("$0 is not a direction; use ascending or descending", direction)
+        }
+      }
+      let index = try self.index(column, isColumn: true)
+      guard area.columns?.contains(index) ?? true else {
+        throw self.failure("the column $0 does not belong to $1", column, range)
+      }
+      return SortColumn(column: index, isDescending: isDescending)
+    }
+    guard !sortColumns.isEmpty else {
+      throw self.failure("$0 has no columns by which the range could be sorted", columns)
+    }
+    // Rows behind the last one with content are all empty
+    let last = max(0, area.sheet.usedArea?.rows.upperBound ?? 0)
+    let rows = area.rows ?? 0...last
+    let end = max(rows.lowerBound, min(rows.upperBound, last))
+    return (run, area.sheet, SortArea(columns: area.columns, rows: rows.lowerBound...end),
+            sortColumns)
+  }
+
+  /// Returns the formulas that `range-sort!` needs and that have no result: lists of the arguments
+  /// of `cell-ref`.
+  private func pendingSortCells(_ sheet: Expr, _ range: Expr, _ columns: Expr) throws -> Expr {
+    let (run, sheet, area, columns) = try self.sortArguments(sheet, range, columns)
+    run.flush()
+    let pending = sheet.pendingCells(for: area, by: columns, in: try run.content(of: sheet))
+    return .makeList(Exprs(pending.map {
+      Expr.makeList(.object(sheet), .makeNumber($0.column), .makeNumber($0.row))
+    }))
+  }
+
+  /// Sorts the rows of a range after the formulas that it needs were computed.
+  private func sortRange(_ sheet: Expr, _ range: Expr, _ columns: Expr) throws -> Expr {
+    let (run, sheet, area, columns) = try self.sortArguments(sheet, range, columns)
+    try run.sort(area, by: columns, of: sheet)
     return .void
   }
 
