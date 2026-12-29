@@ -68,6 +68,8 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("rows-delete!", self.rowsDelete))
     self.define(Procedure("columns-insert!", self.columnsInsert))
     self.define(Procedure("columns-delete!", self.columnsDelete))
+    self.define(Procedure("rows-move!", self.rowsMove))
+    self.define(Procedure("columns-move!", self.columnsMove))
     self.define(Procedure("column-count", self.columnCount))
     self.define(Procedure("row-count", self.rowCount))
     self.define(Procedure("columns-add!", self.columnsAdd))
@@ -579,6 +581,32 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     return try self.apply(sheet, column, count, isColumn: true) {
       .deleteColumns(at: $0, count: $1)
     }
+  }
+
+  private func move(_ sheet: Expr,
+                    _ index: Expr,
+                    before target: Expr,
+                    _ count: Expr?,
+                    isColumn: Bool) throws -> Expr {
+    let run = try self.writingRun()
+    let sheet = try self.sheet(sheet)
+    let index = try self.index(index, isColumn: isColumn)
+    let target = try self.index(target, isColumn: isColumn)
+    let count = try count?.asInt(above: 1, below: WorkbookProcedures.maxCells + 1) ?? 1
+    try run.move(IndexMove(isColumns: isColumn, indices: index...(index + count - 1),
+                           target: target), of: sheet)
+    return .void
+  }
+
+  private func rowsMove(_ sheet: Expr, _ row: Expr, _ target: Expr, _ count: Expr?) throws -> Expr {
+    return try self.move(sheet, row, before: target, count, isColumn: false)
+  }
+
+  private func columnsMove(_ sheet: Expr,
+                           _ column: Expr,
+                           _ target: Expr,
+                           _ count: Expr?) throws -> Expr {
+    return try self.move(sheet, column, before: target, count, isColumn: true)
   }
 
   private func columnCount(_ sheet: Expr) throws -> Expr {

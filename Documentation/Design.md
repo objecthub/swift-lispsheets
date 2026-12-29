@@ -34,6 +34,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Fixed columns and rows | Implemented |
 | Sheets with a fixed size, adding columns and rows | Implemented |
 | Hidden columns and rows | Implemented |
+| [Moving columns and rows](#moving-columns-and-rows) | Implemented |
 | [Merged cells](#merged-cells) | Implemented |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Sorting](#sorting) | Implemented |
@@ -441,6 +442,45 @@ stores the rectangles.
 - **Programs** get an error if they write content into a covered cell. `range-fill!` leaves these
   cells out. Merging with `range-merge!` follows the same rules, but does not ask.
 - **Change handlers** are called for contents that were moved or deleted, not for merging itself.
+
+### Moving columns and rows
+
+*This section is implemented.*
+
+The user drags the names of selected columns or rows. They leave their old place, the others close
+the gap, and they are inserted where the user drops them. Nothing is overwritten, and the move is one
+undo step.
+
+- **Dragging.** Dragging a name that is already selected moves all selected columns or rows; dragging
+  any other name selects. A translucent block follows the pointer, and a line shows the new place.
+  The sheet scrolls if the pointer is near the edge of the grid. Escape cancels. Afterwards, the moved
+  columns or rows are selected.
+- **On iPhone and iPad**, the same applies: tap a name, then drag it. Holding a finger on it opens the
+  menu. The handle for the height of a row only covers the right half of its number, so that the
+  left half can be dragged.
+- **VoiceOver.** The names have the actions "Move Left" and "Move Right", or "Move Up" and "Move Down".
+- **Formulas** in all sheets still refer to the same cells, also with `$`, as after cut and paste. A
+  range becomes smaller if a column leaves it, and larger if one is dropped inside. A column that
+  is dropped at its edge belongs to it only if it came from there, so reordering columns within a
+  range never changes it. If all of the range is moved, it follows. References in programs do not
+  change.
+- **Sizes and styles** move along, including borders. The neighbors keep their side of a border that
+  they share with a moved column or row.
+- **Fixed columns and rows.** What is dropped among the fixed ones becomes fixed, and the others stay
+  fixed. Dragging one out makes the number smaller.
+- **Hidden columns and rows** in the selection stay hidden. What is dropped where others are hidden
+  goes directly behind the visible one before them.
+- **Merged cells** adapt like ranges. Their content stays with them, even if their first column or row
+  leaves. If a merged cell would cover other content or overlap with another merged cell, nothing
+  moves, and the app names the cells.
+- **Tables** that are regions adapt like ranges, too. The row with the names of the columns stays the
+  first one: if it would move without the whole table, nothing moves, and a row that is dropped above
+  it does not belong to the table.
+- **Change handlers** are not called. While a program runs, the move waits until it has ended.
+- **Programs** use `columns-move!` and `rows-move!`.
+
+`IndexMove` holds which indices move and where, and what this means for ranges. `MovePlan` adds the
+merged cells of the sheet. The document and the interpreter get the moved cells like after sorting.
 
 ### Sorting
 
@@ -872,7 +912,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
 | Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!`, `range-sort!` |
 | Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
-| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `columns-hide!`, `columns-unhide!`, `hidden-columns`, `rows-hide!`, `rows-unhide!`, `hidden-rows`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
+| Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `rows-move!`, `columns-move!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `columns-hide!`, `columns-unhide!`, `hidden-columns`, `rows-hide!`, `rows-unhide!`, `hidden-rows`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |

@@ -127,6 +127,27 @@ nonisolated struct GridGeometry: Hashable, Sendable {
         self.hidden.lastOutside(upTo: index - 1).map { $0 + 1 } ?? 0 : index + 1
     }
 
+    /// Returns the column or row before which `indices` are inserted if they are dropped at `offset`.
+    /// Hidden ones at the border are behind them. It is nil if the visible ones would stay in their
+    /// order.
+    func target(moving indices: ClosedRange<Int>, to offset: CGFloat) -> Int? {
+      let target = self.count(closestTo: offset)
+      let isSame = target <= indices.lowerBound ?
+        self.hidden.firstOutside(from: target) >= indices.lowerBound :
+        self.hidden.firstOutside(from: indices.upperBound + 1) >= target
+      return isSame ? nil : target
+    }
+
+    /// Returns the column or row before which `indices` are inserted to move them by one visible
+    /// neighbor, or nil if there is none.
+    func target(moving indices: ClosedRange<Int>, forward: Bool) -> Int? {
+      if forward {
+        let next = self.hidden.firstOutside(from: indices.upperBound + 1)
+        return next < self.count ? next + 1 : nil
+      }
+      return self.hidden.lastOutside(upTo: indices.lowerBound - 1)
+    }
+
     /// Returns how many of the first `count` columns or rows can be frozen in a view with the given
     /// length. A third of it has to remain for the ones that scroll, of which one is visible.
     func frozenCount(_ count: Int, in length: CGFloat) -> Int {

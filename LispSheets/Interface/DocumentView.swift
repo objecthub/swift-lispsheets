@@ -1630,6 +1630,18 @@ struct WorkbookView: View {
           self.jumps += 1
         }
       }
+    }, move: { move in
+      guard self.commit() else {
+        return
+      }
+      let old = self.selection(sheet)
+      self.perform {
+        try await self.model.move(move, ofSheet: sheet.id)
+        // The user can have selected something else in the meantime
+        if self.selection(sheet) == old {
+          self.cellInput.selections[sheet.id] = old.following(move)
+        }
+      }
     }, resize: { kind, sizes in
       // Not in a task, since the old sizes would be visible until it runs
       do {

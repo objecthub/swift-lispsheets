@@ -110,6 +110,7 @@ least one of each remains.
 | --- | --- |
 | `(rows-insert! sheet row [count])`, `(columns-insert! sheet column [count])` | Inserts rows or columns before _row_ or _column_. Formulas follow the moved cells |
 | `(rows-delete! sheet row [count])`, `(columns-delete! sheet column [count])` | Deletes rows or columns |
+| `(rows-move! sheet row target [count])`, `(columns-move! sheet column target [count])` | Moves rows or columns before _target_, which is counted before the move. Formulas refer to the same cells as before. For example, `(columns-move! #f "C" "H" 2)` moves the columns C and D before column H, and `(rows-move! #f 4 1)` moves row 5 before row 2 |
 | `(row-count sheet)`, `(column-count sheet)` | The number of rows or columns of the sheet |
 | `(rows-add! sheet count)`, `(columns-add! sheet count)` | Adds rows at the bottom or columns at the right end |
 | `(column-width sheet column)`, `(row-height sheet row)` | The size in points, or `#f` for the default size |

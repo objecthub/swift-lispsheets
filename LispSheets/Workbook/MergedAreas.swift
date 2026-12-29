@@ -373,6 +373,21 @@ nonisolated extension WorkbookSheet {
     self.setLooks(looks, own: self.cells[area.first]?.style, workbookStyle)
   }
 
+  /// Gives the cells of a merged one, or the only cell that is left of it, the look that the merged
+  /// cell `area` has in `old`. The borders at its edge come from the first and the last cell.
+  mutating func setLook(ofMerged new: CellArea,
+                        like area: CellArea,
+                        in old: WorkbookSheet,
+                        workbookStyle: CellStyle) {
+    let last = CellPosition(column: area.columns.upperBound, row: area.rows.upperBound)
+    let look = old.effectiveStyle(at: area.first, workbookStyle: workbookStyle)
+    let looks = WorkbookSheet.looks(look, ofMerged: new) { side, _ in
+      old.border(side, at: side == .top || side == .left ? area.first : last,
+                 workbookStyle: workbookStyle)
+    }
+    self.setLooks(looks, own: old.cells[area.first]?.style, workbookStyle)
+  }
+
   /// Gives the cells their look that were inserted into a merged cell. The borders at the edge
   /// continue those of the cells before.
   mutating func setLook(ofInserted indices: Range<Int>,

@@ -1768,6 +1768,37 @@ final class WorkbookModel {
     }
   }
 
+  /// Moves columns or rows to another place in their sheet, as one undo step. Formulas still refer to
+  /// the same cells. This does not call change handlers, since no content is new. Returns when the
+  /// document has changed.
+  func move(_ move: IndexMove, ofSheet id: SheetID) async throws {
+    try await self.whenFree {
+      let index = try self.index(of: id)
+      guard self.workbook.sheets[index].layout.permits(move) else {
+        throw ModelError.invalidChange
+      }
+      for sheet in self.workbook.sheets {
+        try self.checkUndamaged(.sheet(sheet.id))
+      }
+      guard let engine = self.engine else {
+        throw ModelError.notLoaded
+      }
+      guard !move.isEmpty else {
+        return
+      }
+      let plan = try MovePlan(move, in: self.workbook.sheets[index])
+      var workbook = self.workbook
+      workbook.move(plan, ofSheet: id, sources: engine.sources(after: plan, ofSheet: id))
+      self.cut = nil
+      // The results move with their formulas, and stopped formulas stay stopped
+      var states = self.states
+      states[id] = plan.moved(states[id] ?? [:])
+      let stopped = self.stopped[id].map { Set($0.map { plan.target(of: $0) }) }
+      self.change(move.actionName, to: Revision(workbook: workbook, states: states))
+      self.stopped[id] = stopped
+    }
+  }
+
   private func index(of id: SheetID) throws -> Int {
     guard let index = self.workbook.sheets.firstIndex(where: { $0.id == id }) else {
       throw ModelError.unknownSheet
@@ -3131,7 +3162,7 @@ final class WorkbookModel {
     workbook.assets = self.takeOverAssets(of: run)
     let old = self.workbook
     self.workbook = workbook
-    if !run.movedSheets.isEmpty {
+    if !run.movedSheets.isEmpty || run.hasMovedCells {
       self.cut = nil
     }
     for sheet in workbook.sheets {

@@ -761,4 +761,15 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       ($0.id, $0.sources(after: moves, from: source.name, to: target.name))
     })
   }
+
+  /// Returns the new sources of the formulas that change when columns or rows of a sheet are moved,
+  /// for their old positions. This changes nothing.
+  func sources(after plan: MovePlan, ofSheet id: SheetID) -> [SheetID: [CellPosition: String]] {
+    guard let moved = self.sheet(id) else {
+      return [:]
+    }
+    return Dictionary(uniqueKeysWithValues: self.sheets.map {
+      ($0.id, $0.sources(after: plan, of: moved))
+    })
+  }
 }
