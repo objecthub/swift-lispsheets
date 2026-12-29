@@ -34,29 +34,6 @@ struct DocumentView: View {
 }
 
 ///
-/// The selected cells, and what the user is typing. In contrast to `@State` variables, an object
-/// has its new values at once, also while SwiftUI updates the views. The formula bar needs this
-/// when keys arrive during an update.
-///
-@Observable
-final class CellInput {
-  var selections: [SheetID: GridSelection] = [:]
-
-  /// What the user is typing into the selected cell; nil if the cell is not being edited
-  var draft: String? = nil
-
-  /// Why the draft cannot be the content of the cell
-  var error: String? = nil
-
-  /// Was the selected cell reached with Return from the formula bar? Arrow keys then move to
-  /// other cells rather than within the text.
-  var isBrowsing = false
-
-  /// Does the formula bar have the focus? Only used on iOS.
-  var isFormulaActive = false
-}
-
-///
 /// A workbook. On macOS, the sidebar lists everything that it contains, the main view shows one of
 /// these items, and the inspector belongs to what is selected. On iOS, there is always a sheet, and
 /// the programs, the tables, the assets or the format of the selected cells are at the side.
@@ -66,7 +43,8 @@ struct WorkbookView: View {
   /// What can have the keyboard focus
   enum Field {
     case grid
-    /// Only on macOS; see `CellInput.isFormulaActive` for iOS
+    /// The formula bar, or the text field in a cell. SwiftUI does not know when they have the
+    /// focus; see `CellInput.isFormulaActive`.
     case formula
     case program
     /// A text field of the format
@@ -114,7 +92,6 @@ struct WorkbookView: View {
   @State private var jumps = 0
   @State private var cellInput = CellInput()
   #if os(macOS)
-  @State private var textSelection: TextSelection? = nil
   @AppStorage("ShowsInspector") private var showsInspector = true
   @AppStorage("ShowsConsole") private var showsConsole = false
   @AppStorage("ConsoleHeight") private var consoleHeight = 180.0
@@ -1198,9 +1175,37 @@ struct WorkbookView: View {
   }
 
   private func type(_ text: String) {
-    self.cellInput.draft = CellContent.straightened(text)
-    self.cellInput.error = nil
-    self.cellInput.isBrowsing = false
+    guard let sheet = self.sheet else {
+      return
+    }
+    if self.cellInput.isBrowsing {
+      // The first key replaces the content of the cell
+      self.cellInput.isReplacing = true
+      self.cellInput.isBrowsing = false
+    }
+    self.cellInput.type(text, into: self.target(sheet))
+  }
+
+  private func target(_ sheet: SheetSnapshot) -> CellInput.Target {
+    return CellInput.Target(sheet: sheet.id, position: self.selection(sheet).active)
+  }
+
+  /// What the grid shows on top of the cell that is being edited; nil if there is none
+  private func editor(_ sheet: SheetSnapshot) -> CellEditor? {
+    let input = self.cellInput
+    let target = input.target ?? self.target(sheet)
+    guard target.sheet == sheet.id,
+          input.draft != nil || input.isFormulaActive && !input.isBrowsing && self.isEditable else {
+      return nil
+    }
+    #if os(macOS)
+    let isField = input.isFormulaActive && input.place == .cell
+    return CellEditor(position: target.position, text: self.input, field: isField ? { look in
+      self.cellField(.cell, look)
+    } : nil)
+    #else
+    return CellEditor(position: target.position, text: self.input)
+    #endif
   }
 
   #if os(iOS)
@@ -1208,6 +1213,7 @@ struct WorkbookView: View {
     FormulaTextView(text: { self.input }, isActive: self.$cellInput.isFormulaActive,
                     isEditable: self.isEditable,
                     isBrowsing: { self.cellInput.isBrowsing },
+                    arrowsEndInput: { self.cellInput.arrowsEndInput },
                     change: { self.type($0) },
                     commit: { self.commitAndMove($0, $1) },
                     move: { self.move($0, $1) },
@@ -1228,43 +1234,84 @@ struct WorkbookView: View {
   }
   #else
   private func formulaField(prompt: String) -> some View {
-    TextField("Content", text: Binding { self.input } set: { text in
-      // When the field loses the focus, it can still report the text of the last cell
-      if text != self.input && (self.cellInput.draft != nil || self.focus == .formula) {
-        self.type(text)
+    self.cellField(.bar, CellTextField.Look(font: .monospacedSystemFont(
+      ofSize: NSFont.systemFontSize, weight: .regular)))
+      .background(alignment: .leading) {
+        if self.input.isEmpty {
+          Text(verbatim: prompt)
+            .foregroundStyle(.tertiary)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+        }
       }
-    }, selection: self.$textSelection, prompt: Text(verbatim: prompt))
-      .labelsHidden()
-      .textFieldStyle(.roundedBorder)
-      .font(.body.monospaced())
-      .autocorrectionDisabled()
-      .focused(self.$focus, equals: .formula)
-      // The document cannot be edited for a moment while it is saved, which must not take the
-      // focus away
-      .disabled(!self.isEditable && self.focus != .formula)
-      .onSubmit {
-        _ = self.commitAndMove(0, 1)
+      .background(.background, in: .rect(cornerRadius: 6))
+      .overlay {
+        let isActive = self.cellInput.isFormulaActive && self.cellInput.place == .bar
+        RoundedRectangle(cornerRadius: 6)
+          .strokeBorder(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator),
+                        lineWidth: isActive ? 2 : 1)
+          .allowsHitTesting(false)
       }
-      .onKeyPress(.escape) {
-        self.cancel()
-        return .handled
-      }
+  }
+
+  private func cellField(_ place: CellInput.Place, _ look: CellTextField.Look) -> CellTextField {
+    return CellTextField(input: self.cellInput, place: place, isEditable: self.isEditable,
+                         look: look, actions: CellTextField.Actions(
+      text: { self.input },
+      change: { text in
+        if text != self.input {
+          self.type(text)
+        }
+      },
+      commit: { columns, rows in
+        _ = self.commitAndMove(columns, rows)
+      },
+      cancel: { self.cancel() },
+      began: {
+        self.focusRequest = nil
+        // The inspector belongs to what has the focus
+        self.assetID = self.item?.assetID
+      },
+      ended: {
+        Task {
+          self.fieldEnded()
+        }
+      }))
+  }
+
+  /// What was typed must not stay without a field that has the focus, unless the user has gone to
+  /// something else.
+  private func fieldEnded() {
+    if self.cellInput.draft != nil && !self.cellInput.isFormulaActive && self.focus == nil &&
+        !self.isPresenting, let window = NSApp.keyWindow, window.firstResponder === window {
+      self.cellInput.place = .bar
+      self.requestFocus(.formula)
+    }
   }
   #endif
 
   /// Puts what was typed into the cell. Returns false if it is not valid; it then remains in
   /// the formula bar.
   private func commit(takesFocus: Bool = true) -> Bool {
-    guard let draft = self.cellInput.draft, let sheet = self.sheet else {
+    guard let draft = self.cellInput.draft, let target = self.cellInput.target else {
+      return true
+    }
+    guard self.model.workbook[sheet: target.sheet] != nil else {
+      // The sheet was deleted in the meantime
+      self.endEditing()
       return true
     }
     do {
-      try self.model.setCell(draft, at: self.selection(sheet).active, sheet: sheet.id)
+      try self.model.setCell(draft, at: target.position, sheet: target.sheet)
       self.endEditing()
       return true
     } catch {
       self.cellInput.error = error.localizedDescription
       if takesFocus {
+        if target.sheet != self.sheet?.id {
+          // The cell is not visible
+          self.cellInput.place = .bar
+        }
         self.requestFocus(.formula)
       }
       return false
@@ -1280,6 +1327,7 @@ struct WorkbookView: View {
     self.move(columns, rows)
     #if os(iOS)
     if self.cellInput.isFormulaActive {
+      self.cellInput.isReplacing = false
       self.cellInput.isBrowsing = true
       return true
     }
@@ -1294,32 +1342,31 @@ struct WorkbookView: View {
   }
 
   private func endEditing() {
-    self.cellInput.draft = nil
-    self.cellInput.error = nil
-    #if os(macOS)
-    // It refers to the text of the draft
-    self.textSelection = nil
-    #endif
+    self.cellInput.reset()
   }
 
   // MARK: - Focus
 
   private func requestFocus(_ field: Field) {
+    #if os(macOS)
+    let mayBeOutdated = self.cellInput.isFormulaActive
+    #else
+    let mayBeOutdated = true
+    #endif
     self.cellInput.isBrowsing = false
-    #if os(iOS)
     self.cellInput.isFormulaActive = field == .formula
     if field == .formula {
+      self.focusRequest = nil
       return
     }
-    if self.focus == field {
-      // It did not notice that the formula bar had the focus
+    if self.focus == field && mayBeOutdated {
+      // It did not notice that a text field for cells had the focus
       self.focus = nil
       Task {
         self.focus = field
       }
       return
     }
-    #endif
     self.focusRequest = (field, .now)
     self.focus = field
   }
@@ -1351,25 +1398,22 @@ struct WorkbookView: View {
     }
     #endif
     switch self.focus {
-      case .formula:
-        self.moveCursorToEnd()
       case .program, .format, .itemName, .position, .sidebar, .asset, .console:
         _ = self.commit(takesFocus: false)
-      case .grid:
+      case .grid, .formula:
         break
       case nil:
+        if self.cellInput.isFormulaActive {
+          return
+        }
         #if os(macOS)
         if self.cellInput.draft != nil && !self.isPresenting {
-          self.focus = .formula
+          self.requestFocus(.formula)
           return
         }
         if NSApp.keyWindow?.firstResponder is CodeTextView {
           // The user has clicked into the editor for code
           self.focusRequest = nil
-          return
-        }
-        #else
-        if self.cellInput.isFormulaActive {
           return
         }
         #endif
@@ -1392,15 +1436,6 @@ struct WorkbookView: View {
     return self.namesSheet || self.insertsButton || self.addition != nil ||
       self.sorting != nil || self.reviewsCode || self.error != nil ||
       self.merge != nil || self.model.commandError != nil
-  }
-
-  /// Otherwise, macOS selects the text, and the next key would replace the first one.
-  private func moveCursorToEnd() {
-    #if os(macOS)
-    if let draft = self.cellInput.draft {
-      self.textSelection = TextSelection(insertionPoint: draft.endIndex)
-    }
-    #endif
   }
 
   private func move(with key: KeyEquivalent, extends: Bool) {
@@ -1562,13 +1597,25 @@ struct WorkbookView: View {
     return { self.perform($0) }
   }
 
+  /// Edits the active cell. On macOS, this happens in the cell itself. If there is a draft, the
+  /// user has typed it without opening the cell first.
   private func edit(_ draft: String? = nil) {
-    if self.isEditable {
-      self.cellInput.draft = draft
-      self.cellInput.error = nil
-      self.moveCursorToEnd()
-      self.requestFocus(.formula)
+    guard self.isEditable, let sheet = self.sheet else {
+      return
     }
+    let target = self.target(sheet)
+    if let draft {
+      self.cellInput.type(draft, into: target)
+      self.cellInput.isReplacing = true
+    } else {
+      self.cellInput.reset()
+    }
+    #if os(macOS)
+    let isHidden = sheet.layout.hiddenColumns.contains(target.position.column) ||
+      sheet.layout.hiddenRows.contains(target.position.row)
+    self.cellInput.place = isHidden ? .bar : .cell
+    #endif
+    self.requestFocus(.formula)
   }
 
   // MARK: - Grid
@@ -1611,7 +1658,8 @@ struct WorkbookView: View {
 
   private func grid(_ sheet: SheetSnapshot) -> some View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
-              origins: self.scrollOrigins, jump: self.jumps, isEditable: self.isEditable,
+              origins: self.scrollOrigins, jump: self.jumps, editor: self.editor(sheet),
+              isEditable: self.isEditable,
               select: { selection, edits in
       guard self.commit() else {
         return
@@ -1740,6 +1788,14 @@ struct WorkbookView: View {
             _ = self.commitAndMove(0, 1)
           case .tab:
             _ = self.commitAndMove(press.modifiers.contains(.shift) ? -1 : 1, 0)
+          case .upArrow where self.cellInput.arrowsEndInput:
+            _ = self.commitAndMove(0, -1)
+          case .downArrow where self.cellInput.arrowsEndInput:
+            _ = self.commitAndMove(0, 1)
+          case .leftArrow where self.cellInput.arrowsEndInput:
+            _ = self.commitAndMove(-1, 0)
+          case .rightArrow where self.cellInput.arrowsEndInput:
+            _ = self.commitAndMove(1, 0)
           default:
             self.edit(draft)
         }
@@ -1753,6 +1809,14 @@ struct WorkbookView: View {
         default:
           self.move(with: press.key, extends: press.modifiers.contains(.shift))
       }
+      return .handled
+    }
+    .onKeyPress(keys: [KeyEquivalent("\u{F705}")]) { _ in
+      // F2
+      guard self.isEditable && self.cellInput.draft == nil else {
+        return .ignored
+      }
+      self.edit()
       return .handled
     }
     // The Delete key of a Mac sends U+007F, which is not `.delete`
@@ -1844,8 +1908,7 @@ struct WorkbookView: View {
                 Button("Delete Sheet", role: .destructive) {
                   self.perform {
                     // What was typed into a cell of this sheet is no longer needed
-                    self.cellInput.draft = nil
-                    self.cellInput.error = nil
+                    self.cellInput.reset()
                     try self.model.removeSheet(sheet.id)
                   }
                 }

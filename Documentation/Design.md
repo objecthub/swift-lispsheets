@@ -406,6 +406,32 @@ Users select a range and change its style in a panel. Programs can do the same w
 Not part of this step: conditional formats, named styles, and editing the default style of the
 workbook.
 
+### Typing in cells
+
+*This section is implemented.*
+
+- **Where.** On the Mac, the user types into the cell itself, and the formula bar shows the same text.
+  A click into the bar continues there, and then the cell shows what is typed. On iPhone and iPad,
+  the user always types into the bar, and the cell shows the text.
+- **Start.** Typing replaces the content of the active cell. Return, F2 or a click on the selected
+  cell opens its content.
+- **Size.** The text field covers the cell. It grows with the text to the right, and at the edge of
+  the grid downwards; in cells with wrapping only downwards. It has the font and the colors of the
+  cell. Nothing in the sheet moves.
+- **Arrow keys.** If typing has replaced the content, they put it into the cell and move on. In
+  formulas, and in content that the user has opened, they move the cursor. F2 or a click into the
+  text switches to moving the cursor.
+- **End.** Return and Tab put the text into the cell and move on, and Escape keeps the old content.
+  If the text is not valid, the field stays open, and the error is below the grid.
+- **Scrolling.** The grid scrolls to the cell when typing starts. The user can scroll away from it
+  while typing. A hidden cell is edited in the bar.
+- **Undo.** While the user is typing, Undo is about the text. Afterwards, the whole input is one
+  step.
+
+The draft belongs to a certain cell of a certain sheet (`CellInput.target`), not to what is
+selected. The field on the Mac is a view of AppKit (`CellTextField`), used for both places. SwiftUI
+does not know when it has the focus, so `CellInput` keeps track of this.
+
 ### Merged cells
 
 *This section is implemented.*

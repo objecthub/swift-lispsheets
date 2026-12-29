@@ -6,8 +6,10 @@
 import SwiftUI
 #if os(macOS)
 import AppKit
+typealias PlatformFont = NSFont
 #else
 import UIKit
+typealias PlatformFont = UIFont
 #endif
 
 ///
@@ -83,25 +85,34 @@ struct CellText {
   }
 
   private func size(inWidth width: CGFloat) -> CGSize {
-    let limits = CGSize(width: width, height: .greatestFiniteMagnitude)
     var text = self.hasError ? CellText.error : self.text
     if !(self.style.wrap ?? false) {
       // The cell shows only one line
       text = String(text.prefix { !$0.isNewline })
     }
+    return CellText.size(of: text, self.font, inWidth: width)
+  }
+
+  /// The size of a text whose lines have at most the given width
+  static func size(of text: String, _ font: PlatformFont, inWidth width: CGFloat) -> CGSize {
+    let limits = CGSize(width: width, height: .greatestFiniteMagnitude)
     return (text as NSString).boundingRect(with: limits, options: [.usesLineFragmentOrigin],
-                                           attributes: [.font: self.font], context: nil).size
+                                           attributes: [.font: font], context: nil).size
   }
 
   #if os(macOS)
   private var font: NSFont {
-    let size = self.style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
-    var font = self.style.font.flatMap { NSFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
+    return CellText.font(for: self.style)
+  }
+
+  static func font(for style: CellStyle) -> NSFont {
+    let size = style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
+    var font = style.font.flatMap { NSFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
     let manager = NSFontManager.shared
-    if self.style.bold ?? false {
+    if style.bold ?? false {
       font = manager.convert(font, toHaveTrait: .boldFontMask)
     }
-    if self.style.italic ?? false {
+    if style.italic ?? false {
       font = manager.convert(font, toHaveTrait: .italicFontMask)
     }
     return font
@@ -110,13 +121,17 @@ struct CellText {
   static let fontFamilies = NSFontManager.shared.availableFontFamilies
   #else
   private var font: UIFont {
-    let size = self.style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
-    let font = self.style.font.flatMap { UIFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
+    return CellText.font(for: self.style)
+  }
+
+  static func font(for style: CellStyle) -> UIFont {
+    let size = style.size.map { CGFloat($0) } ?? CellText.defaultFontSize
+    let font = style.font.flatMap { UIFont(name: $0, size: size) } ?? .systemFont(ofSize: size)
     var traits = font.fontDescriptor.symbolicTraits
-    if self.style.bold ?? false {
+    if style.bold ?? false {
       traits.insert(.traitBold)
     }
-    if self.style.italic ?? false {
+    if style.italic ?? false {
       traits.insert(.traitItalic)
     }
     return font.fontDescriptor.withSymbolicTraits(traits).map { UIFont(descriptor: $0, size: 0) } ??

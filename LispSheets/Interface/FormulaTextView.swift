@@ -26,6 +26,9 @@ struct FormulaTextView: UIViewRepresentable {
   /// Do the arrow keys move to other cells rather than within the text?
   let isBrowsing: () -> Bool
 
+  /// Do the arrow keys end the input and move to other cells?
+  let arrowsEndInput: () -> Bool
+
   let change: (String) -> Void
 
   /// Ends the input and moves by a number of columns and rows. Returns false if the input is not
@@ -119,6 +122,10 @@ struct FormulaTextView: UIViewRepresentable {
     }
 
     func move(_ view: UITextView, _ columns: Int, _ rows: Int) {
+      if self.parent.arrowsEndInput() {
+        self.commit(view, columns, rows)
+        return
+      }
       self.parent.move(columns, rows)
       self.updateText(of: view)
       self.updateSelection(of: view)
@@ -161,7 +168,7 @@ struct FormulaTextView: UIViewRepresentable {
       var keys: [(String, UIKeyModifierFlags)] = [
         (UIKeyCommand.inputEscape, []), ("\t", []), ("\t", .shift),
       ]
-      if self.coordinator?.parent.isBrowsing() ?? false {
+      if let parent = self.coordinator?.parent, parent.isBrowsing() || parent.arrowsEndInput() {
         keys += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow,
                  UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow].map { ($0, []) }
       }
