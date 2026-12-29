@@ -157,6 +157,10 @@ nonisolated extension CellDate {
   }
 
   init?(text: String) {
+    // Compiling the pattern takes long, and large sheets have many texts that are no dates
+    guard let first = text.unicodeScalars.first, first == "-" || "0"..."9" ~= first else {
+      return nil
+    }
     let pattern = #/
       (-?[0-9]{4,9})-([0-9]{2})-([0-9]{2})
       (?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?

@@ -36,6 +36,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Hidden columns and rows | Implemented |
 | [Merged cells](#merged-cells) | Implemented |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
+| [Sorting](#sorting) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
 | [Managing assets](#assets) with folders | Implemented |
@@ -441,6 +442,50 @@ stores the rectangles.
   cells out. Merging with `range-merge!` follows the same rules, but does not ask.
 - **Change handlers** are called for contents that were moved or deleted, not for merging itself.
 
+### Sorting
+
+*This section is implemented.*
+
+- **Commands.** The context menu of the column names has the submenu "Sort". It sorts by the column
+  whose menu was opened, from A to Z or from Z to A. The items name the rows, e.g. "Sort Rows 2–48,
+  A to Z". If several rows are selected and the selection contains the column, there are items for the
+  selected cells, too, e.g. "Sort B5:E20, A to Z". A selection of several whole columns sorts just
+  these columns; a single whole column is not treated as a selection. The menu of the cells has the
+  same submenu. It is about the clicked cell on macOS, and about the active one on iOS.
+- **Several columns.** "Sort by Several Columns…" opens a dialog with a list of columns, each from A
+  to Z or from Z to A. The first one is the most important. The dialog also lets the user choose
+  between the sheet and the selection, and tell whether the first row is a header. While the
+  workbook is open, it remembers the last columns of each sheet.
+- **Rows.** Frozen rows stay. If there are none, the first row with content stays if it holds the names
+  of the columns of a table, or if it contains only text and there is a number, a date or a boolean
+  directly below one of its cells. The last row is the last one with content. The same applies to
+  selections. Hidden rows stay with their contents and are not sorted.
+- **Order.** From A to Z, there are first numbers, then dates, text, and booleans. Upper and lower case
+  make no difference, and digits in text are numbers: "Item 2" is before "Item 10". Text is compared
+  as it is usual in the language of the workbook. Z to A is the reverse. Other values such as images,
+  then errors, and then empty cells are at the end in both directions. Rows with equal values stay in
+  their order.
+- **Formulas** count with their results, and those that are pending are computed first. If a formula in
+  one of the columns was stopped, or if the workbook is not trusted, nothing is sorted, and the app
+  says why.
+- **References.** A formula that moves keeps its meaning within its row: relative references to sorted
+  rows move with it, as after copying. References to other cells stay, and so do ranges that contain
+  all sorted rows, e.g. `B2:B48`. In a range such as `C$2:C5`, only the relative end moves. If only
+  some of the columns are sorted, a reference that is not completely inside of them stays. Formulas
+  outside of the sorted cells do not change.
+- **Styles** move with the cells, but borders stay. Whole rows take their heights and default styles
+  along.
+- **Merged cells** within a row move with it. If a merged cell has several rows, or if only a part of it
+  would be sorted, nothing is sorted, and the app names it.
+- **Tables** that are regions keep their area. If the names of the columns would move, nothing is
+  sorted.
+- **Undo.** Sorting is one undo step. It does not call change handlers, since no content is new. The
+  rows are not sorted again when values change.
+- **Programs** use `range-sort!`, which sorts exactly the given cells and does not look for a header.
+
+`SortPlan` holds which row goes where. The document and the interpreter get the moved cells like after
+pasting, so only the formulas that depend on them are computed again.
+
 ### Cut, copy and paste
 
 *This section is implemented.*
@@ -825,7 +870,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | --- | --- |
 | Workbook | `workbook-sheets`, `workbook-sheet` |
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
-| Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!` |
+| Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!`, `range-sort!` |
 | Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `columns-hide!`, `columns-unhide!`, `hidden-columns`, `rows-hide!`, `rows-unhide!`, `hidden-rows`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |

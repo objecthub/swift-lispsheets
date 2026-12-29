@@ -1426,6 +1426,89 @@ final class WorkbookModel {
     }
   }
 
+  // MARK: - Sorting
+
+  /// Returns the cells of `area` that are sorted (see `WorkbookSheet.sortArea`), or nil if there
+  /// are not at least two rows.
+  func sortArea(in area: StyleArea, ofSheet id: SheetID, hasHeader: Bool? = nil) -> SortArea? {
+    let states = self.states[id] ?? [:]
+    return self.workbook[sheet: id]?.sortArea(in: area, hasHeader: hasHeader) { states[$0] }
+  }
+
+  /// Sorts rows by the values in `columns`, of which the first one is the most important, as one
+  /// undo step. Formulas in these columns are computed first. This does not call change handlers,
+  /// since no content is new. It waits until the engine is free.
+  func sort(_ area: SortArea, by columns: [SortColumn], ofSheet id: SheetID) async throws {
+    var pending: CellPosition? = nil
+    // Edits can make formulas pending again meanwhile, but not forever
+    for _ in 0..<5 {
+      try await self.whenFree {
+        pending = try self.sortIfComputed(area, by: columns, ofSheet: id)
+      }
+      if pending == nil {
+        return
+      }
+      await self.waitUntilIdle()
+    }
+    if let pending {
+      throw SortError.notComputed(pending)
+    }
+  }
+
+  private func pendingCells(for area: SortArea,
+                            by columns: [SortColumn],
+                            ofSheet id: SheetID) throws -> [CellPosition] {
+    guard let engine = self.engine else {
+      throw ModelError.notLoaded
+    }
+    guard let sheet = engine.sheet(id) else {
+      throw ModelError.unknownSheet
+    }
+    let index = try self.index(of: id)
+    return sheet.pendingCells(for: area, by: columns, in: self.workbook.sheets[index])
+  }
+
+  /// Returns a formula if some have to be computed first, which then starts. The engine has to be
+  /// free.
+  private func sortIfComputed(_ area: SortArea,
+                              by columns: [SortColumn],
+                              ofSheet id: SheetID) throws -> CellPosition? {
+    let index = try self.index(of: id)
+    try self.checkUndamaged(.sheet(id))
+    let pending = try self.pendingCells(for: area, by: columns, ofSheet: id)
+    if let first = pending.first {
+      guard self.isTrusted else {
+        throw SortError.notTrusted(first)
+      }
+      if let stopped = pending.first(where: { self.stopped[id]?.contains($0) ?? false }) {
+        throw SortError.notComputed(stopped)
+      }
+      self.needsRecalculation = true
+      return first
+    }
+    guard let sheet = self.engine?.sheet(id) else {
+      throw ModelError.notLoaded
+    }
+    var workbook = self.workbook
+    let locale = workbook.settings.locale.map { Locale(identifier: $0) } ?? .current
+    let plan = try SortPlan(area, by: columns, in: workbook.sheets[index], locale: locale) {
+      sheet.sortKey(at: $0)
+    }
+    guard !plan.isEmpty else {
+      return nil
+    }
+    workbook.sheets[index].sort(plan, formulas: sheet.sources(sortedBy: plan),
+                                workbookStyle: workbook.settings.style)
+    self.cut = nil
+    // The results move with their formulas, and stopped formulas stay stopped
+    var states = self.states
+    states[id] = plan.moved(states[id] ?? [:])
+    let stopped = self.stopped[id].map { Set($0.map { plan.target(of: $0) }) }
+    self.change("Sort", to: Revision(workbook: workbook, states: states))
+    self.stopped[id] = stopped
+    return nil
+  }
+
   // MARK: - Styles and sizes
 
   /// Changes the styles in `area`. If `id` is given and the last change of the document had the

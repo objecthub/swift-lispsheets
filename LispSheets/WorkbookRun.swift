@@ -246,6 +246,40 @@ nonisolated final class WorkbookRun {
     try self.change(sheet) { $0.merge(plan, workbookStyle: style) }
   }
 
+  /// Sorts rows like the user can do it. The formulas in `columns` must have results.
+  func sort(_ area: SortArea, by columns: [SortColumn], of sheet: EngineSheet) throws {
+    self.flush()
+    let old = try self.content(of: sheet)
+    if let pos = sheet.pendingCells(for: area, by: columns, in: old).first {
+      throw RuntimeError.custom("error", SortError.notComputed(pos).localizedDescription, [])
+    }
+    let settings = self.workbook.settings
+    let plan: SortPlan
+    do {
+      plan = try SortPlan(area, by: columns, in: old,
+                          locale: settings.locale.map { Locale(identifier: $0) } ?? .current) {
+        sheet.sortKey(at: $0)
+      }
+    } catch let error as SortError {
+      throw RuntimeError.custom("error", error.localizedDescription, [])
+    }
+    guard !plan.isEmpty else {
+      return
+    }
+    let formulas = sheet.sources(sortedBy: plan)
+    try self.change(sheet) { content in
+      content.sort(plan, formulas: formulas, workbookStyle: settings.style)
+    }
+    let new = try self.content(of: sheet).cells
+    let changed = Set(old.cells.keys).union(new.keys).filter {
+      old.cells[$0]?.content != new[$0]?.content
+    }
+    for pos in changed {
+      sheet.set(new[pos]?.content, at: pos)
+    }
+    self.written[sheet.id, default: []].formUnion(changed)
+  }
+
   /// Inserts or deletes rows or columns. Formulas follow the moved cells.
   func apply(_ change: CSSheetChange, to sheet: EngineSheet) throws {
     guard change.isValid else {

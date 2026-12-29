@@ -163,6 +163,7 @@ struct CellMenu: View {
   /// Is there text that looks like a value? It is called only when the menu opens, since this can
   /// take time for whole columns.
   let hasTextLikeValues: () -> Bool
+  var sortMenu: SortMenu? = nil
   let perform: (CellAction) -> Void
 
   var body: some View {
@@ -218,6 +219,10 @@ struct CellMenu: View {
             self.perform(.unmerge)
           }
         }
+      }
+      if let sortMenu = self.sortMenu {
+        Divider()
+        sortMenu
       }
     }
   }

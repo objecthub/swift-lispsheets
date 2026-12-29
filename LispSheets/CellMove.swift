@@ -128,6 +128,85 @@ nonisolated extension CSFormula {
   }
 }
 
+// MARK: - Sorting
+
+nonisolated extension SortPlan {
+
+  /// Returns the reference of a formula that moves by a number of rows. Relative references to
+  /// sorted rows move with it, as if it was copied. All others stay: those to cells that are not
+  /// sorted, and ranges that contain all sorted rows. In a range such as `C$2:C5`, which grows from
+  /// row to row, only the relative end moves.
+  func moved(_ reference: CSReference, byRows count: Int) -> CSReference {
+    let (from, to) = (reference.from, reference.to ?? reference.from)
+    if reference.isInvalid {
+      return reference
+    }
+    if reference.to != nil, from.rowAbsolute == to.rowAbsolute, let start = from.row,
+       let end = to.row, let first = self.rows.first, let last = self.rows.last,
+       min(start, end) <= first && max(start, end) >= last {
+      return reference
+    }
+    func moved(_ coordinate: CSReference.Coordinate) -> CSReference.Coordinate {
+      var coordinate = coordinate
+      if let row = coordinate.row, !coordinate.rowAbsolute,
+         self.contains(row: row, columns: from.column, to.column) {
+        coordinate.row = row + count
+      }
+      return coordinate
+    }
+    var reference = reference
+    reference.from = moved(from)
+    reference.to = reference.to.map(moved)
+    guard reference.from != from || reference.to.map({ $0 != to }) ?? false else {
+      return reference
+    }
+    guard reference.from.row ?? 0 >= 0 && reference.to?.row ?? 0 >= 0 else {
+      return .invalid
+    }
+    reference.text = CSReferenceName.text(of: reference)
+    return reference
+  }
+}
+
+nonisolated extension CSFormula {
+
+  /// Returns the source of the formula in `row` after sorting, or nil if it stays the same. `sheet`
+  /// is the name of the sheet that is sorted, to which the formula belongs.
+  func source(sortedBy plan: SortPlan, from row: Int, to target: Int, sheet: String) -> String? {
+    guard self.relocatable else {
+      return nil
+    }
+    let scalars = Array(self.source.unicodeScalars)
+    var result = String.UnicodeScalarView()
+    var offset = 0
+    for ref in self.references where ref.inCurrentSheet || ref.sheetName == sheet {
+      let reference = plan.moved(ref.reference, byRows: target - row)
+      guard reference != ref.reference else {
+        continue
+      }
+      var start = ref.offset
+      var text = reference.text
+      if reference.isInvalid && self.syntax == .lispkit {
+        // LispKit ends a symbol at `#`, so `#REF` needs bars around it and the name of the sheet
+        if start > 0 && scalars[start - 1] == "." {
+          start -= (ref.sheet ?? "self").unicodeScalars.count + 1
+        }
+        if start == 0 || scalars[start - 1] != "|" {
+          text = "|" + String(String.UnicodeScalarView(scalars[start..<ref.offset])) + text + "|"
+        } else {
+          start = ref.offset
+        }
+      }
+      result.append(contentsOf: scalars[offset..<start])
+      result.append(contentsOf: text.unicodeScalars)
+      offset = ref.offset + ref.length
+    }
+    result.append(contentsOf: scalars[offset...])
+    let new = String(result)
+    return new == self.source ? nil : new
+  }
+}
+
 nonisolated extension WorkbookSheet {
 
   /// Moves the tables whose region was moved within this sheet.

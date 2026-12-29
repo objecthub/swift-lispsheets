@@ -54,6 +54,9 @@ struct SheetGrid: View {
   /// Called when the user chooses an item of the menu of cells, which are then selected
   let perform: (CellAction, GridSelection) -> Void
 
+  /// Called when the user chooses an item of the menu Sort. The selection stays.
+  let sort: (SortMenu.Command) -> Void
+
   /// Called when the user presses the button in a cell
   let press: (CellPosition) -> Void
 
@@ -385,6 +388,10 @@ struct SheetGrid: View {
             // Something has to remain, and the size of a sheet has a limit
             .disabled(!self.sheet.layout.permits(item.change))
           }
+          if let column = selection.columns?.lowerBound, selection.kind == .columns {
+            Divider()
+            self.sortMenu(for: column, self.selection)
+          }
           Divider()
           if let indices = target.indices {
             Button("Hide \(GridSelection.title(target.kind, indices))") {
@@ -426,16 +433,32 @@ struct SheetGrid: View {
     return self.sheet.layout.mergedAreas
   }
 
-  private func menu(for selection: GridSelection) -> CellMenu {
+  /// `sortColumn` is the column to which the commands for sorting belong.
+  private func menu(for selection: GridSelection, sortColumn: Int? = nil) -> CellMenu {
     let selection = selection.adjusted(to: self.mergedAreas)
     return CellMenu(isEditable: self.isEditable, hasCut: self.model.cut != nil,
                     mergeDirections: selection.mergeDirections,
                     canUnmerge: selection.canUnmerge(self.mergedAreas),
                     hasTextLikeValues: {
                       self.model.hasTextLikeValues(in: selection, sheet: self.sheet.id)
-                    }, perform: { action in
+                    }, sortMenu: sortColumn.map { self.sortMenu(for: $0, selection) },
+                    perform: { action in
                       self.perform(action, selection)
                     })
+  }
+
+  /// The commands for sorting by `column`: the rows of the sheet, and the cells of `selection` if
+  /// it contains the column and several rows. A single whole column is no selection to be sorted,
+  /// since this would tear the rows apart.
+  private func sortMenu(for column: Int, _ selection: GridSelection) -> SortMenu {
+    let selected = selection.adjusted(to: self.mergedAreas).styleArea
+    let isSelection = selected.rows?.count ?? 2 > 1 && selected.columns?.contains(column) ?? true &&
+      (selection.kind != .columns || selected.columns?.count ?? 0 > 1) && selection.kind != .sheet
+    return SortMenu(column: column, selection: isSelection ? selected : nil, areas: { selection in
+      let areas = [StyleArea(columns: nil, rows: nil)] + (selection.map { [$0] } ?? [])
+      let found = areas.compactMap { self.model.sortArea(in: $0, ofSheet: self.sheet.id) }
+      return found.count == 2 && found[0] == found[1] ? [found[0]] : found
+    }, perform: self.sort)
   }
 
   // MARK: - Hidden columns and rows
@@ -1072,7 +1095,7 @@ struct SheetGrid: View {
           .contentShape(Rectangle())
           .frame(width: frame.width, height: frame.height)
           .contextMenu {
-            self.menu(for: self.selection)
+            self.menu(for: self.selection, sortColumn: self.selection.active.column)
           }
           .offset(x: frame.minX, y: frame.minY)
           .accessibilityHidden(true)
@@ -1196,7 +1219,9 @@ struct SheetGrid: View {
         // Behind the end of the sheet, the menu is about the selected cells
         let isSelected = self.selection.contains(pos) ||
           !SheetGrid.isInside(viewport.point(at: location), .cells, viewport)
-        return self.menu(for: isSelected ? self.selection : GridSelection(pos))
+        return self.menu(for: isSelected ? self.selection : GridSelection(pos),
+                         sortColumn: self.selection.contains(pos) || !isSelected ? pos.column :
+                           self.selection.active.column)
       }
       .frame(width: self.visible.width, height: self.visible.height)
       .offset(x: self.visible.minX, y: self.visible.minY)

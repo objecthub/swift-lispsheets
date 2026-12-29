@@ -11,7 +11,7 @@
           ;; Cells
           cell-set! cell-clear! cell-formula cell-formula-set! cell-input cell-input-set!
           ;; Ranges
-          range-set! range-clear! range-fill!
+          range-set! range-clear! range-fill! range-sort!
           ;; Merged cells
           range-merge! range-unmerge! merged-ranges cell-merged-range
           ;; Rows and columns
@@ -36,7 +36,7 @@
 
   (import (lispkit base)
           (lispkit data-frame)
-          (only (lispkit cs) cell-id current-sheet table-ref)
+          (only (lispkit cs) cell-id cell-ref current-sheet table-ref)
           (lispsheets workbook native))
 
   (begin
@@ -46,6 +46,16 @@
     (define (button-cell)
       (let ((button (pressed-button)))
         (and button (apply cell-id button))))
+
+    ;; Sorts the rows of a range by the values in `columns`: a list of columns, or of pairs of a
+    ;; column and `ascending` or `descending`. Reading the cells computes their formulas; those that
+    ;; fail have an error as the result, which also has its place in the order.
+    (define (range-sort! sheet range columns)
+      (for-each (lambda (cell)
+                  (guard (e (#t #f))
+                    (apply cell-ref cell)))
+                (pending-sort-cells sheet range columns))
+      (sort-range! sheet range columns))
 
     ;; Tables are read with `table-ref`, so that formulas depend on them
 
