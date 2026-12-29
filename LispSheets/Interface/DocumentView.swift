@@ -1803,6 +1803,12 @@ struct WorkbookView: View {
     .focusedValue(\.cellAction, self.cellAction)
     .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .tab, .backTab, .return],
                 phases: [.down, .repeat]) { press in
+      if self.isOpening && !self.isFieldFocused && press.key == .return &&
+          press.modifiers.contains(.option) {
+        // A new line, as in the text field
+        self.type(self.input + "\n")
+        return .handled
+      }
       guard !self.isFieldFocused &&
               press.modifiers.isDisjoint(with: [.command, .option, .control]) else {
         return .ignored
