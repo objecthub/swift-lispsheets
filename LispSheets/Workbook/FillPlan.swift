@@ -164,11 +164,11 @@ nonisolated enum FillError: LocalizedError, Equatable {
         return "The merged cell \(area) is in the way, so nothing was filled. Unmerge it first, " +
           "or fill other cells."
       case .incompleteCopy(let area):
-        return "The merged cell \(area) can only be repeated as a whole, but there is no room for " +
-          "the last copy. Fill more or fewer cells."
+        return "The merged cell \(area) can only be repeated as a whole, but there is no room " +
+          "for the last copy. Fill more or fewer cells."
       case .nothingToFill:
-        return "Autofill continues the first cells of the selection in the empty rows below them, " +
-          "or in the empty columns to the right. Select the cells with content together with the " +
+        return "Autofill continues the first cells of the selection in the empty rows below " +
+          "them, or in the empty columns to the right. Select the cells with content together with the " +
           "empty ones."
     }
   }
@@ -252,9 +252,9 @@ nonisolated extension WorkbookSheet {
 
 nonisolated extension WorkbookSheet {
 
-  /// Fills cells. Their styles are copied, as when pasting. `relocate` returns the content of a cell
-  /// that is copied by a number of columns and rows. Throws a `FillError`, and changes nothing, if a
-  /// merged cell is in the way.
+  /// Fills cells. Their styles are copied, as when pasting. `relocate` returns the content of a
+  /// cell that is copied by a number of columns and rows. Throws a `FillError`, and changes nothing,
+  /// if a merged cell is in the way.
   mutating func fill(_ plan: FillPlan,
                      _ mode: FillMode,
                      locale: Locale,
@@ -290,8 +290,8 @@ nonisolated extension WorkbookSheet {
     }
   }
 
-  /// Returns the content of the last cell that is filled, i.e. the one that is the farthest from the
-  /// source, and the cell that has its style.
+  /// Returns the content of the last cell that is filled, i.e. the one that is the farthest from
+  /// the source, and the cell that has its style.
   func lastFilled(_ plan: FillPlan,
                   _ mode: FillMode,
                   locale: Locale,

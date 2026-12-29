@@ -1025,7 +1025,7 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 Rules:
 
 - **What triggers it.** Only direct edits: the user types into cells of the range, clears
-  them, pastes into them, or moves cells out of it or into it. Changes by a program are not direct edits, even if the user
+  them, pastes into them, fills them, or moves cells out of it or into it. Changes by a program are not direct edits, even if the user
   has started it, such as a command. New results of formulas, changed styles, inserted or deleted
   rows and columns, undo and redo do not trigger it.
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
