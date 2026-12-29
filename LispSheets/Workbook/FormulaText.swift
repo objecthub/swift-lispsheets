@@ -5,7 +5,7 @@
 
 import Foundation
 import LispKit
-import LispKitCS
+@preconcurrency import LispKitCS
 
 ///
 /// The text of a formula that the user is typing, which can be incomplete: where its references

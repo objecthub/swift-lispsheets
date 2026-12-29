@@ -178,8 +178,11 @@ final class CellTextView: NSTextView {
       self.typingUndoManager.removeAllActions()
       self.string = text
     } else if let change = TextChange(from: self.string, to: text) {
-      // Undo also reverts references that were inserted
+      // Undo also reverts references that were inserted. Each one is a step of its own, apart from
+      // what was typed before and after it.
+      self.breakUndoCoalescing()
       self.insertText(change.replacement, replacementRange: change.range)
+      self.breakUndoCoalescing()
     }
     if self.isActive {
       self.showCursor()
