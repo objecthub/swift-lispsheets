@@ -1130,6 +1130,31 @@ final class WorkbookModel {
     return try clip.target(in: selection, repeats: repeats)
   }
 
+  /// Returns what other apps get when cells are copied: the text that the cells show, but long
+  /// ones in full.
+  func text(of clip: CellClip, sheet id: SheetID) -> String {
+    let settings = self.workbook.settings
+    return clip.text { pos in
+      let state = self.state(of: pos, sheet: id)
+      if state?.error != nil {
+        return CellText.error
+      }
+      // The state has only the beginning of a long text
+      if let state, state.value == nil, state.text.count >= CellState.maxLength {
+        switch clip.sheet.cells[pos]?.content {
+          case .value(let value, _):
+            return value.displayText()
+          case .formula(_, let syntax):
+            return clip.results[pos]?.displayText(syntax) ?? state.text
+          default:
+            break
+        }
+      }
+      let style = self.workbook[sheet: id]?.effectiveStyle(at: pos, workbookStyle: settings.style)
+      return CellText(state, style: style ?? CellStyle(), locale: settings.locale).text
+    }
+  }
+
   /// Pastes text from another app (see `CellClip.init(text:)`). The styles of the cells stay.
   @discardableResult
   func paste(text: String,
@@ -1601,7 +1626,7 @@ final class WorkbookModel {
                                        result: SheetResults.Result? = nil) -> CellState {
     switch content {
       case .value(let value, _):
-        return CellState(text: String(value.text.prefix(CellState.maxLength)),
+        return CellState(text: String(value.displayText().prefix(CellState.maxLength)),
                          value: PlainValue(value), boolean: value.boolean,
                          looksLikeValue: value.looksLikeValue)
       case .unavailable:

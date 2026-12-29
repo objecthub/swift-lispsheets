@@ -1424,7 +1424,8 @@ struct WorkbookView: View {
           }
           let images = !self.selection(sheet).isSingleCell ? [] :
             self.model.imageFiles(at: self.selection(sheet).active, sheet: sheet.id)
-          try CellClipboard.write(clip, text: self.text(of: clip, sheet), images: images)
+          try CellClipboard.write(clip, text: self.model.text(of: clip, sheet: sheet.id),
+                                  images: images)
         } catch {
           self.error = error.localizedDescription
         }
@@ -1508,25 +1509,6 @@ struct WorkbookView: View {
       if self.selection(sheet).styleArea == area {
         self.cellInput.selections[sheet.id] = GridSelection(pasted)
       }
-    }
-  }
-
-  /// Returns what other apps get when cells are copied: the text that the cells show.
-  private func text(of clip: CellClip, _ sheet: SheetSnapshot) -> String {
-    let settings = self.model.workbook.settings
-    return clip.text { pos in
-      let state = self.model.state(of: pos, sheet: sheet.id)
-      if state?.value == nil {
-        // The state has only the beginning of a long text
-        if case .value(let value, _) = clip.sheet.cells[pos]?.content {
-          return value.text
-        } else if let result = clip.results[pos] {
-          return result.string ?? state?.text ?? ""
-        }
-      }
-      let style = sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style)
-      return state?.error != nil ? CellText.error :
-        CellText(state, style: style, locale: settings.locale).text
     }
   }
 

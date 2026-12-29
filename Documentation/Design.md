@@ -411,8 +411,9 @@ formula bar and in other text fields, the commands apply to the text.
 - **Whole columns and rows** keep their default style and their width or height. They can only be
   pasted into whole columns or rows, or at a cell in the first row or column. The same applies to a
   whole sheet.
-- **Other apps** get the text that the cells show, separated by tabs. If a single cell with an image
-  is copied, they get the image: as PNG with at most 2048 pixels in each direction, and also the
+- **Other apps** get the text that the cells show, separated by tabs. Lists are written as in
+  LispKit CS, e.g. `[1, [a, b], 2]`, and long texts are complete. If a single cell with an image is
+  copied, they get the image: as PNG with at most 2048 pixels in each direction, and also the
   original file if the formula just loads it.
 - **Other workbooks** get everything, including the assets whose names are in the formulas as
   arguments of `image-asset`, `read-asset` or `asset-path`.

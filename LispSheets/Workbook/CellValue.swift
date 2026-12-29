@@ -199,7 +199,8 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
     }
   }
 
-  /// What a cell with this value shows before the interpreter has been started
+  /// The value as text for the formula bar: a string, `true` or `false`, a date, or the literal in
+  /// LispKit syntax. The cell shows `displayText` instead.
   var text: String {
     switch self.expr {
       case .string(let string):
@@ -212,6 +213,21 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
         return ""
       default:
         return self.date?.displayText ?? self.literal
+    }
+  }
+
+  /// What a cell with this value shows: the display form in the given syntax, in full length
+  func displayText(_ syntax: CSSyntax = .cs) -> String {
+    switch self.expr {
+      case .string, .void:
+        return self.text
+      default:
+        // The printers need more of the stack for each level
+        guard (self.objects?.nesting ?? 0) <= CellValue.maxDepth else {
+          return self.literal
+        }
+        return syntax == .cs ? CSPrinter(symbols: CellValue.symbols).display(self.expr) :
+          self.expr.unescapedDescription
     }
   }
 
