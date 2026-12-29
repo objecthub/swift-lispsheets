@@ -195,6 +195,26 @@ nonisolated struct GridGeometry: Hashable, Sendable {
       .union(self.frame(of: CellPosition(column: columns.upperBound, row: rows.upperBound)))
   }
 
+  /// Returns which cells are filled if the user drags the corner of `source` to a point: those in
+  /// the direction in which the point is the farthest away, up to its row or column. Nil if there
+  /// are none, e.g. since the sheet ends.
+  func fillPlan(from source: CellArea, to point: CGPoint) -> FillPlan? {
+    let frame = self.frame(of: StyleArea(source))
+    let pos = self.position(at: point)
+    let candidates: [(FillPlan.Direction, count: Int, distance: CGFloat)] = [
+      (.down, pos.row - source.rows.upperBound, point.y - frame.maxY),
+      (.up, source.rows.lowerBound - pos.row, frame.minY - point.y),
+      (.right, pos.column - source.columns.upperBound, point.x - frame.maxX),
+      (.left, source.columns.lowerBound - pos.column, frame.minX - point.x)
+    ]
+    var farthest = candidates[0]
+    for candidate in candidates where candidate.distance > farthest.distance {
+      farthest = candidate
+    }
+    return farthest.count > 0 && farthest.distance >= 0 ?
+      FillPlan(source, farthest.0, farthest.count) : nil
+  }
+
   func position(at point: CGPoint) -> CellPosition {
     return CellPosition(column: self.columns.index(at: point.x), row: self.rows.index(at: point.y))
   }

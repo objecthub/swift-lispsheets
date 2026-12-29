@@ -145,6 +145,8 @@ enum CellAction {
   /// Replaces text that looks like a value by the value
   case convertText
   case clear
+  /// Fills the rest of the selection from its first cells
+  case fill(FillCommand)
   case merge(MergeDirection)
   case unmerge
   case selectAll
@@ -160,6 +162,8 @@ struct CellMenu: View {
   let hasCut: Bool
   let mergeDirections: [MergeDirection]
   let canUnmerge: Bool
+  /// Are several cells selected?
+  let canFill: Bool
   /// Is there text that looks like a value? It is called only when the menu opens, since this can
   /// take time for whole columns.
   let hasTextLikeValues: () -> Bool
@@ -200,6 +204,11 @@ struct CellMenu: View {
       if self.hasTextLikeValues() {
         Button("Convert to Value", systemImage: "textformat.123") {
           self.perform(.convertText)
+        }
+      }
+      if self.canFill {
+        Button("Autofill", systemImage: "square.and.arrow.down.on.square") {
+          self.perform(.fill(.automatic))
         }
       }
       Button("Clear Cells", systemImage: "delete.left") {
@@ -294,7 +303,22 @@ struct ClipboardCommands: Commands {
       self.button("Delete", .clear, ClipboardCommands.deleteText)
       self.button("Select All", .selectAll, ClipboardCommands.selectAllText)
         .keyboardShortcut("a")
+      Divider()
+      // These have no meaning for text. While they are disabled, ⌃D deletes the next character, as
+      // usual on macOS.
+      self.fillButton("Fill Down", .down)
+        .keyboardShortcut("d", modifiers: .control)
+      self.fillButton("Fill Right", .right)
+        .keyboardShortcut("r", modifiers: .control)
+      self.fillButton("Autofill", .automatic)
     }
+  }
+
+  private func fillButton(_ title: LocalizedStringKey, _ command: FillCommand) -> some View {
+    Button(title) {
+      self.cellAction?(.fill(command))
+    }
+    .disabled(self.cellAction == nil)
   }
 
   private func button(_ title: LocalizedStringKey,

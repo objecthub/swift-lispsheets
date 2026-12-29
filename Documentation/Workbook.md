@@ -73,7 +73,18 @@ A formula that calls `cell-formula` or `cell-input` is not computed again when t
 | `(range-set! sheet range rows)` | Sets cells to the values in _rows_, a list of rows, which are lists or vectors. The numbers of rows and columns have to match. If _range_ is a single cell, it is the first cell |
 | `(range-clear! sheet range)` | Makes the cells empty; their styles stay |
 | `(range-fill! sheet range value)` | Sets all cells to _value_. This needs a range with an end |
+| `(range-autofill! sheet source range)` | Continues the cells of _source_ in _range_, like Autofill in the app. _range_ is next to _source_ or contains it. Both need an end |
 | `(range-sort! sheet range columns)` | Sorts the rows of the range by the values in _columns_, of which the first one is the most important |
+
+`range-autofill!` fills down, up, right or left. When filling down or up, each column is looked at by
+itself, and otherwise each row. Numbers and dates with a constant step, texts that end in a number, and
+the names of days and months continue as a series; a single number and everything else is repeated, and
+formulas are copied with their relative references. Styles are copied, too:
+
+```scheme
+(range-set! #f "A1:A2" '(("Week 1") ("Week 2")))
+(range-autofill! #f "A1:A2" "A3:A52")
+```
 
 `range-sort!` takes a list of columns, or of pairs of a column and `ascending` or `descending`:
 
@@ -329,8 +340,8 @@ workbook:
 | `(change-handlers sheet [cell])` | An association list of the handlers that an edit of _cell_ calls, or of all handlers of the sheet, in the order in which they are called. It maps identities to pairs of a range and a procedure |
 | `(remove-change-handler! sheet id)` | Removes a handler. Returns `#f` if the sheet has none with this identity |
 
-- Only direct edits call handlers: the user types into a cell, clears cells, pastes cells, or moves
-  them. If several cells change at once, a handler is called once, with those in its range whose
+- Only direct edits call handlers: the user types into a cell, clears cells, pastes or fills
+  cells, or moves them. If several cells change at once, a handler is called once, with those in its range whose
   content is different now. Changes by programs, new results of formulas, changed styles, inserted or deleted rows and
   columns, undo and redo do not call handlers.
 - An edit and everything that its handlers write are one undo step. If a handler fails or is stopped,

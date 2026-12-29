@@ -42,6 +42,9 @@ struct SheetGrid: View {
   /// Called when the user drags the names of selected columns or rows to another place
   let move: (IndexMove) -> Void
 
+  /// Called when the user fills cells with the square at the corner of the selection
+  let fill: (FillPlan, FillMode) -> Void
+
   /// Called when the user changes the sizes of columns or rows; nil is the default size
   let resize: (GridSelection.Kind, [Int: Double?]) -> Void
 
@@ -98,6 +101,8 @@ struct SheetGrid: View {
   /// The drag that moves the selected columns or rows
   @State private var moving: Moving? = nil
   #if os(macOS)
+  /// The drag of the square at the corner of the selection
+  @State private var filling: Filling? = nil
   @State private var escapeKey = EscapeKeyMonitor()
   #endif
   @ScaledMetric private var rowHeaderWidth: CGFloat = 48
@@ -188,6 +193,11 @@ struct SheetGrid: View {
     .overlay(alignment: .topLeading) {
       self.edges(viewport)
     }
+    #if os(macOS)
+    .overlay(alignment: .topLeading) {
+      self.fillLabel(viewport)
+    }
+    #endif
     // Both can change at once, and only one of them can scroll
     .onChange(of: Target(selection: self.selection, jump: self.jump)) { old, new in
       self.isJumping = new.jump != old.jump
@@ -203,17 +213,21 @@ struct SheetGrid: View {
     .onChange(of: self.visible.size) {
       self.scrollAfterJump(viewport)
     }
-    .task(id: self.isMoving) {
-      while self.isMoving && !Task.isCancelled {
+    .task(id: self.isDragging) {
+      while self.isDragging && !Task.isCancelled {
         self.scrollWhileMoving()
+        #if os(macOS)
+        self.updateFilling()
+        #endif
         try? await Task.sleep(for: .milliseconds(16))
       }
     }
     #if os(macOS)
-    .onChange(of: self.isMoving) { _, isMoving in
-      if isMoving {
+    .onChange(of: self.isDragging) { _, isDragging in
+      if isDragging {
         self.escapeKey.start {
           self.moving?.isCancelled = true
+          self.filling?.isCancelled = true
         }
       } else {
         self.escapeKey.stop()
@@ -228,6 +242,7 @@ struct SheetGrid: View {
     .onDisappear {
       self.moving = nil
       #if os(macOS)
+      self.filling = nil
       self.escapeKey.stop()
       #endif
       self.origins.points[self.sheet.id] = self.visible.origin
@@ -482,6 +497,7 @@ struct SheetGrid: View {
     return CellMenu(isEditable: self.isEditable, hasCut: self.model.cut != nil,
                     mergeDirections: selection.mergeDirections,
                     canUnmerge: selection.canUnmerge(self.mergedAreas),
+                    canFill: !selection.isSingleCell,
                     hasTextLikeValues: {
                       self.model.hasTextLikeValues(in: selection, sheet: self.sheet.id)
                     }, sortMenu: sortColumn.map { self.sortMenu(for: $0, selection) },
@@ -914,6 +930,15 @@ struct SheetGrid: View {
     return self.moving.map { !$0.isCancelled } ?? false
   }
 
+  /// Does the user drag something that has to scroll the grid?
+  private var isDragging: Bool {
+    #if os(macOS)
+    return self.isMoving || self.isFilling
+    #else
+    return self.isMoving
+    #endif
+  }
+
   /// Is this column or row a selected one, and is there another place for the selection?
   private func canMove(_ header: GridSelection) -> Bool {
     let layout = self.sheet.layout
@@ -989,28 +1014,38 @@ struct SheetGrid: View {
       return
     }
     let isColumn = moving.kind == .columns
+    let offset = self.scrollOffset(isColumn: isColumn, moving.location,
+                                   from: isColumn ? moving.start.x : moving.start.y)
+    self.scroll(to: CGPoint(x: isColumn ? offset : self.visible.minX,
+                            y: isColumn ? self.visible.minY : offset))
+  }
+
+  private func scroll(to point: CGPoint) {
+    if point != self.visible.origin {
+      self.scrollPosition.scrollTo(point: point)
+    }
+  }
+
+  /// Returns the next offset in one direction if the user has dragged something from `start` to
+  /// `location`. It is the current one unless this is close to the edge of the view.
+  private func scrollOffset(isColumn: Bool,
+                            _ location: CGFloat,
+                            from start: CGFloat) -> CGFloat {
     let viewport = self.viewport
     let frozen = isColumn ? viewport.frozenSize.width : viewport.frozenSize.height
     let length = isColumn ? self.visible.width : self.visible.height
-    let start = isColumn ? moving.start.x : moving.start.y
     let offset = isColumn ? self.visible.minX : self.visible.minY
     let end = (isColumn ? self.contentSize.width : self.contentSize.height) - length
-    let new: CGFloat
     // A drag can start at the edge, so the direction matters, too
-    if moving.location > length - SheetGrid.scrollMargin && moving.location > start {
-      let distance = moving.location - length + SheetGrid.scrollMargin
-      new = min(offset + min(16, 2 + distance / 4), max(offset, end))
-    } else if moving.location < frozen + SheetGrid.scrollMargin && moving.location < start &&
-                (frozen == 0 || moving.location >= frozen) {
-      let distance = frozen + SheetGrid.scrollMargin - moving.location
-      new = max(offset - min(16, 2 + distance / 4), min(offset, 0))
-    } else {
-      return
+    if location > length - SheetGrid.scrollMargin && location > start {
+      let distance = location - length + SheetGrid.scrollMargin
+      return min(offset + min(16, 2 + distance / 4), max(offset, end))
+    } else if location < frozen + SheetGrid.scrollMargin && location < start &&
+                (frozen == 0 || location >= frozen) {
+      let distance = frozen + SheetGrid.scrollMargin - location
+      return max(offset - min(16, 2 + distance / 4), min(offset, 0))
     }
-    if new != offset {
-      self.scrollPosition.scrollTo(point: CGPoint(x: isColumn ? new : self.visible.minX,
-                                                  y: isColumn ? self.visible.minY : new))
-    }
+    return offset
   }
 
   /// The columns or rows that the user drags, and a line where they will be inserted
@@ -1053,6 +1088,176 @@ struct SheetGrid: View {
       }
     }
   }
+
+  #if os(macOS)
+  // MARK: - Filling
+
+  /// A drag of the square at the corner of the selection. The locations are points of the view, so
+  /// that the grid can scroll during the drag.
+  private struct Filling {
+    let source: CellArea
+    /// Identifies the drag, since it can also end without a notice
+    let id: CGPoint
+    let start: CGPoint
+    var location: CGPoint
+    /// Is the Option key pressed?
+    var mode: FillMode
+    /// Has the user pressed Escape? The drag goes on until the mouse button is released.
+    var isCancelled = false
+  }
+
+  /// The size of the square, and of the area around it that can be dragged
+  private static let fillHandleSize: CGFloat = 7
+  private static let fillHandleArea: CGFloat = 13
+
+  private var isFilling: Bool {
+    return self.filling.map { !$0.isCancelled } ?? false
+  }
+
+  private static var fillMode: FillMode {
+    return NSEvent.modifierFlags.contains(.option) ? .opposite : .series
+  }
+
+  /// Returns which cells the drag is going to fill, or nil if there are none.
+  private func fillPlan(_ viewport: GridViewport) -> FillPlan? {
+    guard let filling = self.filling, !filling.isCancelled else {
+      return nil
+    }
+    // Outside of the view, it is the last visible cell
+    let location = CGPoint(x: max(0, min(filling.location.x, self.visible.width - 1)),
+                           y: max(0, min(filling.location.y, self.visible.height - 1)))
+    return viewport.geometry.fillPlan(from: filling.source, to: viewport.point(at: location))
+  }
+
+  /// Scrolls if the user drags the square to the edge of the view, and notices the Option key while
+  /// the mouse does not move.
+  private func updateFilling() {
+    guard let filling = self.filling, !filling.isCancelled else {
+      return
+    }
+    if filling.mode != SheetGrid.fillMode {
+      self.filling?.mode = SheetGrid.fillMode
+    }
+    // Along the edge, the mouse does not move in an exact line
+    let (x, y) = (filling.location.x - filling.start.x, filling.location.y - filling.start.y)
+    self.scroll(to: CGPoint(
+      x: abs(x) < 8 ? self.visible.minX :
+        self.scrollOffset(isColumn: true, filling.location.x, from: filling.start.x),
+      y: abs(y) < 8 ? self.visible.minY :
+        self.scrollOffset(isColumn: false, filling.location.y, from: filling.start.y)))
+  }
+
+  private func dropFilling(_ drag: DragGesture.Value) {
+    if let filling = self.filling, filling.id == drag.startLocation,
+       let plan = self.fillPlan(self.viewport) {
+      self.fill(plan, filling.mode)
+    }
+    self.filling = nil
+  }
+
+  /// The square at the corner of the selected cells. Dragging it fills the cells next to them, and
+  /// a double-click the ones below, as far as the column beside them has content. If there are
+  /// frozen cells, it is above them instead of in the scrolled content, like the handles on iOS.
+  @ViewBuilder
+  private func fillHandle(_ viewport: GridViewport) -> some View {
+    if self.isEditable, self.selection.kind == .cells, let area = self.selection.area {
+      let frame = viewport.geometry.frame(of: StyleArea(area))
+      let isFrozen = !viewport.frozenParts.isEmpty
+      let isFrozenColumn = area.columns.upperBound < viewport.frozenColumns
+      let isFrozenRow = area.rows.upperBound < viewport.frozenRows
+      // Where the corner is in the view
+      let corner = CGPoint(x: frame.maxX - 1 - (isFrozenColumn ? 0 : self.visible.minX),
+                           y: frame.maxY - 1 - (isFrozenRow ? 0 : self.visible.minY))
+      let isCovered = !isFrozenColumn && corner.x < viewport.frozenSize.width ||
+        !isFrozenRow && corner.y < viewport.frozenSize.height
+      // Hidden cells have no size. The view has to stay until the end of a drag.
+      let isVisible = !frame.isEmpty && !(isFrozen && isCovered)
+      let origin = isFrozen ? .zero : self.visible.origin
+      let size = SheetGrid.fillHandleArea
+      let drag = DragGesture(minimumDistance: 2, coordinateSpace: .global).onChanged { drag in
+        if self.filling?.id != drag.startLocation {
+          self.filling = Filling(source: area, id: drag.startLocation, start: corner,
+                                 location: corner, mode: SheetGrid.fillMode)
+        }
+        if let start = self.filling?.start {
+          self.filling?.location = CGPoint(x: start.x + drag.translation.width,
+                                           y: start.y + drag.translation.height)
+        }
+      }.onEnded { drag in
+        self.dropFilling(drag)
+      }
+      // A gesture for two clicks would let the grid select a cell while it waits for the second one
+      let click = TapGesture().onEnded {
+        if NSApp.currentEvent?.clickCount == 2,
+           let plan = self.sheet.value.fillPlan(below: area) {
+          self.fill(plan, SheetGrid.fillMode)
+        }
+      }
+      Rectangle()
+        .fill(.tint)
+        .stroke(.background, lineWidth: 1)
+        .frame(width: SheetGrid.fillHandleSize, height: SheetGrid.fillHandleSize)
+        .frame(width: size, height: size)
+        .contentShape(Rectangle())
+        .pointerStyle(.rectSelection)
+        // A single click must not select the cell below the square
+        .highPriorityGesture(drag.exclusively(before: click))
+        .offset(x: corner.x + origin.x - size / 2, y: corner.y + origin.y - size / 2)
+        .opacity(isVisible ? 1 : 0)
+        .allowsHitTesting(isVisible || self.isFilling)
+        .accessibilityHidden(true)
+    }
+  }
+
+  /// Shows which cells get filled.
+  @ViewBuilder
+  private func filledArea(_ area: CGRect, _ viewport: GridViewport) -> some View {
+    if let plan = self.fillPlan(viewport) {
+      let frame = viewport.geometry.frame(of: StyleArea(plan.target))
+        .intersection(area.insetBy(dx: -8, dy: -8))
+      if !frame.isEmpty && !self.visible.isEmpty {
+        Rectangle()
+          .strokeBorder(.tint, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+          .background(.tint.opacity(0.08))
+          .frame(width: frame.width, height: frame.height)
+          .offset(x: frame.minX, y: frame.minY)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
+    }
+  }
+
+  /// Shows what the last filled cell will contain, next to the pointer and always inside the view.
+  @ViewBuilder
+  private func fillLabel(_ viewport: GridViewport) -> some View {
+    if let filling = self.filling, let plan = self.fillPlan(viewport),
+       let text = self.model.preview(of: plan, filling.mode, ofSheet: self.sheet.id) {
+      let size = self.visible.size
+      let x = max(0, min(filling.location.x, size.width))
+      let y = max(0, min(filling.location.y, size.height))
+      let (isRight, isBottom) = (x > size.width / 2, y > size.height / 2)
+      Text(verbatim: text)
+        .font(.caption)
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 4))
+        .overlay {
+          RoundedRectangle(cornerRadius: 4)
+            .strokeBorder(.separator)
+        }
+        .frame(maxWidth: 240, alignment: isRight ? .trailing : .leading)
+        .frame(width: size.width, height: size.height,
+               alignment: Alignment(horizontal: isRight ? .trailing : .leading,
+                                    vertical: isBottom ? .bottom : .top))
+        .offset(x: self.rowHeaderWidth + (isRight ? x - size.width - 12 : x + 16),
+                y: SheetGrid.headerHeight + (isBottom ? y - size.height - 12 : y + 16))
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+  }
+  #endif
 
   // MARK: - Selecting
 
@@ -1462,6 +1667,9 @@ struct SheetGrid: View {
       .frame(width: self.visible.width, height: self.visible.height)
       .offset(x: self.visible.minX, y: self.visible.minY)
       .accessibilityHidden(true)
+      if viewport.frozenParts.isEmpty {
+        self.fillHandle(viewport)
+      }
       #else
       self.menuArea(viewport)
       if self.hasHandles && viewport.frozenParts.isEmpty {
@@ -1508,6 +1716,10 @@ struct SheetGrid: View {
       if self.hasHandles && !viewport.frozenParts.isEmpty {
         self.handles(viewport)
       }
+      #else
+      if !viewport.frozenParts.isEmpty {
+        self.fillHandle(viewport)
+      }
       #endif
     }
   }
@@ -1543,6 +1755,9 @@ struct SheetGrid: View {
                   columns: columns, rows: rows)
       self.selectedArea(area, geometry)
       self.cutArea(area, geometry)
+      #if os(macOS)
+      self.filledArea(area, viewport)
+      #endif
       if let target = self.dropTarget {
         let frame = self.frame(of: target, geometry)
         Rectangle()

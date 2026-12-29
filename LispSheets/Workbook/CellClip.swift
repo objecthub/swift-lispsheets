@@ -394,7 +394,7 @@ nonisolated extension CellClip {
 
   /// Returns the look for the copy of the cell at `pos`. Where two copies of the clip meet, they
   /// share an edge, which has a border if one of them has it.
-  fileprivate func look(at pos: CellPosition,
+  func look(at pos: CellPosition,
                         copiedTo new: CellPosition,
                         _ target: Target) -> CellStyle {
     var look = self.looks[pos] ?? CellStyle()

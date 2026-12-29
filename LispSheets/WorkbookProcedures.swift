@@ -58,6 +58,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("range-set!", self.rangeSet))
     self.define(Procedure("range-clear!", self.rangeClear))
     self.define(Procedure("range-fill!", self.rangeFill))
+    self.define(Procedure("range-autofill!", self.rangeAutofill))
     self.define(Procedure("pending-sort-cells", self.pendingSortCells))
     self.define(Procedure("sort-range!", self.sortRange))
     self.define(Procedure("range-merge!", self.rangeMerge))
@@ -435,6 +436,24 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
       contents.updateValue(content, forKey: pos)
     }
     try run.setContents(contents, of: area.sheet)
+    return .void
+  }
+
+  /// Continues the cells of `source` in `range`, which is next to it or contains it.
+  private func rangeAutofill(_ sheet: Expr, _ source: Expr, _ range: Expr) throws -> Expr {
+    let run = try self.writingRun()
+    let (from, to) = (try self.area(sheet, source), try self.area(sheet, range))
+    guard from.sheet === to.sheet else {
+      throw self.failure("$0 and $1 belong to different sheets", source, range)
+    }
+    // This throws an error if a range has no end or too many cells
+    _ = try self.cells(of: from, source)
+    _ = try self.cells(of: to, range)
+    guard let first = from.cells, let filled = to.cells,
+          let plan = FillPlan(first, filling: filled) else {
+      throw self.failure("$1 does not continue $0 in a single direction", source, range)
+    }
+    try run.fill(plan, of: from.sheet)
     return .void
   }
 

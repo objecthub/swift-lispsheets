@@ -37,6 +37,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Moving columns and rows](#moving-columns-and-rows) | Implemented |
 | [Merged cells](#merged-cells) | Implemented |
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
+| [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
@@ -590,6 +591,53 @@ formula bar and in other text fields, the commands apply to the text.
   now. Formulas that only follow moved cells are not among them.
 - **While a program runs.** The cells are pasted when the program has ended.
 
+### Filling cells
+
+*This section is implemented.*
+
+Cells can be continued in the ones next to them: formulas are copied as with copy and paste, and values
+with a pattern become a series.
+
+- **Square on macOS.** The selection has a small square at its bottom right corner, unless whole columns,
+  whole rows or the whole sheet are selected. Dragging it fills cells below, above, or to one side, but
+  only in one direction per drag. A dashed frame shows the new cells, and a label the last value. The
+  grid scrolls at its edge. The drag stops at the end of the sheet, which does not grow. Escape cancels,
+  and dragging back to the start changes nothing. Afterwards, the old and the new cells are selected.
+- **Double-click** on the square fills down as far as the column to the left has content, or the one to
+  the right if there is nothing to the left. Hidden columns do not count. It stops before a cell that
+  already has content.
+- **Autofill** in the menu Edit and in the menu of the cells is the way on iPhone and iPad, and it works
+  without a mouse. The first rows with content are the start, and the rest of the selection is filled.
+  If all rows have content, this applies to the columns.
+- **Fill Down (⌃D) and Fill Right (⌃R)** copy the first row or column of the selection into the rest of
+  it. They never make a series. While the user edits text, ⌃D deletes the next character as usual.
+
+When filling down or up, each column is looked at by itself, and otherwise each row:
+
+| Selected cells | New cells |
+| --- | --- |
+| Formulas | Copies. Relative references move, and `$` keeps a column or row fixed |
+| Numbers with the same step | They continue. Fractions stay exact, and 0.1, 0.2 continues with 0.3 |
+| A single number | Copies |
+| A single date | The following days |
+| Dates with the same step in days, months or years | They continue, also at the end of months: after 31 January and 28 February, there are 31 March and 30 April |
+| Texts with the same start that end in a number | The number continues and keeps its zeros at the start |
+| Names of days or months in the language of the workbook, long or short | The following names |
+| Everything else, also formulas next to values | The cells are repeated in their order |
+
+- **Backwards.** Up and to the left, a series runs backwards.
+- **Option** does the opposite: a single number counts up by 1, and a series is not continued but copied.
+- **Styles** are copied as when pasting, including borders and number formats.
+- **Existing content** in the new cells is replaced, also in hidden columns and rows among them.
+- **Merged cells** in the selection are repeated if there is room for whole copies. If another merged
+  cell is in the way, nothing is filled, and the app names it.
+- **Undo and change handlers.** Filling is one undo step. Change handlers are called once, with all
+  cells of their range that have changed. While a program runs, filling waits until it has ended.
+- **Programs** use `range-autofill!`, with the cells to start from and the cells to fill.
+
+`FillPlan` holds which cells are filled, and `FillSeries` finds the pattern. The document gets the cells
+like after pasting.
+
 ### Tables
 
 A table is a definition; its rows come from its source. LispKit programs see it as a data frame of
@@ -910,7 +958,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | --- | --- |
 | Workbook | `workbook-sheets`, `workbook-sheet` |
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
-| Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!`, `range-sort!` |
+| Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!`, `range-autofill!`, `range-sort!` |
 | Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `rows-move!`, `columns-move!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `columns-hide!`, `columns-unhide!`, `hidden-columns`, `rows-hide!`, `rows-unhide!`, `hidden-rows`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
@@ -977,7 +1025,7 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 Rules:
 
 - **What triggers it.** Only direct edits: the user types into cells of the range, clears
-  them, pastes into them, or moves cells out of it or into it. Changes by a program are not direct edits, even if the user
+  them, pastes into them, fills them, or moves cells out of it or into it. Changes by a program are not direct edits, even if the user
   has started it, such as a command. New results of formulas, changed styles, inserted or deleted
   rows and columns, undo and redo do not trigger it.
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
