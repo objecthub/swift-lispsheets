@@ -218,9 +218,9 @@ struct CellInputTests {
     sheet.apply(.deleteRows(at: 2, count: 4))
     #expect(sheet.layout.hiddenRows.ranges == [1...4])
     // Something has to be visible
-    sheet.layout.hiddenRows = IndexRanges([1...199])
+    sheet.layout.hiddenRows = IndexRanges([1...195])
     sheet.apply(.deleteRows(at: 0, count: 1))
-    #expect(sheet.layout.rowCount == 199 && sheet.layout.hiddenRows.isEmpty)
+    #expect(sheet.layout.rowCount == 195 && sheet.layout.hiddenRows.isEmpty)
   }
 
   @Test func tablesDisappearWithTheirColumnNames() {

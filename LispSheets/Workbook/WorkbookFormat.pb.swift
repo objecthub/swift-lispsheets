@@ -309,11 +309,37 @@ nonisolated struct ProtoSheet: @unchecked Sendable {
     set {_uniqueStorage()._rowCount = newValue}
   }
 
+  /// The ranges do not overlap
+  var hiddenColumns: [ProtoIndexRange] {
+    get {_storage._hiddenColumns}
+    set {_uniqueStorage()._hiddenColumns = newValue}
+  }
+
+  var hiddenRows: [ProtoIndexRange] {
+    get {_storage._hiddenRows}
+    set {_uniqueStorage()._hiddenRows = newValue}
+  }
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
 
   fileprivate var _storage = _StorageClass.defaultInstance
+}
+
+/// Consecutive columns or rows
+nonisolated struct ProtoIndexRange: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var first: UInt32 = 0
+
+  var last: UInt32 = 0
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  init() {}
 }
 
 nonisolated struct ProtoColumnWidth: Sendable {
@@ -2131,7 +2157,7 @@ nonisolated extension ProtoSettings.TableRefresh: SwiftProtobuf._ProtoNameProvid
 
 nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Sheet"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0\u{3}merged_areas\0\u{3}column_count\0\u{3}row_count\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0\u{3}merged_areas\0\u{3}column_count\0\u{3}row_count\0\u{3}hidden_columns\0\u{3}hidden_rows\0")
 
   fileprivate class _StorageClass {
     var _name: String = String()
@@ -2150,6 +2176,8 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     var _mergedAreas: [String] = []
     var _columnCount: UInt32 = 0
     var _rowCount: UInt32 = 0
+    var _hiddenColumns: [ProtoIndexRange] = []
+    var _hiddenRows: [ProtoIndexRange] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2176,6 +2204,8 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       _mergedAreas = source._mergedAreas
       _columnCount = source._columnCount
       _rowCount = source._rowCount
+      _hiddenColumns = source._hiddenColumns
+      _hiddenRows = source._hiddenRows
     }
   }
 
@@ -2210,6 +2240,8 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         case 14: try { try decoder.decodeRepeatedStringField(value: &_storage._mergedAreas) }()
         case 15: try { try decoder.decodeSingularUInt32Field(value: &_storage._columnCount) }()
         case 16: try { try decoder.decodeSingularUInt32Field(value: &_storage._rowCount) }()
+        case 17: try { try decoder.decodeRepeatedMessageField(value: &_storage._hiddenColumns) }()
+        case 18: try { try decoder.decodeRepeatedMessageField(value: &_storage._hiddenRows) }()
         default: break
         }
       }
@@ -2270,6 +2302,12 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       if _storage._rowCount != 0 {
         try visitor.visitSingularUInt32Field(value: _storage._rowCount, fieldNumber: 16)
       }
+      if !_storage._hiddenColumns.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._hiddenColumns, fieldNumber: 17)
+      }
+      if !_storage._hiddenRows.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._hiddenRows, fieldNumber: 18)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2295,10 +2333,47 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         if _storage._mergedAreas != rhs_storage._mergedAreas {return false}
         if _storage._columnCount != rhs_storage._columnCount {return false}
         if _storage._rowCount != rhs_storage._rowCount {return false}
+        if _storage._hiddenColumns != rhs_storage._hiddenColumns {return false}
+        if _storage._hiddenRows != rhs_storage._hiddenRows {return false}
         return true
       }
       if !storagesAreEqual {return false}
     }
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoIndexRange: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".IndexRange"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}first\0\u{1}last\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.first) }()
+      case 2: try { try decoder.decodeSingularUInt32Field(value: &self.last) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.first != 0 {
+      try visitor.visitSingularUInt32Field(value: self.first, fieldNumber: 1)
+    }
+    if self.last != 0 {
+      try visitor.visitSingularUInt32Field(value: self.last, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoIndexRange, rhs: ProtoIndexRange) -> Bool {
+    if lhs.first != rhs.first {return false}
+    if lhs.last != rhs.last {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
