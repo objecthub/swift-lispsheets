@@ -37,7 +37,7 @@ nonisolated struct TextBlock: @unchecked Sendable {
 struct CellText {
 
   /// Shown instead of an error; the message is below the grid
-  static let error = "#ERROR"
+  static let error = CellSearch.error
 
   static let defaultFontSize: CGFloat = 13
 

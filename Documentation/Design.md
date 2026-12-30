@@ -39,6 +39,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
+| [Finding and replacing](#finding-and-replacing) in the app | Implemented |
+| Finding and replacing from programs | Not implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
 | [Managing assets](#assets) with folders | Implemented |
@@ -633,6 +635,43 @@ merged cells of the sheet. The document and the interpreter get the moved cells 
 `SortPlan` holds which row goes where. The document and the interpreter get the moved cells like after
 pasting, so only the formulas that depend on them are computed again.
 
+### Finding and replacing
+
+*This section is implemented, except for the procedures for programs.*
+
+A bar between the formula bar and the grid finds text in cells while the user types it, and replaces
+it.
+
+- **Commands.** The menu Edit has the submenu "Find": ⌘F opens the bar, ⌥⌘F with the field for
+  replacing, ⌘G and ⇧⌘G go to the next and previous match, and ⌘E searches the content of the active
+  cell. If a program or the output of the console has the focus, the commands are about its text. On
+  iPhone and iPad, the toolbar has a button for the bar. While the user is typing a formula, the bar
+  is disabled.
+- **What matches.** A cell matches if its content or the text that it shows contains the text. So
+  `1,250` and `1250` both find a price that is shown as `1,250.00`, and `#ERROR` finds errors. The
+  source of formulas is only searched with the option "Formulas", their results always. Images and
+  checkboxes, programs and definitions of tables are not searched.
+- **Options.** Match Case, Whole Cell, Regular Expression and Formulas. Accents always make a
+  difference.
+- **Where.** In the visible sheet, in the cells that were selected when the user chose "Selection", or
+  in all sheets. Matches in hidden columns and rows are left out, but the bar shows their number.
+- **Matches** are yellow, and the current one is orange. If only the shown text matches, there is a
+  frame instead. The current match is the active cell. After the last match, the first one follows.
+  Return and Shift-Return go through them, and Escape closes the bar. The result follows when the
+  workbook changes.
+- **Replacing** changes all occurrences in a cell. "Replace" then goes to the next match, "Replace All"
+  changes all cells and shows how many. The new text is read as if the user had typed it, so `a12`
+  without the `a` becomes a number. But text never becomes a formula, and text with an apostrophe
+  stays text. In regular expressions, `$1` is the first group, and `\n` a new line.
+- **What stays.** If only the shown text matches, there is nothing to replace. A formula that would
+  have a syntax error does not change. The bar counts both.
+- **Undo and change handlers.** A replacement is one undo step, also in several sheets, and calls
+  change handlers like pasting. While a program runs, it waits.
+- **Programs** will use `range-find` and `range-replace!`.
+
+`CellSearch` has the rules and does not need the interface. `CellFinder` holds the state of the bar. It
+searches a snapshot of the sheets outside of the main thread and stops when the user types on.
+
 ### Cut, copy and paste
 
 *This section is implemented.*
@@ -1130,10 +1169,10 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 
 Rules:
 
-- **What triggers it.** Only direct edits: the user types into cells of the range, clears
-  them, pastes into them, fills them, or moves cells out of it or into it. Changes by a program are not direct edits, even if the user
-  has started it, such as a command. New results of formulas, changed styles, inserted or deleted
-  rows and columns, undo and redo do not trigger it.
+- **What triggers it.** Only direct edits: the user types into cells of the range, clears them,
+  pastes into them, fills them, replaces text in them, or moves cells out of it or into it. Changes
+  by a program are not direct edits, even if the user has started it, such as a command. New results
+  of formulas, changed styles, inserted or deleted rows and columns, undo and redo do not trigger it.
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
   cannot call each other endlessly.
 - **One call per edit.** The handler gets two arguments: the sheet, and a list of the changed cells
@@ -1609,7 +1648,8 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app.
+All steps are done, except for editing the records of CSV and SQLite tables in the app, and finding
+and replacing from programs.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

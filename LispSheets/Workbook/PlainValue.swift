@@ -47,10 +47,9 @@ nonisolated enum PlainValue: Hashable, Sendable {
 
 ///
 /// Shows numbers and dates in the format of their cells. Formatters are kept, since creating them
-/// takes time.
+/// takes time. An instance must not be used by several threads at the same time.
 ///
-@MainActor
-final class ValueFormatter {
+nonisolated final class ValueFormatter {
 
   private struct Key: Hashable {
     let format: ValueFormat
@@ -64,7 +63,8 @@ final class ValueFormatter {
     let timeZone: TimeZone
   }
 
-  static let shared = ValueFormatter()
+  /// For the interface
+  @MainActor static let shared = ValueFormatter()
 
   private var numberFormatters: [Key: NumberFormatter] = [:]
   private var dateFormatters: [DateKey: DateFormatter] = [:]

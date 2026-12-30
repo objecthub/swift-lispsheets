@@ -30,6 +30,9 @@ struct SheetGrid: View {
   /// Changes when the user has jumped to the selection, which then gets into the center
   let jump: Int
 
+  /// Knows which cells the find bar has found
+  let finder: CellFinder
+
   /// What the user is typing into a cell
   let editor: CellEditor?
 
@@ -2029,7 +2032,9 @@ struct SheetGrid: View {
                         locale: settings.locale,
                         isSelected: self.selection.contains(pos),
                         isEnabled: checkbox == nil ? status == nil || status == .ready : canToggle,
-                        isPressed: self.isPressed(pos))
+                        isPressed: self.isPressed(pos),
+                        highlight: self.finder.highlight(of: pos, sheet: self.sheet.id),
+                        isCurrentMatch: self.selection.active == pos)
       .frame(width: frame.width, height: frame.height)
       .offset(x: frame.minX, y: frame.minY)
     if canToggle && !self.isTypingFormula {
@@ -2311,6 +2316,10 @@ private struct CellView: View {
   /// Can the user use the control in the cell?
   let isEnabled: Bool
   let isPressed: Bool
+  /// Has the find bar found the cell?
+  let highlight: CellFinder.Highlight?
+  /// Is it the one that the user is looking at, if it was found?
+  let isCurrentMatch: Bool
 
   var body: some View {
     let text = CellText(self.state, style: self.style, locale: self.locale)
@@ -2327,6 +2336,9 @@ private struct CellView: View {
       .multilineTextAlignment(alignment.horizontal == .center ? .center :
                                 alignment.horizontal == .trailing ? .trailing : .leading)
       .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+      .background {
+        self.highlightView
+      }
       .background(self.style.background.map { Color($0) } ?? .clear)
       .overlay(alignment: .topLeading) {
         if self.state?.looksLikeValue ?? false {
@@ -2339,6 +2351,22 @@ private struct CellView: View {
       .accessibilityValue(self.accessibilityValue(text))
       .accessibilityAddTraits(self.isSelected ? [.isButton, .isSelected] : .isButton)
       .accessibilityAddTraits(text.checkbox != nil ? .isToggle : [])
+  }
+
+  /// All found cells are yellow, and the current one is orange. If nothing can be replaced, there is
+  /// only a frame.
+  @ViewBuilder
+  private var highlightView: some View {
+    let color = self.isCurrentMatch ? Color.orange.opacity(0.7) : Color.yellow.opacity(0.45)
+    switch self.highlight {
+      case .content:
+        color
+      case .shownText:
+        Rectangle()
+          .strokeBorder(color, lineWidth: self.isCurrentMatch ? 5 : 3)
+      case nil:
+        EmptyView()
+    }
   }
 
   private func accessibilityValue(_ text: CellText) -> String {
