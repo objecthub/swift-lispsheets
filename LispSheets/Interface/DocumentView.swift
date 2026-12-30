@@ -346,6 +346,8 @@ struct WorkbookView: View {
         Divider()
       }
       self.formulaBar(sheet)
+        // The text field can cover cells
+        .zIndex(1)
       Divider()
       self.grid(sheet)
         #if os(macOS)
@@ -1182,29 +1184,23 @@ struct WorkbookView: View {
       #if os(iOS)
       // There may be no keyboard with a Delete key
       if self.cellInput.draft == nil && !selection.isSingleCell && self.isEditable {
-        Button("Clear Cells", systemImage: "delete.left") {
+        FieldButton("Clear Cells", systemImage: "delete.left") {
           self.clear(sheet)
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
       }
       #endif
       if self.cellInput.draft != nil {
-        Button("Cancel", systemImage: "xmark.circle") {
+        FieldButton("Cancel", systemImage: "xmark") {
           self.cancel()
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
         .help("Keep the old content of the cell")
-        Button("Enter", systemImage: "checkmark.circle.fill") {
+        FieldButton("Enter", systemImage: "checkmark", isProminent: true) {
           let target = self.cellInput.target
           if self.commit() {
             self.showSheet(of: target)
             self.requestFocus(.grid)
           }
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
         .help("Put the text into the cell")
       }
     }
@@ -1426,6 +1422,17 @@ struct WorkbookView: View {
     }
   }
 
+  /// What the formula bar shows if the content cannot be edited as text
+  @ViewBuilder
+  private func prompt(_ text: String) -> some View {
+    if self.input.isEmpty {
+      Text(verbatim: text)
+        .foregroundStyle(.tertiary)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+    }
+  }
+
   #if os(iOS)
   /// Is the cursor behind a reference of a CS formula that was inserted a moment ago?
   private var isAfterReference: Bool {
@@ -1435,56 +1442,38 @@ struct WorkbookView: View {
   }
 
   private func formulaField(prompt: String) -> some View {
-    FormulaTextView(text: { self.input }, isActive: self.$cellInput.isFormulaActive,
-                    isEditable: self.isEditable,
-                    isBrowsing: { self.cellInput.isBrowsing },
-                    arrowsEndInput: { self.cellInput.arrowsEndInput },
-                    arrowsChooseCells: { self.arrowsChooseCells },
-                    cursor: { self.cellInput.cursor },
-                    cursorMoved: { self.cellInput.moveCursor(to: $0, afterTyping: $1) },
-                    isAfterReference: { self.isAfterReference },
-                    references: { self.references },
-                    choose: { _ = self.handleArrow($0, $1, extends: $2) },
-                    toggleDollars: { self.toggleDollars() },
-                    toggleArrows: { self.cellInput.toggleArrows() },
-                    change: { self.type($0) },
-                    commit: { self.commitAndMove($0, $1) },
-                    move: { self.move($0, $1) },
-                    cancel: { self.cancel() })
-      .background(alignment: .leading) {
-        if self.input.isEmpty {
-          Text(verbatim: prompt)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
+    ExpandingField(isFocused: self.cellInput.isFormulaActive) {
+      FormulaTextView(text: { self.input }, isActive: self.$cellInput.isFormulaActive,
+                      isEditable: self.isEditable,
+                      isExpanded: self.cellInput.isFormulaActive && !self.cellInput.isBrowsing,
+                      isBrowsing: { self.cellInput.isBrowsing },
+                      arrowsEndInput: { self.cellInput.arrowsEndInput },
+                      arrowsChooseCells: { self.arrowsChooseCells },
+                      cursor: { self.cellInput.cursor },
+                      cursorMoved: { self.cellInput.moveCursor(to: $0, afterTyping: $1) },
+                      isAfterReference: { self.isAfterReference },
+                      references: { self.references },
+                      choose: { _ = self.handleArrow($0, $1, extends: $2) },
+                      toggleDollars: { self.toggleDollars() },
+                      toggleArrows: { self.cellInput.toggleArrows() },
+                      change: { self.type($0) },
+                      commit: { self.commitAndMove($0, $1) },
+                      move: { self.move($0, $1) },
+                      cancel: { self.cancel() })
+        .background(alignment: .leading) {
+          self.prompt(prompt)
         }
-      }
-      .background(.background, in: .rect(cornerRadius: 6))
-      .overlay {
-        RoundedRectangle(cornerRadius: 6)
-          .strokeBorder(.separator)
-      }
+    }
   }
   #else
   private func formulaField(prompt: String) -> some View {
-    self.cellField(.bar, CellTextField.Look(font: .monospacedSystemFont(
-      ofSize: NSFont.systemFontSize, weight: .regular)))
-      .background(alignment: .leading) {
-        if self.input.isEmpty {
-          Text(verbatim: prompt)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .padding(.horizontal, 6)
+    let isActive = self.cellInput.isFormulaActive && self.cellInput.place == .bar
+    return ExpandingField(isFocused: isActive) {
+      self.cellField(.bar, .bar)
+        .background(alignment: .leading) {
+          self.prompt(prompt)
         }
-      }
-      .background(.background, in: .rect(cornerRadius: 6))
-      .overlay {
-        let isActive = self.cellInput.isFormulaActive && self.cellInput.place == .bar
-        RoundedRectangle(cornerRadius: 6)
-          .strokeBorder(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator),
-                        lineWidth: isActive ? 2 : 1)
-          .allowsHitTesting(false)
-      }
+    }
   }
 
   private func cellField(_ place: CellInput.Place, _ look: CellTextField.Look) -> CellTextField {

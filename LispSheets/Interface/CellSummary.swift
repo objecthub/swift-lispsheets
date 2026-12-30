@@ -138,12 +138,15 @@ struct PositionField: View {
       }
     })
     .labelsHidden()
-    .textFieldStyle(.roundedBorder)
-    .font(.callout.monospaced())
+    .textFieldStyle(.plain)
+    // As in the field for the content, so that both have the same base line
+    .font(.body.monospaced())
     .foregroundStyle(self.isInvalid ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
     .autocorrectionDisabled()
-    .frame(width: 96)
     .focused(self.$focus, equals: .position)
+    .padding(.horizontal, 10)
+    .frame(width: 110, height: FieldStyle.height)
+    .modifier(FieldStyle(isFocused: self.focus == .position))
     .help("Type a cell such as B3, or a range such as B2:C9, B:D or 3:5, to jump there")
     .onSubmit {
       if self.jump(self.draft ?? self.name) {

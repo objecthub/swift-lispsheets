@@ -439,6 +439,11 @@ workbook.
 - **Where.** On the Mac, the user types into the cell itself, and the formula bar shows the same text.
   A click into the bar continues there, and then the cell shows what is typed. On iPhone and iPad,
   the user always types into the bar, and the cell shows the text.
+- **Formula bar.** The field for the content has the same height and shape as the one for the selected
+  cells beside it, and as those of the find bar. While the user types there, it grows with the text up
+  to six lines, and then scrolls. It covers the cells below it, so nothing in the sheet moves. Without
+  the focus, it has one line, which ends with an ellipsis if there is more text. The buttons beside it
+  are as high as one line, and stay beside the first one.
 - **Start.** Typing replaces the content of the active cell. Return, F2 or a click on the selected
   cell opens its content.
 - **Size.** The text field covers the cell. It grows with the text, and at the edge of the grid

@@ -23,6 +23,9 @@ struct FormulaTextView: UIViewRepresentable {
 
   let isEditable: Bool
 
+  /// Can the field be higher than one line?
+  let isExpanded: Bool
+
   /// Do the arrow keys move to other cells rather than within the text?
   let isBrowsing: () -> Bool
 
@@ -55,7 +58,10 @@ struct FormulaTextView: UIViewRepresentable {
   let cancel: () -> Void
 
   /// The number of lines after which the text scrolls
-  private static let maxLines: CGFloat = 4
+  private static let maxLines: CGFloat = 6
+
+  /// The space above and below the text
+  static let padding: CGFloat = 6
 
   func makeCoordinator() -> Coordinator {
     return Coordinator(self)
@@ -70,7 +76,8 @@ struct FormulaTextView: UIViewRepresentable {
     view.font = UIFontMetrics(forTextStyle: .body)
       .scaledFont(for: .monospacedSystemFont(ofSize: 17, weight: .regular))
     view.adjustsFontForContentSizeCategory = true
-    view.textContainerInset = UIEdgeInsets(top: 6, left: 4, bottom: 6, right: 4)
+    view.textContainerInset = UIEdgeInsets(top: FormulaTextView.padding, left: 6,
+                                           bottom: FormulaTextView.padding, right: 6)
     view.autocorrectionType = .no
     view.autocapitalizationType = .none
     view.spellCheckingType = .no
@@ -87,6 +94,12 @@ struct FormulaTextView: UIViewRepresentable {
     // The document cannot be edited for a moment while it is saved, which must not take the
     // focus away
     view.isEditable = self.isEditable || self.isActive
+    // With one line, there is an ellipsis if there is more text
+    let maxLines = self.isExpanded ? 0 : 1
+    if view.textContainer.maximumNumberOfLines != maxLines {
+      view.textContainer.maximumNumberOfLines = maxLines
+      view.textContainer.lineBreakMode = self.isExpanded ? .byWordWrapping : .byTruncatingTail
+    }
     context.coordinator.updateText(of: view)
     context.coordinator.updateColors(of: view)
     if self.isActive && !view.isFirstResponder {
@@ -102,8 +115,8 @@ struct FormulaTextView: UIViewRepresentable {
     guard let width = proposal.width, width.isFinite, width > 0 else {
       return nil
     }
-    let insets = uiView.textContainerInset.top + uiView.textContainerInset.bottom
-    let maxHeight = (uiView.font?.lineHeight ?? 20) * FormulaTextView.maxLines + insets
+    let lines = self.isExpanded ? FormulaTextView.maxLines : 1
+    let maxHeight = (uiView.font?.lineHeight ?? 20) * lines + 2 * FormulaTextView.padding
     let height = uiView.sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height
     return CGSize(width: width, height: min(height, maxHeight))
   }
