@@ -15,7 +15,7 @@ struct FieldStyle: ViewModifier {
 
   /// The additional space between the letters in the formula bar, relative to the size of the font.
   /// The letters of the monospaced font are far apart. With less than -0.04, some of them touch.
-  static let tracking: CGFloat = -0.03
+  static let tracking: CGFloat = -0.02
 
   let isFocused: Bool
   /// By default, the ends are round
