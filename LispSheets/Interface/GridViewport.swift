@@ -175,6 +175,32 @@ nonisolated struct GridViewport: Hashable, Sendable {
 
   // MARK: - Scrolling
 
+  /// Returns the viewport after scrolling.
+  func scrolled(to origin: CGPoint) -> GridViewport {
+    return GridViewport(self.geometry, visible: CGRect(origin: origin, size: self.visible.size),
+                        frozenColumns: self.frozenColumns, frozenRows: self.frozenRows)
+  }
+
+  /// Returns where to scroll after rows have got other heights, so that what is visible stays in
+  /// place: the first row that was completely visible keeps its distance from the frozen rows.
+  /// `old` are the rows before the change, of which `oldFrozen` were frozen. After inserting,
+  /// deleting or hiding rows, the grid does not scroll.
+  func origin(keepingRows old: GridGeometry.Axis, frozenRows oldFrozen: Int) -> CGPoint {
+    let (rows, origin) = (self.geometry.rows, self.visible.origin)
+    guard origin.y > 0, old != rows, old.count == rows.count, old.hidden == rows.hidden else {
+      return origin
+    }
+    let start = origin.y + old.offset(of: oldFrozen)
+    var row = old.firstIndex(startingAt: start)
+    if old.offset(of: row) >= self.visible.maxY {
+      // A single row fills the view
+      row = old.index(at: start)
+    }
+    let distance = min(start - old.offset(of: row), rows.size(of: row))
+    return CGPoint(x: origin.x,
+                   y: max(0, rows.offset(of: row) + distance - self.frozenSize.height))
+  }
+
   /// Returns where to scroll after a selection was changed, or nil if this is not needed. The end
   /// that the user has moved becomes visible.
   func scrollPoint(from old: GridSelection, to new: GridSelection) -> CGPoint? {
@@ -190,6 +216,13 @@ nonisolated struct GridViewport: Hashable, Sendable {
       point.x = self.visible.minX
     }
     return point == self.visible.origin ? nil : point
+  }
+
+  /// Returns where the visible part starts when `new` is selected instead of `old`. If nothing else
+  /// was selected, the selection can stay outside of the view.
+  func origin(selecting new: GridSelection, after old: GridSelection) -> CGPoint {
+    return new == old ? self.visible.origin :
+      self.scrollPoint(from: old, to: new) ?? self.visible.origin
   }
 
   /// Returns where to scroll so that `pos` is visible, or nil if it is visible already. Frozen

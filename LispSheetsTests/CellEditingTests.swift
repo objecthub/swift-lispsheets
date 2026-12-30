@@ -188,8 +188,8 @@ struct CellEditorLayoutTests {
 
   @Test func growsDownwardsAtTheEdge() {
     let layout = self.layout(700)
-    #expect(layout.size == CGSize(width: 300, height: 48))
-    #expect(layout.inset == 0)
+    #expect(layout.size == CGSize(width: 300, height: 48 + CellText.rowMargin))
+    #expect(layout.inset == CellText.rowMargin / 2)
   }
 
   @Test func growsAwayFromTheAlignedSide() {
@@ -211,7 +211,8 @@ struct CellEditorLayoutTests {
   }
 
   @Test func growsDownwardsWithWrapping() {
-    #expect(self.layout(150, wraps: true).size == CGSize(width: 80, height: 48))
+    #expect(self.layout(150, wraps: true).size ==
+              CGSize(width: 80, height: 48 + CellText.rowMargin))
   }
 
   @Test func isNotSmallerThanTheCell() {

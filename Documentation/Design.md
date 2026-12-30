@@ -338,8 +338,25 @@ Users select a range and change its style in a panel. Programs can do the same w
 - **On iPhone and iPad.** A selected whole column or row has a handle for this at its name.
 - **Several at once.** If the column or row belongs to a selection of whole ones, all of them get the
   same size.
-- **Fitting.** A double click, or a double tap on the handle, fits the size to the content. Empty
-  columns and rows get the default size.
+- **Fitting columns.** A double click, or a double tap on the handle, fits the width to the content
+  once. Empty columns get the default width.
+- **Automatic row heights.** A row without a height in the document is as high as its highest cell
+  needs, from the default height of 24 points up to 400 points. It follows line breaks, wrapped
+  text, the font, images, checkboxes and buttons, and becomes lower again. Cells that are hidden or
+  merged across several rows do not count. Changing the height by dragging fixes it, also above 400
+  points.
+- **Switching.** A double click on the border below a row number, or a double tap on the handle,
+  makes the row automatic again. "Automatic Height" in the context menu of the row numbers does the
+  same, and if it is checked, it fixes the row at its current height. It is about all selected rows
+  if the row is one of them, and is checked if all of them are automatic. Hidden rows are left out.
+  Each switch is one undo step.
+- **While typing**, only the text field grows. The row follows when the input is finished.
+- **Scrolling.** If rows above the visible ones get another height, what is visible stays in place.
+- **Not in the document.** The computed heights are not saved, are no undo step, and do not change
+  the document. `RowHeights` keeps them. It measures a cell again only if its content, result,
+  format or width has changed, and text in one line of a normal size is never measured. The visible
+  rows are measured at once, and if there are many others, they follow in the background. While the
+  user drags the border of a column, only the visible rows follow.
 
 **Inserting and deleting columns and rows**
 
@@ -423,8 +440,8 @@ workbook.
 - **Alignment.** The text is aligned like the value of the cell, and the field grows to the other
   side; if it is in the center, to both sides. Formulas are always at the left.
 - **Several lines.** Option-Return starts a new line. The cell shows all lines, with and without
-  wrapping. Without it, each line that is too long is cut off. If the row is too low, the first
-  lines are visible, and fitting its height makes room for all.
+  wrapping. Without it, each line that is too long is cut off. An automatic row makes room for all
+  lines. If the height is fixed and too low, the first lines are visible.
 - **Arrow keys.** If typing has replaced the content, they put it into the cell and move on. In
   content that the user has opened, they move the cursor. In formulas, they can choose cells (see
   below). F2 or a click into the text switches to moving the cursor.
@@ -519,8 +536,8 @@ stores the rectangles.
   nothing is pasted, and the app says why. A single cell that is pasted into a merged one keeps it
   merged. The commands of "Paste special" and text from other apps leave merged cells as they are, and
   fail if a covered cell would get content.
-- **Fitting.** For the width of a column, cells that are merged across several columns do not count,
-  and the same applies to rows.
+- **Sizes.** When a column is fitted to its content, cells that are merged across several columns do
+  not count. Cells that are merged across several rows do not count for automatic row heights.
 - **Fixed columns and rows.** A merged cell can cross the edge. Each side shows its part.
 - **Programs** get an error if they write content into a covered cell. `range-fill!` leaves these
   cells out. Merging with `range-merge!` follows the same rules, but does not ask.
@@ -666,8 +683,8 @@ formula bar and in other text fields, the commands apply to the text.
 - **Image files** can also be dropped onto a cell, or chosen with Insert Image. An image can also be
   dragged from the list of the assets; the cell then gets the formula that loads it. Other files
   cannot be dropped onto cells; they are imported as tables with New Table from File.
-- **Sizes.** Columns and rows do not grow when an image is pasted. A double-click on the border
-  between two names fits them to the image.
+- **Sizes.** Columns do not grow when an image is pasted. A double-click on the border between two
+  names fits them to the image. Automatic rows make room for the image in the width of its column.
 - **Undo and change handlers.** Pasting is one undo step, and also moving cells. Change handlers
   are called once, with all cells of their range that have changed, including those that are empty
   now. Formulas that only follow moved cells are not among them.

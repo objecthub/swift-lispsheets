@@ -1993,8 +1993,14 @@ struct WorkbookView: View {
         if kind == .columns {
           try self.model.setColumnWidths(sizes, ofSheet: sheet.id)
         } else {
-          try self.model.setRowHeights(sizes, ofSheet: sheet.id)
+          try self.model.setRowHeights(sizes.compactMapValues { $0 }, ofSheet: sheet.id)
         }
+      } catch {
+        self.error = error.localizedDescription
+      }
+    }, setAutomaticHeight: { isAutomatic, heights in
+      do {
+        try self.model.setAutomaticHeight(isAutomatic, ofRows: heights, ofSheet: sheet.id)
       } catch {
         self.error = error.localizedDescription
       }

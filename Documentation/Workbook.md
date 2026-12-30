@@ -124,8 +124,10 @@ least one of each remains.
 | `(rows-move! sheet row target [count])`, `(columns-move! sheet column target [count])` | Moves rows or columns before _target_, which is counted before the move. Formulas refer to the same cells as before. For example, `(columns-move! #f "C" "H" 2)` moves the columns C and D before column H, and `(rows-move! #f 4 1)` moves row 5 before row 2 |
 | `(row-count sheet)`, `(column-count sheet)` | The number of rows or columns of the sheet |
 | `(rows-add! sheet count)`, `(columns-add! sheet count)` | Adds rows at the bottom or columns at the right end |
-| `(column-width sheet column)`, `(row-height sheet row)` | The size in points, or `#f` for the default size |
-| `(column-width-set! sheet column width)`, `(row-height-set! sheet row height)` | Sets the size; `#f` is the default size |
+| `(column-width sheet column)` | The width in points, or `#f` for the default width |
+| `(column-width-set! sheet column width)` | Sets the width; `#f` is the default width |
+| `(row-height sheet row)` | The height in points, or `#f` if the row follows its content. The height that it then has is not known to programs |
+| `(row-height-set! sheet row height)` | Fixes the height; with `#f`, the row follows its content again |
 | `(columns-hide! sheet column [count])`, `(rows-hide! sheet row [count])` | Hides columns or rows. They keep their sizes and contents. At least one column and one row stay visible |
 | `(columns-unhide! sheet column [count])`, `(rows-unhide! sheet row [count])` | Shows them again |
 | `(hidden-columns sheet)`, `(hidden-rows sheet)` | A list with the indices of the hidden columns or rows, counted from 0 |

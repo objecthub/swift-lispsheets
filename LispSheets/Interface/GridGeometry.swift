@@ -163,15 +163,22 @@ nonisolated struct GridGeometry: Hashable, Sendable {
   let columns: Axis
   let rows: Axis
 
-  init(_ sheet: WorkbookSheet) {
+  /// `automaticHeights` are the heights of rows that follow their content (see `RowHeights`). A
+  /// height in the document has precedence.
+  init(_ sheet: WorkbookSheet, automaticHeights: [Int: Double] = [:]) {
     self.columns = Axis(count: sheet.layout.columnCount,
                         defaultSize: GridGeometry.defaultColumnWidth,
                         sizes: sheet.layout.columnWidths,
                         hidden: sheet.layout.hiddenColumns)
     self.rows = Axis(count: sheet.layout.rowCount,
                      defaultSize: GridGeometry.defaultRowHeight,
-                     sizes: sheet.layout.rowHeights,
+                     sizes: automaticHeights.merging(sheet.layout.rowHeights) { $1 },
                      hidden: sheet.layout.hiddenRows)
+  }
+
+  init(columns: Axis, rows: Axis) {
+    self.columns = columns
+    self.rows = rows
   }
 
   var size: CGSize {

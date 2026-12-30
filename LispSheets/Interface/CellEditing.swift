@@ -240,7 +240,8 @@ nonisolated struct CellEditorLayout: Equatable {
       }
     }
     let text = measure(max(1, width - padding)).height.rounded(.up)
-    let height = max(cell.height, min(text, room.height))
+    // With the margin, the text does not move when the row gets the height of its content
+    let height = max(cell.height, min(text + CellText.rowMargin, room.height))
     self.size = CGSize(width: width, height: height)
     self.offset = offset
     let space = max(0, height - text)

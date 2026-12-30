@@ -58,6 +58,9 @@ struct SheetGrid: View {
   /// Called when the user changes the sizes of columns or rows; nil is the default size
   let resize: (GridSelection.Kind, [Int: Double?]) -> Void
 
+  /// Called when rows should follow their content (true) or keep the given heights (false)
+  let setAutomaticHeight: (Bool, [Int: Double]) -> Void
+
   /// Called when the user changes the number of the first columns or rows that do not scroll
   let freeze: (GridSelection.Kind, Int) -> Void
 
@@ -90,6 +93,10 @@ struct SheetGrid: View {
   @State private var contentSize = CGSize.zero
   /// Has the grid still to scroll to the selection after a jump?
   @State private var isJumping = false
+  /// Where to scroll once the content has grown
+  @State private var nextOrigin: CGPoint? = nil
+  /// Meanwhile, rows do not change what is above the visible ones
+  @State private var isScrolling = false
   @State private var scrollPosition = ScrollPosition()
   #if os(macOS)
   /// The cell where the user has started to drag
@@ -125,30 +132,33 @@ struct SheetGrid: View {
   private static let addButtonSize = CGSize(width: 44, height: 44)
   #endif
 
-  /// The sheet with the size that the user is changing
-  private var resizedSheet: WorkbookSheet {
-    var sheet = self.sheet.value
-    if let resizing = self.resizing {
-      if resizing.kind == .columns {
-        sheet.layout.columnWidths[resizing.index] = resizing.size
-      } else {
-        sheet.layout.rowHeights[resizing.index] = resizing.size
-      }
-    }
-    return sheet
-  }
-
   /// The visible part of the grid. As many of the frozen columns and rows are fixed as fit.
   private var viewport: GridViewport {
-    let sheet = self.sheet.value
-    let geometry = GridGeometry(self.resizedSheet)
+    let layout = self.sheet.layout
+    let heights = self.model.rowHeights
+    var columnWidths: [Int: Double]? = nil
+    if let resizing = self.resizing, resizing.kind == .columns {
+      columnWidths = layout.columnWidths
+      columnWidths?[resizing.index] = resizing.size
+    }
+    var geometry = heights.geometry(of: self.sheet,
+                                    states: self.model.states[self.sheet.id] ?? [:],
+                                    settings: self.model.workbook.settings,
+                                    columnWidths: columnWidths, visible: self.visible,
+                                    isScrolling: self.isScrolling)
     // Their number must not change during a drag of a border, since this would end the drag
-    let fixed = self.resizing == nil ? geometry : GridGeometry(sheet)
+    let fixedColumns = columnWidths == nil ? geometry.columns :
+      GridGeometry(self.sheet.value).columns
+    let fixedRows = geometry.rows
+    if let resizing = self.resizing, resizing.kind == .rows {
+      geometry = heights.geometry(geometry, of: self.sheet, withHeight: resizing.size,
+                                  ofRow: resizing.index)
+    }
     return GridViewport(geometry, visible: self.visible,
-                        frozenColumns: fixed.columns.frozenCount(sheet.layout.frozenColumns,
-                                                                 in: self.visible.width),
-                        frozenRows: fixed.rows.frozenCount(sheet.layout.frozenRows,
-                                                           in: self.visible.height))
+                        frozenColumns: fixedColumns.frozenCount(layout.frozenColumns,
+                                                                in: self.visible.width),
+                        frozenRows: fixedRows.frozenCount(layout.frozenRows,
+                                                          in: self.visible.height))
   }
 
   var body: some View {
@@ -191,6 +201,9 @@ struct SheetGrid: View {
         } action: { _, size in
           self.contentSize = size
         }
+        .onScrollPhaseChange { _, phase in
+          self.isScrolling = phase != .idle
+        }
         .overlay(alignment: .topLeading) {
           self.frozenCells(viewport)
         }
@@ -211,16 +224,17 @@ struct SheetGrid: View {
       self.fillLabel(viewport)
     }
     #endif
-    // Both can change at once, and only one of them can scroll
-    .onChange(of: Target(selection: self.selection, jump: self.jump)) { old, new in
-      self.isJumping = new.jump != old.jump
-      if self.isJumping {
-        self.scrollAfterJump(viewport)
-      } else if let point = viewport.scrollPoint(from: old.selection, to: new.selection) {
-        self.scrollPosition.scrollTo(point: point)
-      }
+    // They can change at once, and only one of them can scroll
+    .onChange(of: Target(selection: self.selection, jump: self.jump, rows: viewport.geometry.rows,
+                         frozenRows: viewport.frozenRows,
+                         isResizing: self.resizing?.kind == .rows)) { old, new in
+      self.scroll(from: old, to: new, viewport)
     }
     .onChange(of: self.contentSize) {
+      if let origin = self.nextOrigin {
+        self.nextOrigin = nil
+        self.scrollPosition.scrollTo(point: origin)
+      }
       self.scrollAfterJump(viewport)
     }
     .onChange(of: self.visible.size) {
@@ -276,6 +290,43 @@ struct SheetGrid: View {
   private struct Target: Equatable {
     let selection: GridSelection
     let jump: Int
+    let rows: GridGeometry.Axis
+    let frozenRows: Int
+    /// Is the user dragging the border of a row? The grid must not move then.
+    let isResizing: Bool
+  }
+
+  /// Scrolls to the selection if it has changed. If rows have got other heights, what is visible
+  /// stays in place.
+  private func scroll(from old: Target, to new: Target, _ viewport: GridViewport) {
+    var viewport = viewport
+    if !new.isResizing {
+      var origin = viewport.origin(keepingRows: old.rows, frozenRows: old.frozenRows)
+      let room = self.isEditable ? SheetGrid.addButtonSize.height : 0
+      origin.y = min(origin.y, max(self.visible.minY, viewport.geometry.size.height + room -
+                                     self.visible.height))
+      viewport = viewport.scrolled(to: origin)
+    }
+    if new.selection != old.selection || new.jump != old.jump {
+      self.isJumping = new.jump != old.jump
+    }
+    if self.isJumping {
+      self.scrollAfterJump(viewport)
+    } else {
+      self.scroll(toNew: viewport.origin(selecting: new.selection, after: old.selection))
+    }
+  }
+
+  /// Scrolls to a point that can be behind the end of the old content. The scroll view cannot go
+  /// there before it knows the new size.
+  private func scroll(toNew origin: CGPoint) {
+    self.nextOrigin = nil
+    if origin.y > self.visible.minY &&
+        origin.y + self.visible.height > self.contentSize.height + 1 {
+      self.nextOrigin = origin
+    } else {
+      self.scroll(to: origin)
+    }
   }
 
   /// Scrolls to the selection after a jump. The selected columns or rows can be new ones at the
@@ -292,6 +343,8 @@ struct SheetGrid: View {
         return
       }
       self.scrollPosition.scrollTo(point: point)
+    } else {
+      self.scroll(toNew: viewport.visible.origin)
     }
     self.isJumping = false
   }
@@ -616,6 +669,14 @@ struct SheetGrid: View {
               self.sortMenu(for: column, self.selection)
             }
             Divider()
+            if target.kind == .rows {
+              let isAutomatic = self.sheet.layout.hasAutomaticHeight(target)
+              Toggle("Automatic Height", isOn: Binding {
+                isAutomatic
+              } set: { _ in
+                self.setAutomaticHeight(!isAutomatic, self.sheet.layout.resizableRows(in: target))
+              })
+            }
             if let indices = target.indices {
               Button("Hide \(GridSelection.title(target.kind, indices))") {
                 self.setHidden(target.kind, indices, true)
@@ -885,7 +946,11 @@ struct SheetGrid: View {
     // change the selection, which may contain several columns
     let drag = self.resizeDrag(kind, index, size: size, minimumDistance: 0)
     let taps = TapGesture(count: 2).onEnded {
-      self.fit(kind, self.resizedIndices(kind, index))
+      if isColumn {
+        self.fitColumns(Set(self.resizedIndices(kind, index)))
+      } else {
+        self.setAutomaticHeight(true, self.resizedIndices(kind, index))
+      }
     }
     return ResizeHandle(isColumn: isColumn,
                         isDragged: self.resizing.map { $0.kind == kind && $0.index == index } ??
@@ -905,45 +970,41 @@ struct SheetGrid: View {
     return [index]
   }
 
-  /// Fits sizes to the content of the cells. Empty columns and rows get the default size. Cells
-  /// that are merged across several of them do not count.
-  private func fit(_ kind: GridSelection.Kind, _ indices: [Int]) {
-    let indices = Set(indices)
+  /// Makes rows follow their content, or fixes them at their current height.
+  private func setAutomaticHeight(_ isAutomatic: Bool, _ rows: [Int]) {
+    let axis = self.viewport.geometry.rows
+    self.setAutomaticHeight(isAutomatic, Dictionary(uniqueKeysWithValues: rows.map {
+      ($0, Double(axis.size(of: $0)))
+    }))
+  }
+
+  /// Fits columns to the content of their cells. Empty ones get the default width. Cells that are
+  /// merged across several columns do not count.
+  private func fitColumns(_ columns: Set<Int>) {
     let settings = self.model.workbook.settings
-    var sizes: [Int: Double?] = [:]
-    for index in indices {
-      sizes.updateValue(nil, forKey: index)
+    var widths: [Int: Double?] = [:]
+    for column in columns {
+      widths.updateValue(nil, forKey: column)
     }
     for (pos, cell) in self.sheet.cells where cell.content != nil {
-      let index = kind == .columns ? pos.column : pos.row
       let merged = self.mergedAreas[pos]
-      guard indices.contains(index), merged.map({ $0.first == pos }) ?? true,
-            (kind == .columns ? merged?.columns.count : merged?.rows.count) ?? 1 == 1 else {
+      guard columns.contains(pos.column), merged.map({ $0.first == pos }) ?? true,
+            merged?.columns.count ?? 1 == 1 else {
         continue
       }
-      let state = self.model.state(of: pos, sheet: self.sheet.id)
       let style = self.sheet.value.effectiveStyle(at: pos, workbookStyle: settings.style)
-      let text = CellText(state, style: style, locale: settings.locale)
-      let old = sizes[index].flatMap { $0 } ?? 0
-      if kind == .rows {
-        let columns = merged?.columns ?? pos.column...pos.column
-        let width = self.sheet.layout.hiddenColumns.outside(in: columns).reduce(CGFloat(0)) {
-          $0 + (self.sheet.layout.columnWidths[$1].map { CGFloat($0) } ??
-                  GridGeometry.defaultColumnWidth)
-        }
-        let height = text.height(inWidth: width)
-        if height > GridGeometry.defaultRowHeight {
-          sizes.updateValue(max(old, height), forKey: index)
-        }
-      } else if style.wrap ?? false {
+      let old = widths[pos.column].flatMap { $0 } ?? 0
+      let width: Double
+      if style.wrap ?? false {
         // Such text fits into any width, so the column does not become smaller than it is
-        let width = self.sheet.layout.columnWidths[index] ?? GridGeometry.defaultColumnWidth
-        sizes.updateValue(max(old, width), forKey: index)
+        width = self.sheet.layout.columnWidths[pos.column] ?? GridGeometry.defaultColumnWidth
       } else {
-        sizes.updateValue(max(old, text.width), forKey: index)
+        width = CellText(self.model.state(of: pos, sheet: self.sheet.id), style: style,
+                         locale: settings.locale).width
       }
+      widths.updateValue(max(old, width), forKey: pos.column)
     }
-    self.resize(kind, sizes)
+    self.resize(.columns, widths)
   }
 
   // MARK: - Freezing
@@ -1119,7 +1180,7 @@ struct SheetGrid: View {
   /// one of `header` is selected.
   private func step(_ header: GridSelection, forward: Bool) -> IndexMove? {
     let selection = self.isSelected(header) ? self.selection : header
-    let geometry = GridGeometry(self.sheet.value)
+    let geometry = self.viewport.geometry
     let axis = header.kind == .columns ? geometry.columns : geometry.rows
     guard self.canChange, let indices = selection.indices, indices.upperBound < axis.count,
           let target = axis.target(moving: indices, forward: forward) else {
