@@ -44,6 +44,8 @@ struct FindBar: View {
   @State private var width: CGFloat = 1000
   @State private var matchButtonsWidth: CGFloat = 0
   @State private var controlsWidth: CGFloat = 0
+  /// The height of the message in the space beside the buttons for replacing
+  @State private var messageHeight: CGFloat = 0
 
   private static let spacing: CGFloat = 8
 
@@ -87,24 +89,24 @@ struct FindBar: View {
       if self.showsReplace {
         HStack(spacing: FindBar.spacing) {
           self.replaceField
-          // The field is as wide as the one above
-          self.replaceButtons
-            .fixedSize()
-            .frame(width: self.isNarrow ? nil :
-                     self.matchButtonsWidth + FindBar.spacing + self.controlsWidth,
+          if self.isNarrow {
+            self.replaceButtons
+              .fixedSize()
+          } else {
+            HStack(spacing: FindBar.spacing) {
+              self.replaceButtons
+                .fixedSize()
+              self.messageBeside
+            }
+            // The field is as wide as the one above
+            .frame(width: self.matchButtonsWidth + FindBar.spacing + self.controlsWidth,
                    alignment: .leading)
+          }
         }
       }
-      if self.showsReplace || self.message != nil {
-        // With the field for replacing, some matches have a message. The space for it is always
-        // there, so that nothing moves while the user goes through the matches.
-        Text(verbatim: self.message ?? " ")
-          .font(.caption)
-          .foregroundStyle(self.finder.error == nil ? AnyShapeStyle(.secondary) :
-                             AnyShapeStyle(.red))
-          .fixedSize(horizontal: false, vertical: true)
+      if self.message != nil && !(self.showsReplace && self.fitsBeside) {
+        self.messageText
           .padding(.leading, 10)
-          .accessibilityHidden(self.message == nil)
       }
     }
     .padding(8)
@@ -160,7 +162,31 @@ struct FindBar: View {
         .help("Clear the text")
       }
     }
-    .modifier(FieldStyle(isFocused: self.focus == .find))
+    .modifier(FindFieldStyle(isFocused: self.focus == .find))
+  }
+
+  private var messageText: some View {
+    Text(verbatim: self.message ?? "")
+      .font(.caption)
+      .foregroundStyle(self.finder.error == nil ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  /// The message beside the buttons for replacing. If it is higher than they are, it is hidden, and
+  /// there is another one below.
+  private var messageBeside: some View {
+    self.messageText
+      .onGeometryChange(for: CGFloat.self) { $0.size.height } action: {
+        self.messageHeight = $0
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+      .frame(height: FieldStyle.height)
+      .opacity(self.fitsBeside ? 1 : 0)
+      .accessibilityHidden(!self.fitsBeside)
+  }
+
+  private var fitsBeside: Bool {
+    return !self.isNarrow && self.messageHeight <= FieldStyle.height + 2
   }
 
   private var matchButtons: some View {
@@ -213,7 +239,7 @@ struct FindBar: View {
           self.perform(.replace)
         }
       }
-      .modifier(FieldStyle(isFocused: self.focus == .replacement))
+      .modifier(FindFieldStyle(isFocused: self.focus == .replacement))
   }
 
   private var replaceButtons: some View {
@@ -421,12 +447,11 @@ struct FindBar: View {
         parts.append(self.finder.options.includesFormulas ?
           String(localized: "Only the result of this formula matches.") :
           String(localized: """
-            This is the result of a formula. Turn on “ƒ(x)” to search in the formula itself, \
-            too.
+            Only the result matches. Turn on “ƒ(x)” to search the formula, too.
             """))
       } else {
         parts.append(String(localized: """
-          Only the format of this value matches, so there is nothing to replace.
+          Only the format of this value matches.
           """))
       }
     }
@@ -436,7 +461,7 @@ struct FindBar: View {
     return parts.isEmpty ? nil : parts.joined(separator: " ")
   }
 
-  private struct FieldStyle: ViewModifier {
+  private struct FindFieldStyle: ViewModifier {
     let isFocused: Bool
 
     func body(content: Content) -> some View {
@@ -447,20 +472,8 @@ struct FindBar: View {
         #endif
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(.background, in: .capsule)
-        .overlay {
-          Capsule(style: .circular)
-            .inset(by: 0.5)
-            .stroke(.separator)
-            .allowsHitTesting(false)
-        }
-        .overlay {
-          if self.isFocused {
-            Capsule(style: .circular)
-              .stroke(.tint.opacity(0.5), lineWidth: 3)
-              .allowsHitTesting(false)
-          }
-        }
+        .frame(minHeight: FieldStyle.height)
+        .modifier(FieldStyle(isFocused: self.isFocused))
     }
   }
 }

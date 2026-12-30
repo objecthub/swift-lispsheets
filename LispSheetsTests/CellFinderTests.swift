@@ -234,6 +234,12 @@ struct CellFinderTests {
     let old = try width("A1")
     #expect(old > 300)
     #expect(try width("AB120") == old)
+    // Neither does it depend on the message
+    finder.showsReplace = true
+    #expect(try width("A1") == old)
+    finder.message = String(repeating: "Replaced in 2 cells. ", count: 5)
+    #expect(try width("A1") == old)
+    finder.message = nil
     // The cells that were chosen have a name, but it stays the same
     finder.setScope(.selection, sheet: sheet, selection: GridSelection("A1:AB120"))
     let new = try width("A1")
