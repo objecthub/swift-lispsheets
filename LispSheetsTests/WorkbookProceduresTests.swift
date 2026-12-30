@@ -134,6 +134,156 @@ struct WorkbookProceduresTests {
       try expected.filter { $0.key != "F1" }.map { (try self.position($0.key), $0.value) }))
   }
 
+  // MARK: - Finding and replacing
+
+  /// Returns the names of the cells that `(range-find arguments)` finds.
+  private func find(_ arguments: String, _ cells: [String: String]) async throws -> String? {
+    let model = try await self.run(
+      "(cell-set! #f \"Z9\" (map cell-name (range-find \(arguments))))", cells)
+    #expect(model.commandError == nil)
+    return try self.input("Z9", model)
+  }
+
+  @Test func programsFindCells() async throws {
+    let cells = ["A1": "Green tea", "B1": "Steam", "A2": "tea",
+                 "C2": "=string-append(\"te\", \"a\")", "A3": "=tea", "B3": "=1 + 1"]
+    #expect(try await self.find("#f #f \"TEA\"", cells) == "@(\"A1\" \"B1\" \"A2\" \"C2\")")
+    #expect(try await self.find("#f \"A*\" \"tea\"", cells) == "@(\"A1\" \"A2\")")
+    #expect(try await self.find("#f \"A1:B1\" \"TEA\" 'match-case", cells) == "@()")
+    #expect(try await self.find("#f #f \"tea\" 'full-word", cells) == "@(\"A1\" \"A2\" \"C2\")")
+    #expect(try await self.find("#f #f \"tea\" 'whole-cell", cells) == "@(\"A2\" \"C2\")")
+    #expect(try await self.find("#f #f \"st\" 'starts-with", cells) == "@(\"B1\")")
+    #expect(try await self.find("#f #f \"^.t\" 'regular-expression", cells) == "@(\"B1\")")
+    #expect(try await self.find("#f #f \"#ERROR\"", cells) == "@(\"A3\")")
+    #expect(try await self.find("#f \"*3\" \"1 +\" 'formulas", cells) == "@(\"B3\")")
+    #expect(try await self.find("#f #f \"\"", cells) == "@()")
+    #expect(try await self.find("(workbook-sheet \"Other\") #f \"tea\"", cells) == "@()")
+  }
+
+  @Test func programsFindWhatTheyWrite() async throws {
+    let model = try await self.run("""
+      (cell-set! #f "A1" 5)
+      (range-style-update! #f "A1:B1" '((format . percent)))
+      (rows-hide! #f 0)
+      (for-each (lambda (cell) (cell-set! #f (cell-id #f 3 (cell-id-column cell)) (cell-ref cell)))
+                (range-find #f "A1:C1" "%"))
+      """, ["A1": "1", "B1": "=A1 + 1", "C1": "5"])
+    #expect(model.commandError == nil)
+    #expect(try self.input("D1", model) == "5")
+    #expect(try self.input("D2", model) == "6")
+    #expect(try self.input("D3", model) == nil)
+  }
+
+  @Test func programsReplaceText() async throws {
+    let cells = ["A1": "tea and Tea", "A2": "a12", "A3": "=len(\"tea\")", "A4": "Doe, Jane",
+                 "A5": "x1 + 1", "B1": "tea"]
+    let model = try await self.run("""
+      (rows-hide! #f 0)
+      (cell-set! #f "D1" (range-replace! #f "A*" "tea" "ice"))
+      (cell-set! #f "D2" (range-replace! #f "A2" "a" ""))
+      (cell-set! #f "D3"
+                 (range-replace! #f "A4" "^(\\\\w+), (\\\\w+)$" "$2 $1" 'regular-expression))
+      (cell-set! #f "D4" (range-replace! #f "A5" "x" "="))
+      (cell-set! #f "D5" (range-replace! #f #f "" "y"))
+      """, cells)
+    #expect(model.commandError == nil)
+    #expect(try self.input("A1", model) == "ice and ice")
+    #expect(try self.input("A2", model) == "12")
+    #expect(try self.input("A3", model) == cells["A3"])
+    #expect(try self.input("A4", model) == "Jane Doe")
+    #expect(try self.input("A5", model) == "'=1 + 1")
+    #expect(try self.input("B1", model) == "tea")
+    #expect(try ["D1", "D2", "D3", "D4", "D5"].map { try self.input($0, model) }
+              == ["1", "1", "1", "1", "0"])
+    self.undoManager.undo()
+    #expect(try self.input("A1", model) == "tea and Tea")
+    #expect(try self.input("D1", model) == nil)
+  }
+
+  @Test func programsReplaceInFormulas() async throws {
+    let model = try await self.run("""
+      (cell-set! #f "C1" (range-replace! #f "A1:A2" "2" "3" 'formulas))
+      (cell-set! #f "C2" (cell-ref #f 0 0))
+      (cell-set! #f "C3" (range-replace! #f "A1" "3" "(" 'formulas))
+      """, ["A1": "=1 + 2", "A2": "2"])
+    #expect(model.commandError == nil)
+    #expect(try self.input("C1", model) == "2")
+    #expect(try self.input("A2", model) == "3")
+    #expect(try self.input("C2", model) == "4")
+    #expect(try self.input("C3", model) == "0")
+    #expect(try self.input("A1", model) == "=1 + 3")
+  }
+
+  @Test func formulasFindCells() async throws {
+    var workbook = try self.makeWorkbook([
+      "A1": "@=(length (range-find #f \"B*\" \"x\"))",
+      "A2": "@=(length (range-find #f \"B*\" \"%\"))",
+      "A3": "=found", "A4": "=length(range-find(Other, false, \"x\", \"whole-cell\"))",
+      "B1": "x", "B2": "=C1", "B3": "0.5", "C1": "xy"
+    ], initializer: "(define found (length (range-find #f \"B1:C1\" \"x\")))")
+    var style = CellStyle()
+    style.format = ValueFormat(.percent)
+    workbook.sheets[0].cells[try self.position("B3")]?.style = style
+    let model = try await self.makeModel(workbook)
+    #expect(model.outcome.sheets.values.compactMap(\.error) == [])
+    #expect(try ["A1", "A2", "A3", "A4"].map { try self.text($0, model) } == ["2", "1", "2", "0"])
+    // The formulas depend on all cells that they search, including empty ones
+    let ids = model.workbook.sheets.map(\.id)
+    try model.setCell("z", at: self.position("C1"), sheet: ids[0])
+    try model.setCell("x", at: self.position("B9"), sheet: ids[0])
+    try model.setCell("xx", at: self.position("B10"), sheet: ids[0])
+    try model.setCell("x", at: self.position("D4"), sheet: ids[1])
+    await model.waitUntilIdle()
+    #expect(try ["A1", "A2", "A4"].map { try self.text($0, model) } == ["3", "1", "1"])
+  }
+
+  @Test func formulasCannotFindThemselves() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(
+      ["A1": "x", "A2": "@=(length (range-find #f \"A*\" \"x\"))",
+       "B1": "@=(range-replace! #f \"A1\" \"x\" \"y\")"]))
+    let states = try #require(model.states[model.workbook.sheets[0].id])
+    #expect(states[try self.position("A2")]?.error?.contains("circular reference") == true)
+    #expect(states[try self.position("B1")]?.error != nil)
+    #expect(try self.input("A1", model) == "x")
+  }
+
+  /// All formulas of a circle have to show an error, whichever is computed first.
+  @Test(arguments: [
+    ["A1": "@=(length (range-find #f \"B*\" \"x\"))",
+     "B1": "@=(length (range-find #f \"A*\" \"x\"))"],
+    ["A1": "@=(length (range-find #f \"B*\" \"x\"))", "B1": "=A1 + 1"],
+    ["A1": "=B1 + 1", "B1": "@=(length (range-find #f \"A*\" \"x\"))"],
+    ["A1": "@=(length (range-find #f \"B*\" \"x\"))", "B1": "=C1", "C1": "=A1"]
+  ])
+  func searchesReportCircularReferences(_ cells: [String: String]) async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(cells))
+    for name in cells.keys {
+      let state = model.state(of: try self.position(name), sheet: model.workbook.sheets[0].id)
+      #expect(state?.error?.contains("circular reference") == true, "\(name)")
+    }
+  }
+
+  /// A circle in the cells that are searched is an error like others.
+  @Test func searchesFindOtherCircularReferences() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(
+      ["A1": "@=(length (range-find #f \"B*\" \"#ERROR\"))", "B1": "=B2", "B2": "=B1"]))
+    #expect(try self.text("A1", model) == "2")
+  }
+
+  @Test(arguments: [
+    "(range-find #f \"foo\" \"x\")", "(range-find #f \"A1\" 1)",
+    "(range-find #f \"A1\" \"x\" 'fuzzy)", "(range-find #f \"A1\" \"(\" 'regular-expression)",
+    "(range-find #f \"A1\" \"x\" 'full-word 'whole-cell)", "(range-replace! #f \"A1\" \"x\")",
+    "(range-replace! #f \"A1\" \"x\" 1)"
+  ])
+  func checksSearches(_ code: String) async throws {
+    let model = try await self.run(code, ["A1": "x"])
+    #expect(model.commandError != nil)
+    #expect(try self.input("A1", model) == "x")
+  }
+
+  // MARK: - Errors
+
   @Test(arguments: [
     "(cell-set! #f \"A1\" car)", "(cell-set! #f \"A1:B2\" 1)", "(cell-set! #f \"foo\" 1)",
     "(range-set! #f \"A1:B2\" '((1 2)))", "(range-fill! #f \"A*\" 1)",

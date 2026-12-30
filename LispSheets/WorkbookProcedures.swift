@@ -61,6 +61,10 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("range-autofill!", self.rangeAutofill))
     self.define(Procedure("pending-sort-cells", self.pendingSortCells))
     self.define(Procedure("sort-range!", self.sortRange))
+    self.define(Procedure("search-range", self.searchRange))
+    self.define(Procedure("pending-range-cells", self.pendingRangeCells))
+    self.define(Procedure("find-cells", self.findCells))
+    self.define(Procedure("range-replace!", self.rangeReplace))
     self.define(Procedure("range-merge!", self.rangeMerge))
     self.define(Procedure("range-unmerge!", self.rangeUnmerge))
     self.define(Procedure("merged-ranges", self.mergedRanges))
@@ -512,6 +516,165 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     let (run, sheet, area, columns) = try self.sortArguments(sheet, range, columns)
     try run.sort(area, by: columns, of: sheet)
     return .void
+  }
+
+  // MARK: - Finding and replacing
+
+  /// Returns the document whose cells are searched, including the changes of the running program.
+  /// It is only known while a job runs.
+  private func document() throws -> Workbook {
+    guard let document = try self.engine().currentDocument else {
+      throw self.failure("cells cannot be searched now")
+    }
+    return document
+  }
+
+  /// Returns the cells of `range` that are searched. For `#f`, these are all columns, so that
+  /// formulas can depend on them.
+  private func searchArea(_ sheet: Expr, _ range: Expr) throws -> Area {
+    if range.isFalse {
+      return Area(sheet: try self.sheet(sheet), columns: 0...CellPosition.maxColumn, rows: nil)
+    }
+    return try self.area(sheet, range)
+  }
+
+  /// Returns the range that is searched as a list of the arguments of `range-ref`, with which a
+  /// formula gets to depend on it.
+  private func searchRange(_ sheet: Expr, _ range: Expr) throws -> Expr {
+    func coordinate(_ value: Int?) -> Expr {
+      return value.map { .makeNumber($0) } ?? .false
+    }
+    let area = try self.searchArea(sheet, range)
+    return .makeList(.object(area.sheet),
+                     coordinate(area.columns?.lowerBound), coordinate(area.rows?.lowerBound),
+                     coordinate(area.columns?.upperBound), coordinate(area.rows?.upperBound))
+  }
+
+  /// Returns nil if there is nothing to look for.
+  private func search(_ text: Expr, _ options: Arguments) throws -> CellSearch? {
+    var result = CellSearch.Options()
+    var kind: CellSearch.Kind? = nil
+    for option in options {
+      let newKind: CellSearch.Kind
+      switch self.name(option) {
+        case "match-case":
+          result.matchesCase = true
+          continue
+        case "formulas":
+          result.includesFormulas = true
+          continue
+        case "contains":
+          newKind = .contains
+        case "starts-with":
+          newKind = .startsWith
+        case "full-word":
+          newKind = .fullWord
+        case "whole-cell":
+          newKind = .wholeCell
+        case "regular-expression":
+          newKind = .regularExpression
+        default:
+          throw self.failure("$0 is not an option; use match-case, formulas, and one of " +
+                               "contains, starts-with, full-word, whole-cell and " +
+                               "regular-expression", option)
+      }
+      guard kind == nil || kind == newKind else {
+        throw self.failure("$0 cannot be combined with another way to compare the text", option)
+      }
+      kind = newKind
+    }
+    result.kind = kind ?? .contains
+    do {
+      return try CellSearch(try text.asString(), result)
+    } catch is CellSearch.InvalidExpression {
+      throw self.failure("$0 is not a valid regular expression", text)
+    }
+  }
+
+  /// Returns the cells of a range that match, row by row. Other than in the app, this includes
+  /// hidden ones, since the program names exactly the cells that are searched.
+  private func matches(_ search: CellSearch,
+                       in area: Area,
+                       of document: Workbook,
+                       states: [CellPosition: CellState]) throws -> [CellSearch.Match] {
+    guard let sheet = document[sheet: area.sheet.id] else {
+      throw self.failure("the workbook has no sheet $0", .makeString(area.sheet.name))
+    }
+    let source = CellSearch.Source(sheet: sheet, states: states,
+                                   area: StyleArea(columns: area.columns, rows: area.rows))
+    let evaluator = self.context.evaluator
+    return search.result(in: [source], settings: document.settings, includesHidden: true,
+                         isCancelled: { evaluator?.isAbortionRequested() ?? false }).matches
+  }
+
+  /// Returns arguments of `cell-ref` for cells.
+  private func references(_ cells: [CellPosition], of sheet: EngineSheet) -> Expr {
+    return .makeList(Exprs(cells.map {
+      Expr.makeList(.object(sheet), .makeNumber($0.column), .makeNumber($0.row))
+    }))
+  }
+
+  /// Returns the formulas of a range that have no result: lists of the arguments of `cell-ref`.
+  private func pendingRangeCells(_ sheet: Expr, _ range: Expr) throws -> Expr {
+    let area = try self.searchArea(sheet, range)
+    try self.engine().writingRun?.flush()
+    return self.references(area.sheet.pendingCells.filter { area.contains($0) }, of: area.sheet)
+  }
+
+  /// Returns the cells that match, after the formulas of the range were computed: lists of the
+  /// arguments of `cell-id`. What cells show depends on their formats. Formulas do not depend on
+  /// these, so they are not computed again when only a format changes.
+  private func findCells(_ sheet: Expr,
+                         _ range: Expr,
+                         _ text: Expr,
+                         _ options: Arguments) throws -> Expr {
+    let document = try self.document()
+    let area = try self.searchArea(sheet, range)
+    guard let search = try self.search(text, options) else {
+      return .null
+    }
+    // `range-find` ignores the errors of the formulas, but not this one
+    guard try !self.engine().computing.isCircular else {
+      throw self.failure("circular reference: the cells that are searched need the result of " +
+                           "this formula")
+    }
+    var states: [CellPosition: CellState] = [:]
+    let cells = document[sheet: area.sheet.id]?.cells ?? [:]
+    for pos in cells.keys where area.contains(pos) {
+      states[pos] = area.sheet.state(at: pos, previous: nil)
+    }
+    return self.references(try self.matches(search, in: area, of: document, states: states)
+                             .map(\.position), of: area.sheet)
+  }
+
+  /// Replaces what is found in the contents of cells. `arguments` has the new text and the options.
+  /// Returns the number of cells that have changed.
+  private func rangeReplace(_ sheet: Expr,
+                            _ range: Expr,
+                            _ text: Expr,
+                            _ arguments: Arguments) throws -> Expr {
+    let run = try self.writingRun()
+    let area = try self.searchArea(sheet, range)
+    guard let replacement = try arguments.first?.asString() else {
+      throw self.failure("range-replace! needs the text to insert")
+    }
+    guard let search = try self.search(text, arguments.dropFirst()) else {
+      return .makeNumber(0)
+    }
+    let cells = try run.content(of: area.sheet).cells
+    var contents: [CellPosition: CellContent?] = [:]
+    // What cells show does not matter, since only contents can be replaced
+    for match in try self.matches(search, in: area, of: run.workbook, states: [:])
+        where match.canReplace {
+      if let old = cells[match.position]?.content,
+         case .content(let new) = search.replacement(in: old, with: replacement), new != old {
+        contents.updateValue(new, forKey: match.position)
+      }
+    }
+    if !contents.isEmpty {
+      try run.setContents(contents, of: area.sheet)
+    }
+    return .makeNumber(contents.count)
   }
 
   // MARK: - Merged cells

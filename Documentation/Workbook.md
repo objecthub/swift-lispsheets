@@ -75,6 +75,8 @@ A formula that calls `cell-formula` or `cell-input` is not computed again when t
 | `(range-fill! sheet range value)` | Sets all cells to _value_. This needs a range with an end |
 | `(range-autofill! sheet source range)` | Continues the cells of _source_ in _range_, like Autofill in the app. _range_ is next to _source_ or contains it. Both need an end |
 | `(range-sort! sheet range columns)` | Sorts the rows of the range by the values in _columns_, of which the first one is the most important |
+| `(range-find sheet range text option ...)` | The cells that contain or show _text_: a list of cell identifiers, row by row |
+| `(range-replace! sheet range text replacement option ...)` | Replaces all occurrences of _text_ in the contents of the cells. Returns the number of cells that have changed |
 
 `range-autofill!` fills down, up, right or left. When filling down or up, each column is looked at by
 itself, and otherwise each row. Numbers and dates with a constant step, texts that end in a number, and
@@ -98,6 +100,43 @@ the same as in the app: numbers, dates, text, `#f`, `#t`; then other values, err
 which are at the end in both directions. Rows with equal values stay in their order. Relative references
 of the formulas move with their row. It is an error if a merged cell with several rows would be sorted, or
 the names of the columns of a table.
+
+`range-find` and `range-replace!` work like Find in the app. If _range_ is `#f`, they search the whole
+sheet. An empty _text_ is never found. The options are symbols or strings:
+
+| Option | Meaning |
+| --- | --- |
+| `contains` | _text_ can be anywhere in the cell. This is the default |
+| `starts-with` | A word in the cell starts with _text_ |
+| `full-word` | The cell contains _text_ as a full word |
+| `whole-cell` | The cell contains nothing but _text_ |
+| `regular-expression` | _text_ is a regular expression |
+| `match-case` | Uppercase and lowercase letters are different |
+| `formulas` | The source of formulas is searched, too |
+
+Only one of the first five can be used.
+
+```scheme
+(range-find #f "A*" "tea")
+(range-find #f #f "#ERROR" 'whole-cell)
+(range-replace! #f "B2:B99" "^(\\w+), (\\w+)$" "$2 $1" 'regular-expression)
+```
+
+The last call changes `Doe, Jane` into `Jane Doe`. `range-find` also finds what a cell shows, e.g.
+the result of a formula, `1,250.00` for the number 1250, or `#ERROR`. It computes the formulas of the
+range that have no result yet. `range-replace!` only changes contents. The new text is read as if the
+user had typed it, so that a cell can become a number, but text never becomes a formula. With the
+option `formulas`, formulas that would have a syntax error stay as they are. Other than in the app,
+both procedures include hidden columns and rows. Checkboxes are not searched.
+
+All code can call `range-find`. A formula that uses it is computed again when a cell of the range
+changes, but not when only a format changes. The range must not contain the formula itself. Like all
+procedures that change cells, `range-replace!` needs a program that can write, and it does not call
+change handlers.
+
+```scheme
+=length(range-find(false, "B*", "open", "full-word"))
+```
 
 ## Merged cells
 

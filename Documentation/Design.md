@@ -39,8 +39,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
-| [Finding and replacing](#finding-and-replacing) in the app | Implemented |
-| Finding and replacing from programs | Not implemented |
+| [Finding and replacing](#finding-and-replacing) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
 | [Managing assets](#assets) with folders | Implemented |
@@ -642,7 +641,7 @@ pasting, so only the formulas that depend on them are computed again.
 
 ### Finding and replacing
 
-*This section is implemented, except for the procedures for programs.*
+*This section is implemented.*
 
 A bar above the formula bar finds text in cells while the user types it, and replaces it. Everything
 that changes while the user goes through the matches is below the bar.
@@ -690,7 +689,12 @@ that changes while the user goes through the matches is below the bar.
   have a syntax error does not change. The bar counts both.
 - **Undo and change handlers.** A replacement is one undo step, also in several sheets, and calls
   change handlers like pasting. While a program runs, it waits.
-- **Programs** will use `range-find` and `range-replace!`.
+- **Programs** use `range-find` and `range-replace!` of `(lispsheets workbook)`, with the same rules and
+  options. `range-find` computes the formulas that it needs and returns cell identifiers;
+  `range-replace!` returns the number of changed cells. Both also search hidden columns and rows, since
+  a program names exactly the cells. All code can call `range-find`, and formulas depend on the range
+  that they search. As it also finds the text that cells show, the engine has the document with its
+  formats while a job runs. Formulas are not computed again when only a format changes.
 
 `CellSearch` has the rules and does not need the interface. `CellFinder` holds the state of the bar. It
 searches a snapshot of the sheets outside of the main thread and stops when the user types on.
@@ -1127,7 +1131,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | --- | --- |
 | Workbook | `workbook-sheets`, `workbook-sheet` |
 | Cells | `cell-set!`, `cell-clear!`, `cell-formula`, `cell-formula-set!`, `cell-input`, `cell-input-set!` |
-| Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!`, `range-autofill!`, `range-sort!` |
+| Ranges | `range-set!` (a list of rows), `range-clear!`, `range-fill!`, `range-autofill!`, `range-sort!`, `range-find`, `range-replace!` |
 | Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `rows-move!`, `columns-move!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `columns-hide!`, `columns-unhide!`, `hidden-columns`, `rows-hide!`, `rows-unhide!`, `hidden-rows`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
@@ -1672,8 +1676,7 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app, and finding
-and replacing from programs.
+All steps are done, except for editing the records of CSV and SQLite tables in the app.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.
