@@ -22,12 +22,15 @@ struct CellTextField: NSViewRepresentable {
     var alignment = NSTextAlignment.left
     /// Does the text continue in another line? Otherwise, it scrolls sideways.
     var wraps = false
+    /// The additional space between letters
+    var tracking: CGFloat = 0
 
     /// The look in the formula bar
     static var bar: Look {
       let font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
       let padding = (FieldStyle.height - Look.lineHeight(of: font)) / 2
-      return Look(font: font, padding: CGSize(width: 10, height: padding), wraps: true)
+      return Look(font: font, padding: CGSize(width: 10, height: padding), wraps: true,
+                  tracking: FieldStyle.tracking * font.pointSize)
     }
 
     static func lineHeight(of font: NSFont) -> CGFloat {
@@ -105,7 +108,7 @@ struct CellTextField: NSViewRepresentable {
 
   /// The number of visible lines if the text has the given width
   private func lineCount(width: CGFloat) -> Int {
-    let charWidth = self.look.font.maximumAdvancement.width
+    let charWidth = self.look.font.maximumAdvancement.width + self.look.tracking
     guard width > charWidth, charWidth > 0 else {
       return 1
     }
@@ -119,7 +122,7 @@ struct CellTextField: NSViewRepresentable {
     let height = (text as NSString).boundingRect(
       with: CGSize(width: width, height: .greatestFiniteMagnitude),
       options: [.usesLineFragmentOrigin, .usesFontLeading],
-      attributes: [.font: self.look.font]).height
+      attributes: [.font: self.look.font, .kern: self.look.tracking]).height
     let lines = Int((height / Look.lineHeight(of: self.look.font)).rounded())
     return min(max(lines, 1), CellTextField.maxLines)
   }
@@ -175,6 +178,7 @@ final class CellTextView: NSTextView {
     self.isGrammarCheckingEnabled = false
     self.smartInsertDeleteEnabled = false
     self.drawsBackground = false
+    self.textStorage?.delegate = self
     self.textContainer?.lineFragmentPadding = 0
     self.minSize = .zero
     self.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
@@ -213,7 +217,7 @@ final class CellTextView: NSTextView {
       paragraph.alignment = field.look.alignment
       self.defaultParagraphStyle = paragraph
       self.typingAttributes = [.font: field.look.font, .foregroundColor: field.look.color,
-                               .paragraphStyle: paragraph]
+                               .paragraphStyle: paragraph, .kern: field.look.tracking]
       self.alignment = field.look.alignment
       self.textContainerInset = field.look.padding
     }
@@ -491,6 +495,19 @@ final class CellTextView: NSTextView {
 
   private func handleArrow(_ columns: Int, _ rows: Int, _ extends: Bool) -> Bool {
     return self.field?.actions.arrow(columns, rows, extends) ?? false
+  }
+}
+
+extension CellTextView: NSTextStorageDelegate {
+
+  /// All text has the same space between its letters, no matter where it comes from
+  func textStorage(_ textStorage: NSTextStorage,
+                   willProcessEditing editedMask: NSTextStorageEditActions,
+                   range editedRange: NSRange,
+                   changeInLength delta: Int) {
+    if let tracking = self.field?.look.tracking, tracking != 0 {
+      textStorage.addAttribute(.kern, value: tracking, range: editedRange)
+    }
   }
 }
 #endif

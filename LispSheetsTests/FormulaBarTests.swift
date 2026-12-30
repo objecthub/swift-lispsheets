@@ -60,11 +60,35 @@ struct FormulaBarTests {
     }
     #expect(self.contentField(in: host) === view)
     #expect(window.firstResponder === view)
-    // Long lines continue in the next one
-    view.string = ""
+    // Long lines continue in the next one. The letters are closer than usual, also those that were
+    // not typed.
+    view.selectAll(nil)
     view.insertText(String(repeating: "word ", count: 40), replacementRange: view.selectedRange())
     try await update()
-    #expect(scrollView.frame.height > height(1))
+    let layout = try #require(view.layoutManager)
+    func check() {
+      var lines = 0
+      layout.enumerateLineFragments(forGlyphRange: NSRange(location: 0,
+                                                           length: layout.numberOfGlyphs)) {
+        _, _, _, _, _ in lines += 1
+      }
+      #expect(lines > 1 && lines < CellTextField.maxLines)
+      #expect(scrollView.frame.height == height(lines))
+      var range = NSRange()
+      let kern = view.textStorage?.attribute(.kern, at: 0, effectiveRange: &range) as? CGFloat
+      #expect(kern == CellTextField.Look.bar.tracking)
+      #expect(range.length == view.string.utf16.count)
+    }
+    check()
+    view.string = String(repeating: "text ", count: 50)
+    view.didChangeText()
+    try await update()
+    check()
+    view.setMarkedText("more text", selectedRange: NSRange(location: 9, length: 0),
+                       replacementRange: NSRange(location: 0, length: 0))
+    view.unmarkText()
+    try await update()
+    check()
     // It gets small again when the input ends
     view.cancelOperation(nil)
     try await update()

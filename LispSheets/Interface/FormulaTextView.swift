@@ -143,14 +143,16 @@ struct FormulaTextView: UIViewRepresentable {
       self.updateSelection(of: view)
     }
 
+    /// Updates the colors of references, and the space between letters
     func updateColors(of view: UITextView) {
       guard view.markedTextRange == nil else {
         return
       }
       let storage = view.textStorage
+      let tracking = FieldStyle.tracking * (view.font?.pointSize ?? 17)
       let all = NSRange(location: 0, length: storage.length)
       storage.beginEditing()
-      storage.addAttribute(.foregroundColor, value: UIColor.label, range: all)
+      storage.addAttributes([.foregroundColor: UIColor.label, .kern: tracking], range: all)
       for reference in self.parent.references() where reference.range.upperBound <= all.length {
         storage.addAttribute(.foregroundColor,
                              value: ReferenceColors.platformColor(reference.color),
@@ -158,6 +160,7 @@ struct FormulaTextView: UIViewRepresentable {
       }
       storage.endEditing()
       view.typingAttributes[.foregroundColor] = UIColor.label
+      view.typingAttributes[.kern] = tracking
     }
 
     private func updateSelection(of view: UITextView) {
