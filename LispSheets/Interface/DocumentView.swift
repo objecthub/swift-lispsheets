@@ -2303,15 +2303,33 @@ struct WorkbookView: View {
   }
 
   private func closeFindBar() {
-    self.finder.close()
-    self.requestFocus(.grid)
+    if self.commit() {
+      self.finder.close()
+      self.requestFocus(.grid)
+    }
   }
 
   private func focusFindBar(_ field: Field) {
+    let isOutdated = self.cellInput.isFormulaActive
     self.cellInput.isBrowsing = false
     self.cellInput.isFormulaActive = false
+    if self.focus == field && !isOutdated {
+      #if os(macOS)
+      // The user can type another text at once, as after opening the bar
+      NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+      #endif
+      return
+    }
     self.focusRequest = (field, .now)
-    self.focus = field
+    if self.focus == field {
+      // It did not notice that a text field for cells had the focus
+      self.focus = nil
+      Task {
+        self.focus = field
+      }
+    } else {
+      self.focus = field
+    }
   }
 
   /// Selects the next or the previous match. The find bar keeps the focus.
@@ -2339,7 +2357,8 @@ struct WorkbookView: View {
       self.jumps += 1
       return
     }
-    if let field = self.focus, field == .find || field == .replacement {
+    let staysInBar = self.focus == .find || self.focus == .replacement
+    if staysInBar, let field = self.focus {
       // The sidebar can get the focus when the grid of the other sheet disappears
       self.focusRequest = (field, .now)
     }
@@ -2348,6 +2367,9 @@ struct WorkbookView: View {
     Task {
       self.cellInput.selections[match.sheet] = selection
       self.jumps += 1
+      if !staysInBar {
+        self.requestFocus(.grid)
+      }
     }
   }
 
