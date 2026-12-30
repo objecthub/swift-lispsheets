@@ -13,9 +13,18 @@ import Foundation
 ///
 nonisolated struct CellSearch: Hashable, Sendable {
 
+  /// Which part of a cell has to match
+  nonisolated enum Kind: Hashable, Sendable {
+    case contains
+    /// The start of a word, not of the cell
+    case startsWith
+    case fullWord
+    case wholeCell
+  }
+
   nonisolated struct Options: Hashable, Sendable {
     var matchesCase = false
-    var matchesWholeCell = false
+    var kind = Kind.contains
     var isRegularExpression = false
     /// Is the source of formulas searched, too? Their results always are.
     var includesFormulas = false
@@ -61,6 +70,10 @@ nonisolated struct CellSearch: Hashable, Sendable {
   /// What a cell shows instead of an error
   static let error = "#ERROR"
 
+  /// The start or the end of a word. Other than `\b`, this is also true beside characters that do
+  /// not belong to words, so that text such as `-5` or `$` can be found.
+  private static let wordBoundary = "(?:(?<!\\w)|(?!\\w))"
+
   let options: Options
   private let expression: NSRegularExpression
 
@@ -75,8 +88,15 @@ nonisolated struct CellSearch: Hashable, Sendable {
       // Brackets that do not match could be valid within those that are added below
       throw InvalidExpression()
     }
-    if options.matchesWholeCell {
-      pattern = "\\A(?:\(pattern))\\z"
+    switch options.kind {
+      case .contains:
+        break
+      case .startsWith:
+        pattern = "\(CellSearch.wordBoundary)(?:\(pattern))"
+      case .fullWord:
+        pattern = "\(CellSearch.wordBoundary)(?:\(pattern))\(CellSearch.wordBoundary)"
+      case .wholeCell:
+        pattern = "\\A(?:\(pattern))\\z"
     }
     do {
       self.expression = try NSRegularExpression(

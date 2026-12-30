@@ -42,9 +42,14 @@ struct FindBar: View {
   let perform: (Action) -> Void
 
   @State private var width: CGFloat = 1000
+  @State private var controlsWidth: CGFloat? = nil
 
-  /// With less space, the options are below the text
+  /// With less space, the buttons are below the text
   private static let minWidth: CGFloat = 640
+
+  private static let wholeCellImage = "arrow.left.and.line.vertical.and.arrow.right"
+  private static let expressionImage = "curlybraces"
+  private static let formulasImage = "function"
 
   /// The index of the match that is selected
   private var index: Int? {
@@ -55,41 +60,41 @@ struct FindBar: View {
     return self.finder.showsReplace && self.isEditable
   }
 
+  private var isNarrow: Bool {
+    return self.width < FindBar.minWidth
+  }
+
   var body: some View {
-    let layout = self.width < FindBar.minWidth ? AnyLayout(VStackLayout(alignment: .leading)) :
+    let layout = self.isNarrow ? AnyLayout(VStackLayout(alignment: .leading)) :
       AnyLayout(HStackLayout())
-    VStack(alignment: .leading, spacing: 8) {
+    VStack(alignment: .leading, spacing: 6) {
       layout {
-        HStack {
-          self.textField
-          self.button("Previous Match", "chevron.left", .previous)
-            .disabled(self.finder.matches.isEmpty)
-          self.button("Next Match", "chevron.right", .next)
-            .disabled(self.finder.matches.isEmpty)
-        }
-        HStack {
-          self.options
-          self.scope
-          if self.isEditable {
-            Toggle("Replace", isOn: self.$finder.showsReplace)
-              .toggleStyle(.button)
-              .help("Show or hide the field for replacing")
+        self.textField
+        self.controls
+          .fixedSize(horizontal: !self.isNarrow, vertical: true)
+          .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+            self.controlsWidth = $0
           }
-          Button("Done") {
-            self.perform(.close)
-          }
-        }
-        .fixedSize()
       }
       if self.showsReplace {
-        self.replaceFields
+        HStack {
+          self.replaceField
+          // The field is as wide as the one above
+          self.replaceButtons
+            .fixedSize()
+            .frame(width: self.isNarrow ? nil : self.controlsWidth, alignment: .leading)
+        }
       }
-      if let message = self.message {
-        Text(verbatim: message)
+      if self.showsReplace || self.message != nil {
+        // With the field for replacing, some matches have a message. The space for it is always
+        // there, so that nothing moves while the user goes through the matches.
+        Text(verbatim: self.message ?? " ")
           .font(.caption)
           .foregroundStyle(self.finder.error == nil ? AnyShapeStyle(.secondary) :
                              AnyShapeStyle(.red))
           .fixedSize(horizontal: false, vertical: true)
+          .padding(.leading, 10)
+          .accessibilityHidden(self.message == nil)
       }
     }
     .padding(8)
@@ -105,7 +110,8 @@ struct FindBar: View {
   }
 
   private var textField: some View {
-    HStack(spacing: 4) {
+    HStack(spacing: 6) {
+      self.searchMenu
       TextField("Find", text: self.$finder.text)
         .textFieldStyle(.plain)
         .focused(self.$focus, equals: .find)
@@ -119,26 +125,70 @@ struct FindBar: View {
         .onSubmit {
           self.perform(.next)
         }
+      self.activeOptions
       Text(verbatim: self.count)
         .font(.callout.monospacedDigit())
         .foregroundStyle(.secondary)
         .lineLimit(1)
         .fixedSize()
+      if !self.finder.text.isEmpty {
+        Button("Clear", systemImage: "xmark.circle.fill") {
+          self.finder.text = ""
+          self.focus = .find
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.plain)
+        .foregroundStyle(.secondary)
+        .help("Clear the text")
+      }
     }
-    .modifier(FieldStyle())
+    .modifier(FieldStyle(isFocused: self.focus == .find))
   }
 
-  private var replaceFields: some View {
+  /// The scope and the buttons beside the text
+  private var controls: some View {
     HStack {
-      TextField("Replace with", text: self.$finder.replacement)
-        .textFieldStyle(.plain)
-        .focused(self.$focus, equals: .replacement)
-        .onSubmit {
-          if self.canReplace {
-            self.perform(.replace)
-          }
+      self.scope
+      if self.isNarrow {
+        Spacer(minLength: 0)
+      }
+      ControlGroup {
+        self.button("Previous Match", "chevron.left", .previous)
+        self.button("Next Match", "chevron.right", .next)
+      }
+      .disabled(self.finder.matches.isEmpty)
+      .fixedSize()
+      Button("Done") {
+        self.perform(.close)
+      }
+      .fixedSize()
+      if self.isEditable {
+        Toggle("Replace", isOn: self.$finder.showsReplace)
+          #if os(macOS)
+          .toggleStyle(.checkbox)
+          #else
+          .toggleStyle(.button)
+          #endif
+          .fixedSize()
+          .help("Show or hide the field for replacing")
+      }
+    }
+  }
+
+  private var replaceField: some View {
+    TextField("Replace with", text: self.$finder.replacement)
+      .textFieldStyle(.plain)
+      .focused(self.$focus, equals: .replacement)
+      .onSubmit {
+        if self.canReplace {
+          self.perform(.replace)
         }
-        .modifier(FieldStyle())
+      }
+      .modifier(FieldStyle(isFocused: self.focus == .replacement))
+  }
+
+  private var replaceButtons: some View {
+    HStack {
       Button("Replace") {
         self.perform(.replace)
       }
@@ -156,23 +206,125 @@ struct FindBar: View {
       self.index.map { self.finder.matches[$0].canReplace } ?? false
   }
 
-  private var options: some View {
-    HStack(spacing: 4) {
-      self.option("Match Case", "textformat", self.$finder.options.matchesCase)
-      self.option("Whole Cell", "arrow.left.and.line.vertical.and.arrow.right",
-                  self.$finder.options.matchesWholeCell)
-      self.option("Regular Expression", "curlybraces", self.$finder.options.isRegularExpression)
-      self.option("Formulas", "function", self.$finder.options.includesFormulas)
+  // MARK: - Menu
+
+  /// The options, and what the user has searched before
+  private var searchMenu: some View {
+    Menu {
+      Toggle("Ignore Case", isOn: Binding {
+        !self.finder.options.matchesCase
+      } set: {
+        self.finder.options.matchesCase = !$0
+      })
+      Toggle("Wrap Around", isOn: self.$finder.wrapsAround)
+      Divider()
+      Picker("Match", selection: self.$finder.options.kind) {
+        Text("Contains")
+          .tag(CellSearch.Kind.contains)
+        Text("Starts With")
+          .tag(CellSearch.Kind.startsWith)
+        Text("Full Word")
+          .tag(CellSearch.Kind.fullWord)
+        Label("Whole Cell", systemImage: FindBar.wholeCellImage)
+          .tag(CellSearch.Kind.wholeCell)
+      }
+      .pickerStyle(.inline)
+      .labelsHidden()
+      Divider()
+      Toggle("Regular Expression", systemImage: FindBar.expressionImage,
+             isOn: self.$finder.options.isRegularExpression)
+      Toggle("Formulas", systemImage: FindBar.formulasImage,
+             isOn: self.$finder.options.includesFormulas)
+      Divider()
+      self.recentSearches
+      if self.isEditable {
+        self.recentReplacements
+      }
+      Button("Clear Recent") {
+        self.finder.history.clear()
+      }
+      .disabled(self.finder.history.searches.isEmpty && self.finder.history.replacements.isEmpty)
+    } label: {
+      HStack(spacing: 2) {
+        Image(systemName: "magnifyingglass")
+        Image(systemName: "chevron.down")
+          .font(.system(size: 8, weight: .semibold))
+      }
+      .foregroundStyle(.secondary)
+      .contentShape(.rect)
     }
+    .menuStyle(.button)
+    .buttonStyle(.plain)
+    .menuIndicator(.hidden)
+    .fixedSize()
+    .help("Options and recent searches")
+    .accessibilityLabel("Options and recent searches")
   }
 
-  private func option(_ title: LocalizedStringKey,
-                      _ systemImage: String,
-                      _ isOn: Binding<Bool>) -> some View {
-    Toggle(title, systemImage: systemImage, isOn: isOn)
-      .toggleStyle(.button)
-      .labelStyle(.iconOnly)
+  private var recentSearches: some View {
+    Menu("Recent Searches") {
+      ForEach(self.finder.history.searches, id: \.self) { search in
+        Button {
+          self.finder.use(search)
+          self.focus = .find
+        } label: {
+          if search.isRegularExpression {
+            Label(FindBar.title(search.text), systemImage: FindBar.expressionImage)
+          } else {
+            Text(verbatim: FindBar.title(search.text))
+          }
+        }
+      }
+    }
+    .disabled(self.finder.history.searches.isEmpty)
+  }
+
+  private var recentReplacements: some View {
+    Menu("Recent Replacements") {
+      ForEach(self.finder.history.replacements, id: \.self) { replacement in
+        Button {
+          self.finder.replacement = replacement
+          self.finder.showsReplace = true
+          // The field may exist only after the next update of the views
+          Task {
+            self.focus = .replacement
+          }
+        } label: {
+          Text(verbatim: FindBar.title(replacement))
+        }
+      }
+    }
+    .disabled(self.finder.history.replacements.isEmpty)
+  }
+
+  /// Returns the text as the title of a menu item, which has one line.
+  private static func title(_ text: String) -> String {
+    let line = text.replacing(/\s+/, with: " ")
+    return line.count > 40 ? line.prefix(39) + "…" : line
+  }
+
+  /// Reminds the user of options that are hidden in the menu, but often are the reason why
+  /// something is not found
+  private var activeOptions: some View {
+    HStack(spacing: 4) {
+      if self.finder.options.kind == .wholeCell {
+        self.activeOption("Whole Cell", FindBar.wholeCellImage)
+      }
+      if self.finder.options.isRegularExpression {
+        self.activeOption("Regular Expression", FindBar.expressionImage)
+      }
+      if self.finder.options.includesFormulas {
+        self.activeOption("Formulas", FindBar.formulasImage)
+      }
+    }
+    .font(.caption)
+    .foregroundStyle(.secondary)
+  }
+
+  private func activeOption(_ title: LocalizedStringKey, _ systemImage: String) -> some View {
+    Image(systemName: systemImage)
       .help(title)
+      .accessibilityLabel(title)
   }
 
   private func button(_ title: LocalizedStringKey,
@@ -201,7 +353,6 @@ struct FindBar: View {
     }
     .labelsHidden()
     .pickerStyle(.menu)
-    .fixedSize()
   }
 
   private var count: String {
@@ -244,6 +395,8 @@ struct FindBar: View {
   }
 
   private struct FieldStyle: ViewModifier {
+    let isFocused: Bool
+
     func body(content: Content) -> some View {
       content
         .autocorrectionDisabled()
@@ -252,11 +405,19 @@ struct FindBar: View {
         #endif
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(.background, in: .rect(cornerRadius: 6))
+        .background(.background, in: .capsule)
         .overlay {
-          RoundedRectangle(cornerRadius: 6)
-            .strokeBorder(.separator)
+          Capsule(style: .circular)
+            .inset(by: 0.5)
+            .stroke(.separator)
             .allowsHitTesting(false)
+        }
+        .overlay {
+          if self.isFocused {
+            Capsule(style: .circular)
+              .stroke(.tint.opacity(0.5), lineWidth: 3)
+              .allowsHitTesting(false)
+          }
         }
     }
   }

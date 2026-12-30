@@ -639,26 +639,34 @@ pasting, so only the formulas that depend on them are computed again.
 
 *This section is implemented, except for the procedures for programs.*
 
-A bar between the formula bar and the grid finds text in cells while the user types it, and replaces
-it.
+A bar above the formula bar finds text in cells while the user types it, and replaces it. Everything
+that changes while the user goes through the matches is below the bar.
 
 - **Commands.** The menu Edit has the submenu "Find": ⌘F opens the bar, ⌥⌘F with the field for
   replacing, ⌘G and ⇧⌘G go to the next and previous match, and ⌘E searches the content of the active
   cell. If a program or the output of the console has the focus, the commands are about its text. On
   iPhone and iPad, the toolbar has a button for the bar. While the user is typing a formula, the bar
   is disabled.
+- **The bar** looks like the one for text in Mac apps: the text with the number of matches, where to
+  search, the buttons for the previous and next match, "Done" and "Replace", which shows a second field
+  below the text. If there is little space, the buttons are below the text, too.
 - **What matches.** A cell matches if its content or the text that it shows contains the text. So
   `1,250` and `1250` both find a price that is shown as `1,250.00`, and `#ERROR` finds errors. The
   source of formulas is only searched with the option "Formulas", their results always. Images and
   checkboxes, programs and definitions of tables are not searched.
-- **Options.** Match Case, Whole Cell, Regular Expression and Formulas. Accents always make a
-  difference.
+- **Options** are in the menu of the magnifying glass: Ignore Case, Wrap Around, one of Contains,
+  Starts With, Full Word and Whole Cell, and Regular Expression and Formulas. "Starts With" is about
+  the start of a word, not of the cell. The bar shows a symbol for Whole Cell, Regular Expression and
+  Formulas if they are chosen. Accents always make a difference.
+- **Recent searches.** The same menu has the last 15 searches and the last 15 replacements of all
+  workbooks. A search gets there when the user goes to a match, replaces something or closes the bar,
+  not while typing. It remembers whether it is a regular expression.
 - **Where.** In the visible sheet, in the cells that were selected when the user chose "Selection", or
   in all sheets. Matches in hidden columns and rows are left out, but the bar shows their number.
 - **Matches** are yellow, and the current one is orange. If only the shown text matches, there is a
-  frame instead. The current match is the active cell. After the last match, the first one follows.
-  Return and Shift-Return go through them, and Escape closes the bar. The result follows when the
-  workbook changes.
+  frame instead. The current match is the active cell. After the last match, the first one follows,
+  unless "Wrap Around" is off. Return and Shift-Return go through them, and Escape closes the bar. The
+  result follows when the workbook changes.
 - **Replacing** changes all occurrences in a cell. "Replace" then goes to the next match, "Replace All"
   changes all cells and shows how many. The new text is read as if the user had typed it, so `a12`
   without the `a` becomes a number. But text never becomes a formula, and text with an apostrophe
@@ -671,6 +679,7 @@ it.
 
 `CellSearch` has the rules and does not need the interface. `CellFinder` holds the state of the bar. It
 searches a snapshot of the sheets outside of the main thread and stops when the user types on.
+`SearchHistory` keeps the recent searches and replacements in the user defaults.
 
 ### Cut, copy and paste
 

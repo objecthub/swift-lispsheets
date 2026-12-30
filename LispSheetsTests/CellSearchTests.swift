@@ -14,7 +14,7 @@ struct CellSearchTests {
 
   private typealias Options = CellSearch.Options
 
-  private let wholeCell = CellSearch.Options(matchesWholeCell: true)
+  private let wholeCell = CellSearch.Options(kind: .wholeCell)
   private let expression = CellSearch.Options(isRegularExpression: true)
   private let formulas = CellSearch.Options(includesFormulas: true)
 
@@ -86,8 +86,34 @@ struct CellSearchTests {
     #expect(try self.find("^(tea|iced)", model) == [])
     #expect(try CellSearch("") == nil)
     #expect(throws: CellSearch.InvalidExpression.self) {
-      try CellSearch("a)(b", Options(matchesWholeCell: true, isRegularExpression: true))
+      try CellSearch("a)(b", Options(kind: .wholeCell, isRegularExpression: true))
     }
+  }
+
+  @Test(arguments: [
+    (.startsWith, "count", ["A1", "A2", "B1"]), (.fullWord, "count", ["A1", "B1"]),
+    (.wholeCell, "count", ["A1"]), (.contains, "count", ["A1", "A2", "B1", "A3"]),
+    // Characters that do not belong to words
+    (.fullWord, "-5", ["B2"]), (.startsWith, "$", ["B3"]), (.fullWord, "$", ["B3"]),
+    (.fullWord, "5", ["B2", "B3"])
+  ] as [(CellSearch.Kind, String, [String])])
+  func findsWords(_ kind: CellSearch.Kind, _ text: String, _ expected: [String]) async throws {
+    let model = try await self.makeModel([("A1", "Count"), ("A2", "counter"), ("A3", "account"),
+                                          ("B1", "the count"), ("B2", "x -5"), ("B3", "US$5")])
+    let found = try self.find(text, model, Options(kind: kind))
+    #expect(Set(found) == Set(expected))
+    // The same as a regular expression
+    let pattern = NSRegularExpression.escapedPattern(for: text)
+    #expect(try self.find(pattern, model, Options(kind: kind, isRegularExpression: true)) == found)
+  }
+
+  @Test func kindsApplyToAlternatives() async throws {
+    let model = try await self.makeModel([("A1", "tea"), ("A2", "steam"), ("A3", "an ice"),
+                                          ("A4", "iced")])
+    #expect(try self.find("tea|ice", model, Options(kind: .fullWord, isRegularExpression: true))
+              == ["A1", "A3"])
+    #expect(try self.find("tea|ice", model, Options(kind: .startsWith, isRegularExpression: true))
+              == ["A1", "A3", "A4"])
   }
 
   @Test func findsWhatCellsShow() async throws {
@@ -150,6 +176,16 @@ struct CellSearchTests {
     let search = try #require(try CellSearch(text))
     let replacement = search.replacement(in: content, with: new)
     #expect(replacement == .content(try expected.flatMap { try CellContent(input: $0) }))
+  }
+
+  @Test func replacesOnlyWords() throws {
+    let content = try #require(try CellContent(input: "count counter account count"))
+    for (kind, expected) in [(CellSearch.Kind.fullWord, "n counter account n"),
+                             (.startsWith, "n ner account n")] {
+      let search = try #require(try CellSearch("count", Options(kind: kind)))
+      #expect(search.replacement(in: content, with: "n") ==
+                .content(try CellContent(input: expected)))
+    }
   }
 
   @Test func expressionsStayExpressions() throws {

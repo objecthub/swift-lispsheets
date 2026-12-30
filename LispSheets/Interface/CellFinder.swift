@@ -49,6 +49,8 @@ final class CellFinder {
   var text = ""
   var replacement = ""
   var options = CellSearch.Options()
+  /// Does the first match follow after the last one?
+  var wrapsAround = true
   private(set) var scope = Scope.sheet
 
   /// The cells that are searched with the scope `selection`
@@ -68,6 +70,9 @@ final class CellFinder {
   /// Is a replacement running, or waiting for a program?
   var isReplacing = false
 
+  /// The last searches and replacements
+  @ObservationIgnored let history: SearchHistory
+
   /// What was found, until something else is searched
   @ObservationIgnored private(set) var search: CellSearch? = nil
   @ObservationIgnored private var lastRequest: Request? = nil
@@ -77,6 +82,10 @@ final class CellFinder {
   @ObservationIgnored private var task: Task<Void, Never>? = nil
   /// Is called once after the text or the options have changed
   @ObservationIgnored private var found: (() -> Void)? = nil
+
+  init(history: SearchHistory = .shared) {
+    self.history = history
+  }
 
   var matches: [CellSearch.Match] {
     return self.result.matches
@@ -182,6 +191,26 @@ final class CellFinder {
     self.indices = indices
   }
 
+  // MARK: - History
+
+  /// Remembers the search when the user does something with it, not while typing.
+  func recordSearch() {
+    if self.error == nil {
+      self.history.add(SearchHistory.Search(
+        text: self.text, isRegularExpression: self.options.isRegularExpression))
+    }
+  }
+
+  func recordReplacement() {
+    self.recordSearch()
+    self.history.add(replacement: self.replacement)
+  }
+
+  func use(_ search: SearchHistory.Search) {
+    self.text = search.text
+    self.options.isRegularExpression = search.isRegularExpression
+  }
+
   /// Closes the bar. The next search starts with the same text.
   func close() {
     self.task?.cancel()
@@ -211,8 +240,8 @@ final class CellFinder {
   }
 
   /// Returns the next or previous match, seen from a cell. After the last one, the first one
-  /// follows. `sheets` are all sheets in their order. If `includesCell` is true, the cell itself can
-  /// be the next match.
+  /// follows if `wrapsAround` is true, or else there is none. `sheets` are all sheets in their
+  /// order. If `includesCell` is true, the cell itself can be the next match.
   func match(after pos: CellPosition,
              sheet: SheetID,
              sheets: [SheetID],
@@ -228,11 +257,11 @@ final class CellFinder {
       return self.matches[index]
     }
     if isForward {
-      return self.matches.first(where: isBehind) ?? self.matches.first
+      return self.matches.first(where: isBehind) ?? (self.wrapsAround ? self.matches.first : nil)
     }
     let previous = self.matches.last { match in
       !isBehind(match) && (match.sheet != sheet || match.position != pos)
     }
-    return previous ?? self.matches.last
+    return previous ?? (self.wrapsAround ? self.matches.last : nil)
   }
 }

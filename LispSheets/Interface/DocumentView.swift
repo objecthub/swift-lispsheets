@@ -340,12 +340,13 @@ struct WorkbookView: View {
   @ViewBuilder
   private var sheetView: some View {
     if let sheet = self.sheet {
-      self.formulaBar(sheet)
-      Divider()
+      // What changes while the user goes through the matches is below the find bar
       if self.finder.isActive {
         self.findBar(sheet)
         Divider()
       }
+      self.formulaBar(sheet)
+      Divider()
       self.grid(sheet)
         #if os(macOS)
         .overlay(alignment: .bottomTrailing) {
@@ -2220,8 +2221,10 @@ struct WorkbookView: View {
                    isEditable: self.isEditable) { action in
       switch action {
         case .next:
+          self.finder.recordSearch()
           self.showMatch(isForward: true)
         case .previous:
+          self.finder.recordSearch()
           self.showMatch(isForward: false)
         case .replace:
           self.replaceMatch()
@@ -2267,6 +2270,7 @@ struct WorkbookView: View {
         self.openFindBar()
       case .next, .previous:
         if self.finder.isActive {
+          self.finder.recordSearch()
           self.showMatch(isForward: action == .next)
         } else {
           self.openFindBar(showsMatch: true)
@@ -2304,6 +2308,7 @@ struct WorkbookView: View {
 
   private func closeFindBar() {
     if self.commit() {
+      self.finder.recordSearch()
       self.finder.close()
       self.requestFocus(.grid)
     }
@@ -2344,6 +2349,10 @@ struct WorkbookView: View {
                                      sheets: self.model.workbook.sheets.map(\.id),
                                      isForward: isForward, includesCell: includesCell) {
       self.show(match)
+    } else if !includesCell {
+      #if os(macOS)
+      NSSound.beep()
+      #endif
     }
   }
 
@@ -2411,6 +2420,7 @@ struct WorkbookView: View {
       return
     }
     let replacement = self.finder.replacement
+    self.finder.recordReplacement()
     self.finder.isReplacing = true
     self.perform {
       defer {
