@@ -209,7 +209,7 @@ struct SidebarView: View {
     }
     if isExpanded {
       self.row(.code(.sheetInitializer(sheet.id)), String(localized: "Initializer"),
-               systemImage: "curlybraces", depth: 1) {
+               systemImage: "chevron.left.forwardslash.chevron.right", depth: 1) {
         CodeStatus(model: self.model, part: .sheetInitializer(sheet.id))
       }
       ForEach(sheet.tables) { table in
@@ -244,7 +244,8 @@ struct SidebarView: View {
   @ViewBuilder
   private func row(for code: Code) -> some View {
     let row = self.row(.code(code.id), code.title,
-                       systemImage: code.isLibrary ? "books.vertical" : "curlybraces") {
+                       systemImage: code.isLibrary ? "books.vertical" :
+                         "chevron.left.forwardslash.chevron.right") {
       CodeStatus(model: self.model, part: code.id)
     }
     if code.id == .program(self.model.workbook.initializer.id) {
