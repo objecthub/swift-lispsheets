@@ -50,7 +50,6 @@ struct FindBar: View {
   /// With less space, only the buttons for the matches stay beside the text
   private static let minWidth: CGFloat = 700
 
-  private static let wholeCellImage = "arrow.left.and.line.vertical.and.arrow.right"
   private static let expressionImage = "curlybraces"
 
   /// The index of the match that is selected
@@ -137,7 +136,14 @@ struct FindBar: View {
         .onSubmit {
           self.perform(.next)
         }
-      self.activeOptions
+      if self.finder.options.isRegularExpression {
+        // This is hidden in the menu, but often the reason why something is not found
+        Image(systemName: FindBar.expressionImage)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+          .help("Regular Expression")
+          .accessibilityLabel("Regular Expression")
+      }
       Text(verbatim: self.count)
         .font(.callout.monospacedDigit())
         .foregroundStyle(.secondary)
@@ -248,7 +254,7 @@ struct FindBar: View {
           .tag(CellSearch.Kind.startsWith)
         Text("Full Word")
           .tag(CellSearch.Kind.fullWord)
-        Label("Whole Cell", systemImage: FindBar.wholeCellImage)
+        Text("Whole Cell")
           .tag(CellSearch.Kind.wholeCell)
       }
       .pickerStyle(.inline)
@@ -313,15 +319,13 @@ struct FindBar: View {
     .disabled(self.finder.history.replacements.isEmpty)
   }
 
-  /// A menu item with a symbol for how the text is searched
+  /// A menu item, with a symbol if the text is a regular expression
   private func recentItem(_ title: String,
                           _ search: SearchHistory.Search,
                           action: @escaping () -> Void) -> some View {
     Button(action: action) {
       if search.isRegularExpression {
         Label(title, systemImage: FindBar.expressionImage)
-      } else if search.kind == .wholeCell {
-        Label(title, systemImage: FindBar.wholeCellImage)
       } else {
         Text(verbatim: title)
       }
@@ -332,27 +336,6 @@ struct FindBar: View {
   private static func title(_ text: String, maxLength: Int) -> String {
     let line = text.replacing(/\s+/, with: " ")
     return line.count > maxLength ? line.prefix(maxLength - 1) + "…" : line
-  }
-
-  /// Reminds the user of options that are hidden in the menu, but often are the reason why
-  /// something is not found
-  private var activeOptions: some View {
-    HStack(spacing: 4) {
-      if self.finder.options.kind == .wholeCell {
-        self.activeOption("Whole Cell", FindBar.wholeCellImage)
-      }
-      if self.finder.options.isRegularExpression {
-        self.activeOption("Regular Expression", FindBar.expressionImage)
-      }
-    }
-    .font(.caption)
-    .foregroundStyle(.secondary)
-  }
-
-  private func activeOption(_ title: LocalizedStringKey, _ systemImage: String) -> some View {
-    Image(systemName: systemImage)
-      .help(title)
-      .accessibilityLabel(title)
   }
 
   private func button(_ title: LocalizedStringKey,

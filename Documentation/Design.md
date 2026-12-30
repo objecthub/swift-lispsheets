@@ -658,8 +658,8 @@ that changes while the user goes through the matches is below the bar.
   checkboxes, programs and definitions of tables are not searched.
 - **Options** are in the menu of the magnifying glass: Ignore Case, Wrap Around, one of Contains,
   Starts With, Full Word and Whole Cell, and Regular Expression. "Starts With" is about the start of a
-  word, not of the cell. The bar shows a symbol for Whole Cell and Regular Expression if they are
-  chosen. Accents always make a difference.
+  word, not of the cell. The text field shows a symbol if Regular Expression is on. Accents always
+  make a difference.
 - **Recent searches.** The same menu has the last 15 searches and the last 15 replacements of all
   workbooks. A search gets there when the user goes to a match, replaces something or closes the bar,
   not while typing. It remembers everything that the user has chosen, except for where to search, i.e.
