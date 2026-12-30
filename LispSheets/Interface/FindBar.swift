@@ -288,6 +288,8 @@ struct FindBar: View {
         } label: {
           if search.isRegularExpression {
             Label(FindBar.title(search.text), systemImage: FindBar.expressionImage)
+          } else if search.kind == .wholeCell {
+            Label(FindBar.title(search.text), systemImage: FindBar.wholeCellImage)
           } else {
             Text(verbatim: FindBar.title(search.text))
           }

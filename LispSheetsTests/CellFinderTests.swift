@@ -66,9 +66,12 @@ struct CellFinderTests {
     self.history.add(Search(text: ""))
     #expect(self.history.searches.prefix(2).map(\.text) == ["10", "20"])
     #expect(self.history.searches.count == SearchHistory.maxCount)
-    // Another expression, although the text is the same
-    self.history.add(Search(text: "10", isRegularExpression: true))
-    #expect(self.history.searches.prefix(2).map(\.isRegularExpression) == [true, false])
+    // The same text with other options replaces the old entry
+    let search = Search(text: "20", matchesCase: true, kind: .wholeCell, isRegularExpression: true)
+    self.history.add(search)
+    #expect(self.history.searches.first == search)
+    #expect(self.history.searches.prefix(3).map(\.text) == ["20", "10", "19"])
+    #expect(self.history.searches.count == SearchHistory.maxCount)
     let stored = SearchHistory(defaults: self.defaults)
     #expect(stored.searches == self.history.searches)
     #expect(stored.replacements == self.history.replacements)
@@ -77,20 +80,38 @@ struct CellFinderTests {
     #expect(SearchHistory(defaults: self.defaults).searches.isEmpty)
   }
 
+  @Test func readsOldSearches() {
+    // The first version did not store all options
+    self.defaults.set(Data("""
+      [{"text": "a", "isRegularExpression": true}, {"text": "b", "isRegularExpression": false},
+       {"text": "c", "kind": "unknown"}]
+      """.utf8), forKey: "RecentSearches")
+    #expect(SearchHistory(defaults: self.defaults).searches ==
+              [Search(text: "a", isRegularExpression: true), Search(text: "b"), Search(text: "c")])
+  }
+
   @Test func recordsAndRestoresSearches() {
     let finder = CellFinder(history: self.history)
     finder.text = "a.c"
-    finder.options.isRegularExpression = true
+    finder.options = CellSearch.Options(matchesCase: true, kind: .fullWord,
+                                        isRegularExpression: true)
     finder.recordReplacement()
-    #expect(self.history.searches == [Search(text: "a.c", isRegularExpression: true)])
+    #expect(self.history.searches ==
+              [Search(text: "a.c", matchesCase: true, kind: .fullWord, isRegularExpression: true)])
     #expect(self.history.replacements.isEmpty)
     finder.text = "b"
-    finder.options.isRegularExpression = false
+    finder.options = CellSearch.Options(includesFormulas: true)
+    finder.wrapsAround = false
     finder.replacement = "c"
     finder.recordReplacement()
     #expect(self.history.searches.map(\.text) == ["b", "a.c"])
     #expect(self.history.replacements == ["c"])
     finder.use(self.history.searches[1])
-    #expect(finder.text == "a.c" && finder.options.isRegularExpression)
+    #expect(finder.text == "a.c")
+    // Where to search stays as it is
+    #expect(finder.options == CellSearch.Options(matchesCase: true, kind: .fullWord,
+                                                 isRegularExpression: true,
+                                                 includesFormulas: true))
+    #expect(!finder.wrapsAround)
   }
 }

@@ -661,7 +661,8 @@ that changes while the user goes through the matches is below the bar.
   chosen. Accents always make a difference.
 - **Recent searches.** The same menu has the last 15 searches and the last 15 replacements of all
   workbooks. A search gets there when the user goes to a match, replaces something or closes the bar,
-  not while typing. It remembers whether it is a regular expression.
+  not while typing. It remembers how to find the text, i.e. Ignore Case, the kind of match and
+  Regular Expression, but not where. Searching the same text with other options replaces the old entry.
 - **Where.** What defines where to search is outside of the menu: the button "Formulas", which has the
   symbol ƒ(x), and the selector beside it. The bar searches the visible sheet, the cells that were
   selected when the user chose "Selection", or all sheets. Matches in hidden columns and rows are left

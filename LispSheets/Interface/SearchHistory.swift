@@ -12,8 +12,11 @@ import Observation
 @Observable
 final class SearchHistory {
 
+  /// The text and how it was searched, but not where
   struct Search: Codable, Hashable {
     let text: String
+    var matchesCase = false
+    var kind = CellSearch.Kind.contains
     var isRegularExpression = false
   }
 
@@ -43,7 +46,10 @@ final class SearchHistory {
     guard !search.text.isEmpty, search != self.searches.first else {
       return
     }
-    self.searches = SearchHistory.adding(search, to: self.searches)
+    // With other options, the same text would look the same in the menu
+    self.searches = SearchHistory.adding(search, to: self.searches.filter {
+      $0.text != search.text
+    })
     self.defaults.set(try? JSONEncoder().encode(self.searches), forKey: SearchHistory.searchesKey)
   }
 
@@ -64,5 +70,21 @@ final class SearchHistory {
 
   private static func adding<T: Equatable>(_ new: T, to old: [T]) -> [T] {
     return Array(([new] + old.filter { $0 != new }).prefix(SearchHistory.maxCount))
+  }
+}
+
+extension SearchHistory.Search {
+
+  /// Options that are missing or unknown have their defaults: at first, only the text and
+  /// `isRegularExpression` were stored.
+  init(from decoder: any Decoder) throws {
+    let container = try decoder.container(keyedBy: CodingKeys.self)
+    self.init(
+      text: try container.decode(String.self, forKey: .text),
+      matchesCase: try container.decodeIfPresent(Bool.self, forKey: .matchesCase) ?? false,
+      kind: try container.decodeIfPresent(String.self, forKey: .kind)
+        .flatMap { CellSearch.Kind(rawValue: $0) } ?? .contains,
+      isRegularExpression: try container.decodeIfPresent(
+        Bool.self, forKey: .isRegularExpression) ?? false)
   }
 }

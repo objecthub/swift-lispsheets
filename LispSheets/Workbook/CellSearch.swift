@@ -14,7 +14,7 @@ import Foundation
 nonisolated struct CellSearch: Hashable, Sendable {
 
   /// Which part of a cell has to match
-  nonisolated enum Kind: Hashable, Sendable {
+  nonisolated enum Kind: String, Codable, Sendable {
     case contains
     /// The start of a word, not of the cell
     case startsWith

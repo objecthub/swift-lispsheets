@@ -197,7 +197,8 @@ final class CellFinder {
   func recordSearch() {
     if self.error == nil {
       self.history.add(SearchHistory.Search(
-        text: self.text, isRegularExpression: self.options.isRegularExpression))
+        text: self.text, matchesCase: self.options.matchesCase, kind: self.options.kind,
+        isRegularExpression: self.options.isRegularExpression))
     }
   }
 
@@ -206,8 +207,11 @@ final class CellFinder {
     self.history.add(replacement: self.replacement)
   }
 
+  /// Searches the text as before. Where to search stays as it is.
   func use(_ search: SearchHistory.Search) {
     self.text = search.text
+    self.options.matchesCase = search.matchesCase
+    self.options.kind = search.kind
     self.options.isRegularExpression = search.isRegularExpression
   }
 
