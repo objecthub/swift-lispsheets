@@ -58,6 +58,7 @@
 
     ;; Returns the identifiers of the cells of a range that contain `text`, or that show it. The
     ;; options are symbols. A formula depends on the whole range, like with `range-values`.
+    ;; `find-cells` reports circular references, whose errors `compute-cells` hides.
     (define (range-find sheet range text . options)
       (apply range-ref (search-range sheet range))
       (compute-cells (pending-range-cells sheet range))

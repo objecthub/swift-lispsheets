@@ -633,10 +633,10 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     guard let search = try self.search(text, options) else {
       return .null
     }
-    if let pos = area.sheet.pendingCells.first(where: { area.contains($0) }) {
-      // All others have a result now
-      throw self.failure("circular reference: $0 needs the result of this search",
-                         .makeString(pos.description))
+    // `range-find` ignores the errors of the formulas, but not this one
+    guard try !self.engine().computing.isCircular else {
+      throw self.failure("circular reference: the cells that are searched need the result of " +
+                           "this formula")
     }
     var states: [CellPosition: CellState] = [:]
     let cells = document[sheet: area.sheet.id]?.cells ?? [:]

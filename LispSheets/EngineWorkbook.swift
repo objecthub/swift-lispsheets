@@ -89,6 +89,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The program that is running and that may write
   private(set) var writingRun: WorkbookRun? = nil
 
+  /// The formulas that are being computed
+  var computing = FormulaStack()
+
   /// The document when the running job started, whose cells the engine has. Nil if no job runs, so
   /// that there is no second copy of the document when the user edits it.
   var document: Workbook?
@@ -362,6 +365,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     guard !job.isCancelled else {
       return stopped
     }
+    self.computing.removeAll()
     self.scope = ProgramScope(sheet?.id)
     defer {
       self.scope = nil
@@ -486,6 +490,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     let run = WorkbookRun(workbook, engine: self)
     var sheet = sheet
     self.hooks.save()
+    self.computing.removeAll()
     self.writingRun = run
     self.scope = scope
     var error: RuntimeError? = nil

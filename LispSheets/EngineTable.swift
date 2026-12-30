@@ -271,6 +271,7 @@ nonisolated final class TableLoader {
     }
     while true {
       self.needed = nil
+      self.workbook.computing.removeAll()
       let result = evaluate()
       guard let table = self.needed else {
         return result

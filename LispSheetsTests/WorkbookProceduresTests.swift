@@ -247,6 +247,29 @@ struct WorkbookProceduresTests {
     #expect(try self.input("A1", model) == "x")
   }
 
+  /// All formulas of a circle have to show an error, whichever is computed first.
+  @Test(arguments: [
+    ["A1": "@=(length (range-find #f \"B*\" \"x\"))",
+     "B1": "@=(length (range-find #f \"A*\" \"x\"))"],
+    ["A1": "@=(length (range-find #f \"B*\" \"x\"))", "B1": "=A1 + 1"],
+    ["A1": "=B1 + 1", "B1": "@=(length (range-find #f \"A*\" \"x\"))"],
+    ["A1": "@=(length (range-find #f \"B*\" \"x\"))", "B1": "=C1", "C1": "=A1"]
+  ])
+  func searchesReportCircularReferences(_ cells: [String: String]) async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(cells))
+    for name in cells.keys {
+      let state = model.state(of: try self.position(name), sheet: model.workbook.sheets[0].id)
+      #expect(state?.error?.contains("circular reference") == true, "\(name)")
+    }
+  }
+
+  /// A circle in the cells that are searched is an error like others.
+  @Test func searchesFindOtherCircularReferences() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(
+      ["A1": "@=(length (range-find #f \"B*\" \"#ERROR\"))", "B1": "=B2", "B2": "=B1"]))
+    #expect(try self.text("A1", model) == "2")
+  }
+
   @Test(arguments: [
     "(range-find #f \"foo\" \"x\")", "(range-find #f \"A1\" 1)",
     "(range-find #f \"A1\" \"x\" 'fuzzy)", "(range-find #f \"A1\" \"(\" 'regular-expression)",

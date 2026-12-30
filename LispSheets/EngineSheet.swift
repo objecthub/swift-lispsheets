@@ -9,6 +9,47 @@ import LispKitCS
 import TabularData
 
 ///
+/// The cells whose formulas are being computed; each one is needed by the one before. Code that goes
+/// on after an error, such as `range-find`, sees here that it is part of a circular reference.
+/// LispKitCS only tells this with an error.
+///
+nonisolated struct FormulaStack {
+  private var cells: [(sheet: SheetID, position: CellPosition, isCircular: Bool)] = []
+
+  /// Does a formula that the innermost one needs, directly or indirectly, need its result?
+  var isCircular: Bool {
+    return self.cells.last?.isCircular ?? false
+  }
+
+  /// Has to be called when a formula is computed because the innermost one needs it. If it is already
+  /// being computed, LispKitCS throws an error instead.
+  mutating func begin(_ pos: CellPosition, of sheet: SheetID) {
+    if let start = self.index(of: pos, sheet) {
+      for index in start..<self.cells.count {
+        self.cells[index].isCircular = true
+      }
+    } else {
+      self.cells.append((sheet, pos, false))
+    }
+  }
+
+  mutating func end(_ pos: CellPosition, of sheet: SheetID) {
+    if let index = self.index(of: pos, sheet) {
+      self.cells.removeSubrange(index...)
+    }
+  }
+
+  /// Forgets all formulas. An evaluation that was stopped does not end them.
+  mutating func removeAll() {
+    self.cells.removeAll()
+  }
+
+  private func index(of pos: CellPosition, _ sheet: SheetID) -> Int? {
+    return self.cells.firstIndex { $0.sheet == sheet && $0.position == pos }
+  }
+}
+
+///
 /// A sheet as the interpreter sees it: a grid of LispKit values and formulas, together with
 /// the environment in which its code runs. `EngineWorkbook` creates it from the sheet of the
 /// document and keeps the two in step.
@@ -95,6 +136,7 @@ nonisolated final class EngineSheet: CSSheet {
           throw self.workbook.loader.waitingError
         }
         run?.beginFormula(at: pos, of: self.id)
+        self.workbook.computing.begin(pos, of: self.id)
         return .pending(formula)
       case .formula(_, .some(let result)):
         if let error = result.error {
@@ -129,11 +171,12 @@ nonisolated final class EngineSheet: CSSheet {
   }
 
   override func computed(_ result: CSFormulaResult, column: Int, row: Int) {
+    let pos = CellPosition(column: column, row: row)
+    self.workbook.computing.end(pos, of: self.id)
     guard !self.workbook.loader.isWaiting else {
       // The formula is computed again when the table is loaded
       return
     }
-    let pos = CellPosition(column: column, row: row)
     self.workbook.writingRun?.endFormula(at: pos, of: self.id)
     if case .some(.formula(let formula, _)) = self.contents[pos] {
       self.contents[pos] = .formula(formula, result)
@@ -261,7 +304,8 @@ nonisolated final class EngineSheet: CSSheet {
   func compute(_ pos: CellPosition, _ job: EvaluationJob? = nil) {
     if case .some(.formula(let formula, .none)) = self.contents[pos] {
       _ = self.workbook.loader.evaluate(job) {
-        self.cs.evaluate(formula, sheet: self, column: pos.column, row: pos.row)
+        self.workbook.computing.begin(pos, of: self.id)
+        return self.cs.evaluate(formula, sheet: self, column: pos.column, row: pos.row)
       }
     }
   }
