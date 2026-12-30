@@ -197,7 +197,7 @@ final class CellFinder {
   private var currentSearch: SearchHistory.Search {
     return SearchHistory.Search(
       text: self.text, matchesCase: self.options.matchesCase, kind: self.options.kind,
-      isRegularExpression: self.options.isRegularExpression)
+      isRegularExpression: self.options.isRegularExpression, wrapsAround: self.wrapsAround)
   }
 
   /// Remembers the search when the user does something with it, not while typing.
@@ -221,6 +221,7 @@ final class CellFinder {
     self.options.matchesCase = search.matchesCase
     self.options.kind = search.kind
     self.options.isRegularExpression = search.isRegularExpression
+    self.wrapsAround = search.wrapsAround
   }
 
   /// Searches the text as before, and gets ready to replace it.

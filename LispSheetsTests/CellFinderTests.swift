@@ -133,19 +133,64 @@ struct CellFinderTests {
     finder.replacement = "c"
     finder.recordReplacement()
     #expect(self.history.searches.map(\.text) == ["b", "a.c"])
-    #expect(self.history.replacements.first == Replacement(search: Search(text: "b"), text: "c"))
+    #expect(self.history.replacements.first ==
+              Replacement(search: Search(text: "b", wrapsAround: false), text: "c"))
     finder.use(self.history.searches[1])
     #expect(finder.text == "a.c")
     // Where to search stays as it is
     #expect(finder.options == CellSearch.Options(matchesCase: true, kind: .fullWord,
                                                  isRegularExpression: true,
                                                  includesFormulas: true))
-    #expect(!finder.wrapsAround)
+    #expect(finder.wrapsAround)
     // This also restores what was searched
     #expect(!finder.showsReplace)
     finder.use(self.history.replacements[0])
     #expect(finder.text == "b" && finder.replacement == "c" && finder.showsReplace)
     #expect(finder.options == CellSearch.Options(includesFormulas: true))
+    #expect(!finder.wrapsAround)
+  }
+
+  /// Everything that the user can choose in the bar belongs to the history, except for the button
+  /// for formulas and the sheet selector.
+  @Test(arguments: [CellSearch.Kind.startsWith, .fullWord, .wholeCell])
+  func storesEverythingButWhereToSearch(_ kind: CellSearch.Kind) {
+    let old = CellFinder(history: self.history)
+    old.text = "a.c"
+    old.replacement = "$0"
+    old.options = CellSearch.Options(matchesCase: true, kind: kind, isRegularExpression: true,
+                                     includesFormulas: true)
+    old.wrapsAround = false
+    old.setScope(.allSheets, sheet: nil, selection: nil)
+    old.recordReplacement()
+    // As after starting the app again
+    let stored = SearchHistory(defaults: self.defaults)
+    #expect(stored.searches.count == 1 && stored.replacements.count == 1)
+    var expected = old.options
+    expected.includesFormulas = false
+    for usesReplacement in [false, true] {
+      let new = CellFinder(history: stored)
+      if usesReplacement {
+        new.use(stored.replacements[0])
+      } else {
+        new.use(stored.searches[0])
+      }
+      #expect(new.text == old.text)
+      #expect(new.options == expected)
+      #expect(new.wrapsAround == old.wrapsAround)
+      #expect(new.replacement == (usesReplacement ? old.replacement : ""))
+      #expect(new.showsReplace == usesReplacement)
+      #expect(new.scope == .sheet)
+    }
+  }
+
+  @Test func readsPairsWithoutAllOptions() {
+    self.defaults.set(Data("""
+      [{"search": {"text": "a", "matchesCase": true, "kind": "fullWord",
+                   "isRegularExpression": false}, "text": "b"}]
+      """.utf8), forKey: "RecentReplacementPairs")
+    let search = Search(text: "a", matchesCase: true, kind: .fullWord, wrapsAround: true)
+    #expect(SearchHistory(defaults: self.defaults).replacements ==
+              [Replacement(search: search, text: "b")])
   }
 
   #if os(macOS)

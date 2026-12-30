@@ -12,12 +12,14 @@ import Observation
 @Observable
 final class SearchHistory {
 
-  /// The text and how it was searched, but not where
+  /// The text and all options of the menu. Only where to search is not part of it, i.e. the button
+  /// for formulas and the sheet selector.
   struct Search: Codable, Hashable {
     let text: String
     var matchesCase = false
     var kind = CellSearch.Kind.contains
     var isRegularExpression = false
+    var wrapsAround = true
   }
 
   /// What was searched, and what it was replaced with, which can be empty
@@ -107,6 +109,7 @@ extension SearchHistory.Search {
       kind: try container.decodeIfPresent(String.self, forKey: .kind)
         .flatMap { CellSearch.Kind(rawValue: $0) } ?? .contains,
       isRegularExpression: try container.decodeIfPresent(
-        Bool.self, forKey: .isRegularExpression) ?? false)
+        Bool.self, forKey: .isRegularExpression) ?? false,
+      wrapsAround: try container.decodeIfPresent(Bool.self, forKey: .wrapsAround) ?? true)
   }
 }
