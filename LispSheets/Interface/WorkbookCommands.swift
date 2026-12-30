@@ -12,6 +12,8 @@ import SwiftUI
 ///
 struct WorkbookMenu {
   var perform: ((WorkbookAction) -> Void)? = nil
+  /// Is the user typing a formula? Then, only sheets can be added.
+  var isTypingFormula = false
   /// Is a sheet visible that can get an image or a button?
   var canInsertIntoCells = false
   var goBack: (() -> Void)? = nil
@@ -34,7 +36,8 @@ struct InsertCommands: Commands {
 
   var body: some Commands {
     CommandMenu("Insert") {
-      WorkbookInsertButtons(canInsertIntoCells: self.menu?.canInsertIntoCells ?? false) { action in
+      WorkbookInsertButtons(isTypingFormula: self.menu?.isTypingFormula ?? false,
+                            canInsertIntoCells: self.menu?.canInsertIntoCells ?? false) { action in
         self.menu?.perform?(action)
       }
       .disabled(self.menu?.perform == nil)
@@ -46,6 +49,8 @@ struct InsertCommands: Commands {
 /// The items of the menu Insert, which is in the menu bar and in the toolbar
 ///
 struct WorkbookInsertButtons: View {
+  /// Is the user typing a formula? It stays open while a sheet is added.
+  let isTypingFormula: Bool
   let canInsertIntoCells: Bool
   let perform: (WorkbookAction) -> Void
 
@@ -54,6 +59,14 @@ struct WorkbookInsertButtons: View {
       self.perform(.addSheet)
     }
     Divider()
+    Group {
+      self.otherItems
+    }
+    .disabled(self.isTypingFormula)
+  }
+
+  @ViewBuilder
+  private var otherItems: some View {
     Button("Table from File…") {
       self.perform(.importTable())
     }

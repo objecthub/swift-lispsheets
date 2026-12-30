@@ -277,6 +277,11 @@ nonisolated enum CodeName {
       }
   }
 
+  /// The symbol in LispKit syntax. Names that could mean something else are within bars.
+  static func symbol(_ name: String) -> String {
+    return self.isPlainSymbol(name) ? name : self.barred(name)
+  }
+
   /// The symbol in LispKit syntax, within bars
   fileprivate static func barred(_ name: String) -> String {
     return "|" + name.replacing("\\", with: "\\\\").replacing("|", with: "\\|") + "|"

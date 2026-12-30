@@ -29,6 +29,23 @@ struct FormulaTextView: UIViewRepresentable {
   /// Do the arrow keys end the input and move to other cells?
   let arrowsEndInput: () -> Bool
 
+  /// Do the arrow keys choose the cells of a reference?
+  let arrowsChooseCells: () -> Bool
+
+  /// Where the cursor is, or has to be after the text was changed
+  let cursor: () -> NSRange
+  /// Called with true if the cursor has moved because of typing
+  let cursorMoved: (NSRange, Bool) -> Void
+
+  /// Was a reference inserted before the cursor, so that an operator needs a space?
+  let isAfterReference: () -> Bool
+  let references: () -> [FormulaText.Reference]
+
+  /// Handles an arrow key that chooses cells, with true for the Shift key
+  let choose: (Int, Int, Bool) -> Void
+  let toggleDollars: () -> Void
+  let toggleArrows: () -> Void
+
   let change: (String) -> Void
 
   /// Ends the input and moves by a number of columns and rows. Returns false if the input is not
@@ -71,6 +88,7 @@ struct FormulaTextView: UIViewRepresentable {
     // focus away
     view.isEditable = self.isEditable || self.isActive
     context.coordinator.updateText(of: view)
+    context.coordinator.updateColors(of: view)
     if self.isActive && !view.isFirstResponder {
       view.becomeFirstResponder()
     } else if !self.isActive && view.isFirstResponder {
@@ -92,6 +110,8 @@ struct FormulaTextView: UIViewRepresentable {
 
   final class Coordinator: NSObject, UITextViewDelegate {
     var parent: FormulaTextView
+    /// Is the text or the selection changed by the app rather than by the user?
+    private var isUpdating = false
 
     init(_ parent: FormulaTextView) {
       self.parent = parent
@@ -104,14 +124,41 @@ struct FormulaTextView: UIViewRepresentable {
       guard view.text != text && view.markedTextRange == nil else {
         return
       }
+      self.isUpdating = true
       view.text = text
+      self.isUpdating = false
       self.updateSelection(of: view)
+    }
+
+    func updateColors(of view: UITextView) {
+      guard view.markedTextRange == nil else {
+        return
+      }
+      let storage = view.textStorage
+      let all = NSRange(location: 0, length: storage.length)
+      storage.beginEditing()
+      storage.addAttribute(.foregroundColor, value: UIColor.label, range: all)
+      for reference in self.parent.references() where reference.range.upperBound <= all.length {
+        storage.addAttribute(.foregroundColor,
+                             value: ReferenceColors.platformColor(reference.color),
+                             range: reference.range)
+      }
+      storage.endEditing()
+      view.typingAttributes[.foregroundColor] = UIColor.label
     }
 
     private func updateSelection(of view: UITextView) {
       let length = (view.text as NSString).length
-      view.selectedRange = self.parent.isBrowsing() ? NSRange(location: 0, length: length)
-                                                    : NSRange(location: length, length: 0)
+      let cursor = self.parent.cursor()
+      self.isUpdating = true
+      if self.parent.isBrowsing() {
+        view.selectedRange = NSRange(location: 0, length: length)
+      } else if self.parent.isActive && cursor.upperBound <= length {
+        view.selectedRange = cursor
+      } else {
+        view.selectedRange = NSRange(location: length, length: 0)
+      }
+      self.isUpdating = false
     }
 
     func commit(_ view: UITextView, _ columns: Int, _ rows: Int) {
@@ -121,7 +168,12 @@ struct FormulaTextView: UIViewRepresentable {
       }
     }
 
-    func move(_ view: UITextView, _ columns: Int, _ rows: Int) {
+    func move(_ view: UITextView, _ columns: Int, _ rows: Int, _ extends: Bool) {
+      if self.parent.arrowsChooseCells() {
+        self.parent.choose(columns, rows, extends)
+        self.updateText(of: view)
+        return
+      }
       if self.parent.arrowsEndInput() {
         self.commit(view, columns, rows)
         return
@@ -138,11 +190,26 @@ struct FormulaTextView: UIViewRepresentable {
         self.commit(view, 0, 1)
         return false
       }
+      if FormulaText.needsSpaces(text) && self.parent.isAfterReference() {
+        // Without a space, an operator after a reference would be a part of a name
+        view.insertText(" " + text)
+        return false
+      }
       return true
     }
 
     func textViewDidChange(_ view: UITextView) {
       self.parent.change(view.text)
+      self.parent.cursorMoved(view.selectedRange, true)
+      self.updateColors(of: view)
+    }
+
+    func textViewDidChangeSelection(_ view: UITextView) {
+      // While a key changes the text, the input still has the old one
+      if !self.isUpdating && view.isFirstResponder && !self.parent.isBrowsing() &&
+          view.text == self.parent.text() {
+        self.parent.cursorMoved(view.selectedRange, false)
+      }
     }
 
     func textViewDidBeginEditing(_ view: UITextView) {
@@ -166,11 +233,17 @@ struct FormulaTextView: UIViewRepresentable {
 
     override var keyCommands: [UIKeyCommand]? {
       var keys: [(String, UIKeyModifierFlags)] = [
-        (UIKeyCommand.inputEscape, []), ("\t", []), ("\t", .shift),
+        (UIKeyCommand.inputEscape, []), ("\t", []), ("\t", .shift), (UIKeyCommand.f2, []),
+        (UIKeyCommand.f4, []),
       ]
-      if let parent = self.coordinator?.parent, parent.isBrowsing() || parent.arrowsEndInput() {
-        keys += [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow,
-                 UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow].map { ($0, []) }
+      let arrows = [UIKeyCommand.inputUpArrow, UIKeyCommand.inputDownArrow,
+                    UIKeyCommand.inputLeftArrow, UIKeyCommand.inputRightArrow]
+      if let parent = self.coordinator?.parent {
+        if parent.arrowsChooseCells() {
+          keys += arrows.map { ($0, []) } + arrows.map { ($0, .shift) }
+        } else if parent.isBrowsing() || parent.arrowsEndInput() {
+          keys += arrows.map { ($0, []) }
+        }
       }
       return keys.map { input, modifiers in
         let command = UIKeyCommand(input: input, modifierFlags: modifiers,
@@ -184,19 +257,25 @@ struct FormulaTextView: UIViewRepresentable {
       guard let coordinator = self.coordinator else {
         return
       }
+      let extends = command.modifierFlags.contains(.shift)
       switch command.input {
         case UIKeyCommand.inputEscape:
           coordinator.parent.cancel()
         case "\t":
           coordinator.commit(self, command.modifierFlags.contains(.shift) ? -1 : 1, 0)
+        case UIKeyCommand.f2:
+          coordinator.parent.toggleArrows()
+        case UIKeyCommand.f4:
+          coordinator.parent.toggleDollars()
+          coordinator.updateText(of: self)
         case UIKeyCommand.inputUpArrow:
-          coordinator.move(self, 0, -1)
+          coordinator.move(self, 0, -1, extends)
         case UIKeyCommand.inputDownArrow:
-          coordinator.move(self, 0, 1)
+          coordinator.move(self, 0, 1, extends)
         case UIKeyCommand.inputLeftArrow:
-          coordinator.move(self, -1, 0)
+          coordinator.move(self, -1, 0, extends)
         case UIKeyCommand.inputRightArrow:
-          coordinator.move(self, 1, 0)
+          coordinator.move(self, 1, 0, extends)
         default:
           break
       }

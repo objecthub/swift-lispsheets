@@ -45,6 +45,9 @@ struct SidebarView: View {
   /// The identity of the selected asset. The main view then still shows `item`.
   @Binding var assetID: String?
   let isEditable: Bool
+  /// Is the user typing a formula? The user can still choose and add sheets for it. Everything that
+  /// would have to finish it first is disabled.
+  let isTypingFormula: Bool
   @FocusState.Binding var focus: WorkbookView.Field?
 
   /// Called when the user selects something else for the main view, and with true if this was a
@@ -87,6 +90,11 @@ struct SidebarView: View {
     }
   }
 
+  /// Can the user change the workbook now?
+  private var canChange: Bool {
+    return self.isEditable && !self.isTypingFormula
+  }
+
   private var sheets: [Sheet] {
     return self.model.workbook.sheets.map { sheet in
       Sheet(id: sheet.id, name: sheet.name, tables: sheet.tables.map {
@@ -114,7 +122,10 @@ struct SidebarView: View {
               self.perform(.addSheet)
             }
             Divider()
-            self.tableButtons(nil)
+            Group {
+              self.tableButtons(nil)
+            }
+            .disabled(self.isTypingFormula)
           }
           .disabled(!self.isEditable)
           ForEach(sheets) { sheet in
@@ -128,17 +139,18 @@ struct SidebarView: View {
               self.perform(.addLibrary)
             }
           }
-          .disabled(!self.isEditable)
+          .disabled(!self.canChange)
           ForEach(programs) { code in
             self.row(for: code)
           }
-          AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
+          AssetsView(model: self.model, isEditable: self.canChange, selectedID: self.$assetID,
                      visibleID: self.item?.assetID, keys: self.keys, leave: {
             self.assetID = nil
             if let last = self.items(self.sheets, self.programs).last {
               self.open(last, false)
             }
           }, commit: self.commit, focus: self.$focus)
+            .disabled(self.isTypingFormula)
         }
         .focusable()
         .focusEffectDisabled()
@@ -193,7 +205,7 @@ struct SidebarView: View {
           self.perform(.deleteSheet(sheet.id))
         }
       }
-      .disabled(!self.isEditable)
+      .disabled(!self.canChange)
     }
     if isExpanded {
       self.row(.code(.sheetInitializer(sheet.id)), String(localized: "Initializer"),
@@ -223,7 +235,7 @@ struct SidebarView: View {
               }
             }
           }
-          .disabled(!self.isEditable)
+          .disabled(!self.canChange)
         }
       }
     }
@@ -253,7 +265,7 @@ struct SidebarView: View {
             self.perform(.deleteCode(code.id))
           }
         }
-        .disabled(!self.isEditable)
+        .disabled(!self.canChange)
       }
     }
   }
@@ -276,8 +288,9 @@ struct SidebarView: View {
       ItemNameField(name: title, hasExtension: false, isSelected: true, focus: self.$focus) {
         self.finishRenaming(item, title, $0)
       }, status: status)
+    .disabled(self.isTypingFormula && !item.isSheet)
     .modifier(SidebarDragging(item: item, model: self.model, drag: self.drag,
-                              isEnabled: self.isEditable && !isRenamed,
+                              isEnabled: self.canChange && !isRenamed,
                               lastRow: { self.lastRow(of: $0) }, move: { item, index in
       self.perform(.move(item, index))
     }))
@@ -359,7 +372,7 @@ struct SidebarView: View {
   private func handle(_ key: KeyEquivalent, _ sheets: [Sheet],
                       _ programs: [Code]) -> KeyPress.Result {
     // The text field for a name needs the keys
-    guard self.renamedItem == nil else {
+    guard self.renamedItem == nil && !self.isTypingFormula else {
       return .ignored
     }
     guard self.assetID == nil else {
@@ -479,6 +492,8 @@ struct SidebarRow<Status: View>: View {
   let nameField: ItemNameField?
   let status: Status
 
+  @Environment(\.isEnabled) private var isEnabled
+
   init(title: String,
        systemImage: String,
        depth: Int,
@@ -524,6 +539,7 @@ struct SidebarRow<Status: View>: View {
       }
     }
     .padding(.leading, CGFloat(self.depth) * SidebarMetrics.indentation)
+    .opacity(self.isEnabled ? 1 : SidebarMetrics.disabledOpacity)
     .background(self.background, in: .rect(cornerRadius: 6))
   }
 
@@ -703,6 +719,8 @@ enum SidebarMetrics {
   static let spacing: CGFloat = 6
   static let indentation: CGFloat = 16
   static let padding: CGFloat = 5
+  /// How visible rows are that cannot be used now
+  static let disabledOpacity = 0.4
 }
 
 ///

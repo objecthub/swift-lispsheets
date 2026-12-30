@@ -16,6 +16,13 @@ nonisolated enum WorkbookItem: Hashable, Sendable {
   /// An asset with text, by its identity (see `AssetNode`)
   case asset(String)
 
+  var isSheet: Bool {
+    if case .sheet = self {
+      return true
+    }
+    return false
+  }
+
   var assetID: String? {
     if case .asset(let id) = self {
       return id
