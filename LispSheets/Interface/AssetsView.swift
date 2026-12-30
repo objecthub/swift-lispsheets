@@ -36,7 +36,9 @@ struct AssetsView: View {
   let commit: () -> Void
 
   @FocusState.Binding var focus: WorkbookView.Field?
-  #if os(iOS)
+  #if os(macOS)
+  @Environment(\.isEnabled) private var isEnabled
+  #else
   @Environment(\.horizontalSizeClass) private var sizeClass
   #endif
   /// The folders whose content is visible
@@ -95,6 +97,7 @@ struct AssetsView: View {
         self.importFiles(result)
       }
       self.list(assets)
+        .opacity(self.isEnabled ? 1 : SidebarMetrics.disabledOpacity)
         // Two importers on the same view would hide each other
         .fileImporter(isPresented: self.$commands.importsReplacement,
                       allowedContentTypes: [.item]) { result in

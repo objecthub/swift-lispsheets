@@ -40,6 +40,9 @@ struct ConsoleView: View {
   /// The sheet in which expressions run; nil if there is none
   let sheet: SheetID?
   let isEditable: Bool
+  /// Is the user typing a formula? Expressions can run, but showing the place of an error would
+  /// have to finish it first.
+  let isTypingFormula: Bool
   @FocusState.Binding var focus: WorkbookView.Field?
   let open: (WorkbookProblems.Source) -> Void
   /// Returns false if the expression cannot run now. It then stays in its field.
@@ -63,6 +66,7 @@ struct ConsoleView: View {
           self.inputField
         case .errors:
           ProblemList(problems: self.model.problems, open: self.open)
+            .disabled(self.isTypingFormula)
       }
     }
     .background(Color(nsColor: .textBackgroundColor))

@@ -38,6 +38,10 @@ struct SheetGrid: View {
 
   let isEditable: Bool
 
+  /// Is the user typing a formula into a cell of any sheet? Everything that would have to finish it
+  /// first is disabled, except for selecting cells.
+  let isTypingFormula: Bool
+
   /// Called when the user selects cells, and with true if the user wants to edit the active one
   let select: (GridSelection, Bool) -> Void
 
@@ -299,6 +303,11 @@ struct SheetGrid: View {
     return self.formula?.isInserting ?? false
   }
 
+  /// Can the user change the sheet and its cells now?
+  private var canChange: Bool {
+    return self.isEditable && !self.isTypingFormula
+  }
+
   /// What the user extends with the Shift key or by dragging a handle: the selected cells, or those
   /// of the reference that was inserted last. Nil if there is no such reference yet.
   private var extensibleSelection: GridSelection? {
@@ -374,6 +383,15 @@ struct SheetGrid: View {
                 .strokeBorder(.tint, lineWidth: 2)
                 .allowsHitTesting(false)
             }
+            #if os(macOS)
+            .overlay {
+              if let resume = editor.resume {
+                Color.clear
+                  .contentShape(Rectangle())
+                  .onTapGesture(perform: resume)
+              }
+            }
+            #endif
             .offset(x: origin.x - start.x + layout.offset, y: origin.y - start.y)
         }
       }
@@ -455,6 +473,7 @@ struct SheetGrid: View {
         }
         if self.isEditable && columns.upperBound == axis.lastVisible {
           self.addButton(.columns)
+            .disabled(self.isTypingFormula)
             .offset(x: axis.length - start)
         }
         ForEach(axis.hidden.outside(in: columns), id: \.self) { column in
@@ -506,6 +525,7 @@ struct SheetGrid: View {
         }
         if self.isEditable && rows.upperBound == axis.lastVisible {
           self.addButton(.rows)
+            .disabled(self.isTypingFormula)
             .offset(y: axis.length - start)
         }
         ForEach(axis.hidden.outside(in: rows), id: \.self) { row in
@@ -582,42 +602,45 @@ struct SheetGrid: View {
         let target = self.isSelected(selection) ? self.selection : selection
         self.menu(for: target)
         if self.isEditable {
-          Divider()
-          ForEach(target.changes, id: \.change) { item in
-            Button(item.title, role: item.change.isInsertion ? nil : .destructive) {
-              self.change(item.change, target.inserted(by: item.change))
-            }
-            // Something has to remain, and the size of a sheet has a limit
-            .disabled(!self.sheet.layout.permits(item.change))
-          }
-          if let column = selection.columns?.lowerBound, selection.kind == .columns {
+          Group {
             Divider()
-            self.sortMenu(for: column, self.selection)
-          }
-          Divider()
-          if let indices = target.indices {
-            Button("Hide \(GridSelection.title(target.kind, indices))") {
-              self.setHidden(target.kind, indices, true)
+            ForEach(target.changes, id: \.change) { item in
+              Button(item.title, role: item.change.isInsertion ? nil : .destructive) {
+                self.change(item.change, target.inserted(by: item.change))
+              }
+              // Something has to remain, and the size of a sheet has a limit
+              .disabled(!self.sheet.layout.permits(item.change))
             }
-            .disabled(!self.canHide(target.kind, indices))
-          }
-          ForEach(self.unhideItems(target), id: \.self) { item in
-            Button(item.title) {
-              self.setHidden(target.kind, item.indices, false)
+            if let column = selection.columns?.lowerBound, selection.kind == .columns {
+              Divider()
+              self.sortMenu(for: column, self.selection)
+            }
+            Divider()
+            if let indices = target.indices {
+              Button("Hide \(GridSelection.title(target.kind, indices))") {
+                self.setHidden(target.kind, indices, true)
+              }
+              .disabled(!self.canHide(target.kind, indices))
+            }
+            ForEach(self.unhideItems(target), id: \.self) { item in
+              Button(item.title) {
+                self.setHidden(target.kind, item.indices, false)
+              }
+            }
+            Divider()
+            let frozen = self.frozenCount(selection.kind)
+            if freeze.count != frozen {
+              Button(freeze.title) {
+                self.freeze(selection.kind, freeze.count)
+              }
+            }
+            if frozen > 0 {
+              Button(unfreeze) {
+                self.freeze(selection.kind, 0)
+              }
             }
           }
-          Divider()
-          let frozen = self.frozenCount(selection.kind)
-          if freeze.count != frozen {
-            Button(freeze.title) {
-              self.freeze(selection.kind, freeze.count)
-            }
-          }
-          if frozen > 0 {
-            Button(unfreeze) {
-              self.freeze(selection.kind, 0)
-            }
-          }
+          .disabled(self.isTypingFormula)
         }
       }
   }
@@ -638,7 +661,8 @@ struct SheetGrid: View {
   /// `sortColumn` is the column to which the commands for sorting belong.
   private func menu(for selection: GridSelection, sortColumn: Int? = nil) -> CellMenu {
     let selection = selection.adjusted(to: self.mergedAreas)
-    return CellMenu(isEditable: self.isEditable, hasCut: self.model.cut != nil,
+    return CellMenu(isEditable: self.isEditable, isTypingFormula: self.isTypingFormula,
+                    hasCut: self.model.cut != nil,
                     mergeDirections: selection.mergeDirections,
                     canUnmerge: selection.canUnmerge(self.mergedAreas),
                     canFill: !selection.isSingleCell,
@@ -754,12 +778,12 @@ struct SheetGrid: View {
         }
       }
       .help(title)
-      .allowsHitTesting(self.isEditable)
+      .allowsHitTesting(self.canChange)
       .accessibilityElement()
       .accessibilityLabel(title)
       .accessibilityAddTraits(.isButton)
       .accessibilityAction {
-        if self.isEditable {
+        if self.canChange {
           self.setHidden(kind, range, false)
         }
       }
@@ -1087,7 +1111,7 @@ struct SheetGrid: View {
   private func canMove(_ header: GridSelection) -> Bool {
     let layout = self.sheet.layout
     let count = header.kind == .columns ? layout.columnCount : layout.rowCount
-    return self.isEditable && !self.isInserting && self.isSelected(header) &&
+    return self.canChange && !self.isInserting && self.isSelected(header) &&
       self.selection.indices.map { $0.count < count && $0.upperBound < count } ?? false
   }
 
@@ -1097,7 +1121,7 @@ struct SheetGrid: View {
     let selection = self.isSelected(header) ? self.selection : header
     let geometry = GridGeometry(self.sheet.value)
     let axis = header.kind == .columns ? geometry.columns : geometry.rows
-    guard self.isEditable, let indices = selection.indices, indices.upperBound < axis.count,
+    guard self.canChange, let indices = selection.indices, indices.upperBound < axis.count,
           let target = axis.target(moving: indices, forward: forward) else {
       return nil
     }
@@ -1458,7 +1482,9 @@ struct SheetGrid: View {
     let pos = self.position(at: location, kind, viewport)
     if SheetGrid.isExtending, let start = self.extensibleSelection?.start {
       self.select(GridSelection(start, kind).extended(to: pos), false)
-    } else if self.isInserting || kind == .cells && SheetGrid.isSelectingControls {
+    } else if self.isInserting || kind == .cells &&
+                (self.isTypingFormula || SheetGrid.isSelectingControls) {
+      // While the user is typing a formula, buttons and checkboxes are normal cells
       self.select(GridSelection(pos, kind), false)
     } else if kind == .cells && self.useControl(at: pos, location, viewport) {
       return
@@ -1562,7 +1588,8 @@ struct SheetGrid: View {
       let pos = viewport.position(atContent: drag.startLocation)
       let button = self.mergedAreas[pos]?.first ?? pos
       let isClick = hypot(drag.translation.width, drag.translation.height) < 3 &&
-        !SheetGrid.isExtending && !SheetGrid.isSelectingControls && !self.isInserting
+        !SheetGrid.isExtending && !SheetGrid.isSelectingControls && !self.isInserting &&
+        !self.isTypingFormula
       held = isClick && self.buttonStatus(at: button) == .ready ? button : nil
     }
   }
@@ -1570,7 +1597,7 @@ struct SheetGrid: View {
   /// Holding a finger on a button or checkbox selects its cell.
   private func holding(_ viewport: GridViewport) -> HoldGesture {
     return HoldGesture { location in
-      guard !self.isInserting else {
+      guard !self.isInserting && !self.isTypingFormula else {
         return
       }
       let pos = viewport.position(atContent: location)
@@ -1837,7 +1864,7 @@ struct SheetGrid: View {
     .gesture(self.holding(viewport))
     #endif
     .onDrop(of: CellDrop.types,
-            delegate: CellDrop(viewport: viewport, isEditable: self.isEditable,
+            delegate: CellDrop(viewport: viewport, isEditable: self.canChange,
                                target: self.$dropTarget, drop: self.drop))
   }
 
@@ -1944,7 +1971,7 @@ struct SheetGrid: View {
                         isPressed: self.isPressed(pos))
       .frame(width: frame.width, height: frame.height)
       .offset(x: frame.minX, y: frame.minY)
-    if canToggle {
+    if canToggle && !self.isTypingFormula {
       view
         .accessibilityAction {
           self.toggle(pos)
@@ -1954,7 +1981,7 @@ struct SheetGrid: View {
     } else {
       view
         .accessibilityAction {
-          if status == .ready {
+          if status == .ready && !self.isTypingFormula {
             self.press(pos)
           }
         }

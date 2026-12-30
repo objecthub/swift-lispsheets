@@ -430,6 +430,18 @@ workbook.
   below). F2 or a click into the text switches to moving the cursor.
 - **End.** Return and Tab put the text into the cell and move on, and Escape keeps the old content.
   If the text is not valid, the field stays open, and the error is below the grid.
+- **Other commands.** Text and numbers are always complete, so every command puts them into the cell
+  first. While the user is typing something that starts with `=` or `@`, all commands that would have
+  to do this are disabled, also if the formula is complete at the moment. These are Run Programs, the
+  commands of the workbook, Back and Forward, the menus and panels that change the sheet or other
+  parts of the workbook, and what is not a sheet in the sidebar. Buttons and checkboxes in cells are
+  not used. Return and Escape enable everything again.
+- **What still works** while typing a formula: sheets can be chosen and added, the inspector and the
+  console can be shown and hidden, and a running program can be stopped. Undo and the clipboard are
+  about the text.
+- **Console.** A click into the console puts a complete formula into its cell. One that is not valid
+  stays open, without an error, and expressions run anyway. A click on the text in the cell or in the
+  bar continues the formula.
 - **Scrolling.** The grid scrolls to the cell when typing starts. The user can scroll away from it
   while typing. A hidden cell is edited in the bar.
 - **Undo.** While the user is typing, Undo is about the text. Afterwards, the whole input is one
@@ -461,7 +473,10 @@ While the user is typing a formula, choosing cells inserts a reference to them.
 - **Dollar signs.** F4 changes the reference at the cursor: `A1`, `$A$1`, `A$1`, `$A1`.
 - **Other sheets.** Where a reference fits, a click on another sheet, among the tabs or in the
   sidebar, shows that sheet, and a click there inserts `Data.B2`. Return goes back to the sheet of
-  the formula. A new sheet can also be added in the meantime, and it is then shown in the same way.
+  the formula.
+- **New sheets.** A sheet can be added at any time, from every menu. If a reference fits, or if the
+  formula is not valid, the formula stays open while the new sheet is shown. Otherwise, it is put into
+  its cell first.
 - **Colors.** Each reference has a color in the text, and its cells have a frame in the same color.
   References to the same cells have the same one. This also applies to formulas that are opened.
 - **Spaces.** Operators of CS need spaces, since `A1*` is a name. If they are missing around the

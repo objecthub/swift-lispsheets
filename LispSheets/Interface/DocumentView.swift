@@ -182,19 +182,20 @@ struct WorkbookView: View {
         Button("Back", systemImage: "chevron.backward") {
           self.goBack()
         }
-        .disabled(!self.canGoBack)
+        .disabled(!self.canGoBack || self.isTypingFormula)
         .help("Show what was visible before")
         Button("Forward", systemImage: "chevron.forward") {
           self.goForward()
         }
-        .disabled(!self.canGoForward)
+        .disabled(!self.canGoForward || self.isTypingFormula)
         .help("Show what was visible before going back")
       }
       ToolbarItemGroup {
         self.runButton
         self.commandMenu
         Menu("Insert", systemImage: "plus") {
-          WorkbookInsertButtons(canInsertIntoCells: self.showsSheet) {
+          WorkbookInsertButtons(isTypingFormula: self.isTypingFormula,
+                                canInsertIntoCells: self.showsSheet) {
             self.perform($0)
           }
         }
@@ -231,7 +232,7 @@ struct WorkbookView: View {
         self.perform {
           let name = self.sheetName.isEmpty ? self.newSheetName : self.sheetName
           let id = try self.model.addSheet(named: name)
-          if self.isInserting {
+          if self.cellInput.draft != nil {
             self.showForInserting(id)
           } else {
             self.show(.sheet(id))
@@ -309,7 +310,7 @@ struct WorkbookView: View {
 
   /// The commands for the selected cells in the menu Format
   private var mergeMenu: MergeMenu? {
-    guard self.isEditable && self.showsSheet, let sheet = self.sheet else {
+    guard self.canChange && self.showsSheet, let sheet = self.sheet else {
       return nil
     }
     let selection = self.selection(sheet)
@@ -345,7 +346,8 @@ struct WorkbookView: View {
   private var layout: some View {
     NavigationSplitView {
       SidebarView(model: self.model, item: self.item, assetID: self.selectedAsset,
-                  isEditable: self.isEditable, focus: self.$focus, open: { item, isClick in
+                  isEditable: self.isEditable, isTypingFormula: self.isTypingFormula,
+                  focus: self.$focus, open: { item, isClick in
         self.open(item, isClick: isClick)
       }, perform: { action in
         self.perform(action)
@@ -494,7 +496,7 @@ struct WorkbookView: View {
         case .sheet, .asset, nil:
           if let sheet = self.sheet {
             FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
-                       focus: self.$focus, isEditable: self.isEditable, commit: {
+                       focus: self.$focus, isEditable: self.canChange, commit: {
               self.commit()
             }, close: {})
               // The material of the inspector is visible instead
@@ -507,7 +509,7 @@ struct WorkbookView: View {
   }
 
   private func toggleInspector() {
-    _ = self.commit(takesFocus: false)
+    self.commitText()
     self.showsInspector.toggle()
   }
 
@@ -516,8 +518,8 @@ struct WorkbookView: View {
   private var console: some View {
     ConsoleView(model: self.model, input: self.consoleInput,
                 sheets: self.model.workbook.sheets.map { SheetTab(id: $0.id, name: $0.name) },
-                sheet: self.consoleSheet, isEditable: self.isEditable, focus: self.$focus,
-                open: { source in
+                sheet: self.consoleSheet, isEditable: self.isEditable,
+                isTypingFormula: self.isTypingFormula, focus: self.$focus, open: { source in
       self.open(source)
     }, run: { expression in
       self.run(expression)
@@ -536,12 +538,15 @@ struct WorkbookView: View {
   }
 
   private func toggleConsole() {
-    _ = self.commit(takesFocus: false)
+    self.commitText()
     self.showsConsole.toggle()
     let shows = self.showsConsole
     // The input exists only after the next update of the views
     Task {
-      if shows {
+      if self.cellInput.draft != nil {
+        // The user continues with the formula
+        self.requestFocus(.formula)
+      } else if shows {
         if self.consoleInput.page == .output {
           self.requestFocus(.console)
         }
@@ -593,11 +598,12 @@ struct WorkbookView: View {
     return true
   }
 
-  /// Runs an expression of the console.
+  /// Runs an expression of the console. A formula that is not complete stays open.
   private func run(_ expression: ConsoleExpression) -> Bool {
-    guard self.commit(), let sheet = self.consoleSheet else {
+    guard let sheet = self.consoleSheet else {
       return false
     }
+    self.commitForConsole()
     self.perform {
       try self.commitEditors()
       await self.model.evaluate(expression, sheet: sheet)
@@ -609,16 +615,17 @@ struct WorkbookView: View {
     let isIdle = self.model.activity == .idle
     return WorkbookMenu(
       perform: self.isEditable ? { self.perform($0) } : nil,
+      isTypingFormula: self.isTypingFormula,
       canInsertIntoCells: self.isEditable && self.showsSheet,
-      goBack: self.canGoBack ? { self.goBack() } : nil,
-      goForward: self.canGoForward ? { self.goForward() } : nil,
-      run: isIdle && self.model.isTrusted ? { self.run() } : nil,
+      goBack: self.canGoBack && !self.isTypingFormula ? { self.goBack() } : nil,
+      goForward: self.canGoForward && !self.isTypingFormula ? { self.goForward() } : nil,
+      run: isIdle && self.model.isTrusted && !self.isTypingFormula ? { self.run() } : nil,
       stop: isIdle || self.model.activity == .loading || self.model.isStopping ? nil :
         { self.model.stop() },
       commands: self.model.commands.filter { $0.sheet == nil } + self.model.commands.filter {
         $0.sheet != nil && $0.sheet == self.sheet?.id
       },
-      runCommand: self.isEditable && !self.model.isWriting ? { self.run($0) } : nil,
+      runCommand: self.canChange && !self.model.isWriting ? { self.run($0) } : nil,
       showsConsole: self.showsConsole,
       toggleConsole: { self.toggleConsole() },
       showsInspector: self.showsInspector,
@@ -629,8 +636,8 @@ struct WorkbookView: View {
 
   /// Performs an action that the user has chosen in the sidebar or in a menu.
   private func perform(_ action: WorkbookAction) {
-    if case .addSheet = action, self.isInserting {
-      self.askForSheetName()
+    if case .addSheet = action {
+      self.addSheet()
       return
     }
     guard self.commit() else {
@@ -640,7 +647,7 @@ struct WorkbookView: View {
     try? self.commitEditors()
     switch action {
       case .addSheet:
-        self.askForSheetName()
+        break
       case .duplicate(let item):
         self.attempt {
           if let copy = try self.model.duplicate(item) {
@@ -858,7 +865,7 @@ struct WorkbookView: View {
       // On macOS, it belongs to the menu bar
       .keyboardShortcut("r")
       #endif
-      .disabled(!self.model.isTrusted || self.model.activity == .loading)
+      .disabled(!self.model.isTrusted || self.model.activity == .loading || self.isTypingFormula)
       .help("Run the programs of the workbook and compute all formulas")
     } else {
       Button("Stop", systemImage: "stop") {
@@ -957,7 +964,7 @@ struct WorkbookView: View {
       }
       self.buttons(own)
     }
-    .disabled(!self.isEditable || shared.isEmpty && own.isEmpty || self.model.isWriting)
+    .disabled(!self.canChange || shared.isEmpty && own.isEmpty || self.model.isWriting)
     .help("Run a command that the programs of the workbook have defined")
   }
 
@@ -980,9 +987,11 @@ struct WorkbookView: View {
     Toggle(title, systemImage: systemImage, isOn: Binding {
       self.panel == panel
     } set: { shows in
-      _ = self.commit(takesFocus: false)
+      self.commitText()
       self.panel = shows ? panel : nil
     })
+    // The other panels stand for the sidebar of the Mac
+    .disabled(self.isTypingFormula && panel != .format && self.panel != panel)
   }
 
   /// There is no space for a panel at the side
@@ -998,6 +1007,7 @@ struct WorkbookView: View {
                      isEditable: self.isEditable) {
           self.panel = nil
         }
+        .disabled(self.isTypingFormula)
       case .tables:
         if let sheet = self.sheet {
           TablesView(model: self.model, sheet: sheet, selection: self.selection(sheet),
@@ -1005,6 +1015,7 @@ struct WorkbookView: View {
             self.panel = nil
           }
           .id(sheet.id)
+          .disabled(self.isTypingFormula)
         } else {
           ContentUnavailableView("No Sheets", systemImage: "tablecells")
         }
@@ -1023,10 +1034,11 @@ struct WorkbookView: View {
         }, commit: {
           _ = self.commit(takesFocus: false)
         }, focus: self.$focus)
+        .disabled(self.isTypingFormula)
       case .format:
         if let sheet = self.sheet {
           FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
-                     focus: self.$focus, isEditable: self.isEditable, commit: {
+                     focus: self.$focus, isEditable: self.canChange, commit: {
             self.commit()
           }, close: {
             self.panel = nil
@@ -1042,6 +1054,17 @@ struct WorkbookView: View {
 
   private var isEditable: Bool {
     return self.documentConfiguration?.isEditable ?? true
+  }
+
+  /// Is the user typing a formula? Then everything is disabled that would have to finish it first.
+  /// What stays enabled must also work if the formula is incomplete.
+  private var isTypingFormula: Bool {
+    return self.cellInput.isTypingFormula
+  }
+
+  /// Can the user change more than the text of the current cell now?
+  private var canChange: Bool {
+    return self.isEditable && !self.isTypingFormula
   }
 
   /// Performs a change right away, so that the sidebar never shows the old state again.
@@ -1122,6 +1145,7 @@ struct WorkbookView: View {
       }, cancel: {
         self.requestFocus(.grid)
       })
+      .disabled(self.isTypingFormula)
       #else
       Text(verbatim: self.positionName(GridSelection(pos), sheet))
         .font(.callout.monospaced())
@@ -1237,7 +1261,10 @@ struct WorkbookView: View {
     return CellEditor(position: target.position, text: self.input, references: self.references,
                       field: isField ? { look in
       self.cellField(.cell, look)
-    } : nil)
+    } : nil, resume: input.isFormulaActive ? nil : {
+      self.cellInput.place = .cell
+      self.requestFocus(.formula)
+    })
     #else
     return CellEditor(position: target.position, text: self.input, references: self.references)
     #endif
@@ -1355,10 +1382,12 @@ struct WorkbookView: View {
   }
 
   /// Asks for the name of a new sheet. A formula into which a reference fits stays open, so that
-  /// the user can choose cells of the new sheet.
-  private func askForSheetName() {
+  /// the user can choose cells of the new sheet, and so does one that is not valid.
+  private func addSheet() {
     if self.isInserting {
       self.keepFormula()
+    } else {
+      _ = self.commit(takesFocus: false, showsError: !self.isTypingFormula)
     }
     self.sheetName = ""
     self.namesSheet = true
@@ -1479,9 +1508,22 @@ struct WorkbookView: View {
   }
   #endif
 
+  /// Finishes the input before something that has nothing to do with it. A formula stays open.
+  private func commitText() {
+    if !self.isTypingFormula {
+      _ = self.commit(takesFocus: false)
+    }
+  }
+
+  /// Finishes the input for the console. A formula that is not valid stays open without an error,
+  /// and the user can continue with it later.
+  private func commitForConsole() {
+    _ = self.commit(takesFocus: false, showsError: !self.isTypingFormula)
+  }
+
   /// Puts what was typed into the cell. Returns false if it is not valid; it then remains in
   /// the formula bar.
-  private func commit(takesFocus: Bool = true) -> Bool {
+  private func commit(takesFocus: Bool = true, showsError: Bool = true) -> Bool {
     guard let draft = self.cellInput.draft, let target = self.cellInput.target else {
       return true
     }
@@ -1497,7 +1539,9 @@ struct WorkbookView: View {
       self.endEditing()
       return true
     } catch {
-      self.cellInput.error = error.localizedDescription
+      if showsError {
+        self.cellInput.error = error.localizedDescription
+      }
       if takesFocus {
         if target.sheet != self.sheet?.id {
           // The cell is not visible
@@ -1591,10 +1635,9 @@ struct WorkbookView: View {
       self.requestFocus(.formula)
       return
     }
-    if self.focus == .sidebar, let request = self.focusRequest, request.field == .grid,
-       request.time.duration(to: .now) < .seconds(0.5) {
-      // The sidebar gets the focus when the grid of another sheet disappears
-      self.focusRequest = nil
+    if self.focus == .sidebar || self.focus == .position, let request = self.focusRequest,
+       request.field == .grid, request.time.duration(to: .now) < .seconds(0.5) {
+      // They can get the focus when the grid of another sheet disappears, also one after the other
       self.focus = .grid
       return
     }
@@ -1607,10 +1650,14 @@ struct WorkbookView: View {
     }
     #endif
     switch self.focus {
+      case .sidebar where self.isTypingFormula:
+        // The user can choose another sheet there. Otherwise, the user continues with the formula.
+        self.requestFocus(.formula)
       case .sidebar where self.isInserting:
-        // The user can choose another sheet there for the formula
         break
-      case .program, .format, .itemName, .position, .sidebar, .asset, .console:
+      case .console:
+        self.commitForConsole()
+      case .program, .format, .itemName, .position, .sidebar, .asset:
         _ = self.commit(takesFocus: false)
       case .grid, .formula:
         break
@@ -1803,7 +1850,7 @@ struct WorkbookView: View {
   /// Does the menu Edit apply to the cells? It is nil if it applies to the formula bar, which on
   /// iOS can be active without the grid losing the focus.
   private var cellAction: ((CellAction) -> Void)? {
-    if self.cellInput.isFormulaActive && !self.cellInput.isBrowsing {
+    if self.isTypingFormula || self.cellInput.isFormulaActive && !self.cellInput.isBrowsing {
       return nil
     }
     return { self.perform($0) }
@@ -1889,7 +1936,7 @@ struct WorkbookView: View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
               origins: self.scrollOrigins, jump: self.jumps, editor: self.editor(sheet),
               formula: self.formulaSelection(sheet), isEditable: self.isEditable,
-              select: { selection, edits in
+              isTypingFormula: self.isTypingFormula, select: { selection, edits in
       if self.insertReference(to: selection, sheet) {
         return
       }
@@ -2162,6 +2209,7 @@ struct WorkbookView: View {
                 Button("Duplicate Sheet") {
                   self.perform(.duplicate(.sheet(sheet.id)))
                 }
+                .disabled(self.isTypingFormula)
                 Divider()
                 #endif
                 Button("Delete Sheet", role: .destructive) {
@@ -2171,6 +2219,7 @@ struct WorkbookView: View {
                     try self.model.removeSheet(sheet.id)
                   }
                 }
+                .disabled(self.isTypingFormula)
               }
             }
           }
@@ -2178,9 +2227,7 @@ struct WorkbookView: View {
         .padding(.horizontal, 8)
       }
       Button("Add Sheet", systemImage: "plus") {
-        if self.isInserting || self.commit() {
-          self.askForSheetName()
-        }
+        self.addSheet()
       }
       .labelStyle(.iconOnly)
       .buttonStyle(.borderless)

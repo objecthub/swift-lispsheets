@@ -68,10 +68,16 @@ nonisolated extension CellContent {
     return input.hasPrefix("=") || input.hasPrefix("@=")
   }
 
+  /// Is this the input of a formula or of a LispKit expression? Unlike other inputs, it can be
+  /// incomplete.
+  static func isExpression(_ input: String) -> Bool {
+    return input.hasPrefix("=") || input.hasPrefix("@")
+  }
+
   /// Replaces typographic quotes in formulas and expressions, which the keyboard of iOS types
   /// by default.
   static func straightened(_ input: String) -> String {
-    guard input.hasPrefix("=") || input.hasPrefix("@") else {
+    guard CellContent.isExpression(input) else {
       return input
     }
     return CellContent.withStraightQuotes(input)

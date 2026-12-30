@@ -159,6 +159,8 @@ enum CellAction {
 ///
 struct CellMenu: View {
   let isEditable: Bool
+  /// Is the user typing a formula? It would have to be finished first.
+  let isTypingFormula: Bool
   let hasCut: Bool
   let mergeDirections: [MergeDirection]
   let canUnmerge: Bool
@@ -171,6 +173,14 @@ struct CellMenu: View {
   let perform: (CellAction) -> Void
 
   var body: some View {
+    Group {
+      self.items
+    }
+    .disabled(self.isTypingFormula)
+  }
+
+  @ViewBuilder
+  private var items: some View {
     if self.isEditable {
       Button("Cut", systemImage: "scissors") {
         self.perform(.cut)

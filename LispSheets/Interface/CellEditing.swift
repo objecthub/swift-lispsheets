@@ -43,6 +43,13 @@ final class CellInput {
   /// What the user is typing into `target`; nil if the content of the cell was not changed
   private(set) var draft: String? = nil
 
+  /// Is the user typing a formula or a LispKit expression? Everything that would have to finish it
+  /// first is disabled until then, also if it is complete right now. Other inputs are always
+  /// complete.
+  var isTypingFormula: Bool {
+    return self.draft.map { CellContent.isExpression($0) } ?? false
+  }
+
   /// The cell to which the draft belongs. This is not always the selected one, since a draft that
   /// is not valid stays when another sheet is shown.
   private(set) var target: Target? = nil
@@ -261,6 +268,9 @@ struct CellEditor {
   /// The text field for the cell; nil if the user types into the formula bar, so that the cell only
   /// shows the text
   let field: ((CellTextField.Look) -> CellTextField)?
+  /// Continues the input after a click on the text, e.g. when the user comes back from the console;
+  /// nil if a text field has the focus
+  let resume: (() -> Void)?
   #endif
 
   /// Returns the look of the text in a cell with the style `style`. The format of a cell is about

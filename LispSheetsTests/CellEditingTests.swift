@@ -114,6 +114,27 @@ struct CellEditingTests {
     #expect(input.inserted != nil)
   }
 
+  @Test(arguments: [("=", true), ("=A1 + ", true), ("=A1 + A2", true), ("@", true),
+                    ("@=(+ 1", true), ("@(1 2", true), ("", false), ("12", false), ("Text", false),
+                    ("'=A1", false)])
+  func knowsWhetherFormulaIsTyped(_ text: String, _ isFormula: Bool) {
+    let input = CellInput()
+    #expect(!input.isTypingFormula)
+    input.type(text, into: self.first)
+    #expect(input.isTypingFormula == isFormula)
+    input.reset()
+    #expect(!input.isTypingFormula)
+  }
+
+  /// Everything else is always complete, so that commands can finish the input.
+  @Test(arguments: ["", " ", "12", "1 +", "Text (", "'=A1 +", "\"", "#", "#date[", "-", "/"])
+  func otherInputIsComplete(_ text: String) {
+    #expect(!CellContent.isExpression(text))
+    #expect(throws: Never.self) {
+      try CellContent(input: text)
+    }
+  }
+
   @Test(arguments: [("=", true), ("=A1 + ", true), ("@=(+ 1 2)", true), ("", false), ("12", false),
                     ("Text", false), ("@(1 2)", false), ("'=A1", false)])
   func formulasHaveNoStyle(_ text: String, _ isFormula: Bool) {
