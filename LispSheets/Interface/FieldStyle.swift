@@ -13,9 +13,8 @@ struct FieldStyle: ViewModifier {
   /// The height of a field with one line on macOS. On iOS, it depends on the size of the text.
   static let height: CGFloat = 26
 
-  /// The additional space between the letters of the content in the formula bar, relative to the size
-  /// of the font. The letters of the monospaced font are far apart. With less than -0.04, some of
-  /// them touch.
+  /// The additional space between the letters in the formula bar, relative to the size of the font.
+  /// The letters of the monospaced font are far apart. With less than -0.04, some of them touch.
   static let tracking: CGFloat = -0.03
 
   let isFocused: Bool

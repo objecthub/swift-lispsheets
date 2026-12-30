@@ -134,6 +134,8 @@ struct WorkbookView: View {
   #if os(iOS)
   @State private var panel: Panel? = nil
   @Environment(\.horizontalSizeClass) private var sizeClass
+  /// 16 points is the size of the text style `callout` at the default text size
+  @ScaledMetric(relativeTo: .callout) private var positionTracking = FieldStyle.tracking * 16
   #endif
   @State private var importsImages = false
   @State private var insertsButton = false
@@ -1171,6 +1173,7 @@ struct WorkbookView: View {
       #else
       Text(verbatim: self.positionName(GridSelection(pos), sheet))
         .font(.callout.monospaced())
+        .tracking(self.positionTracking)
         .foregroundStyle(.secondary)
         .frame(minWidth: 44, alignment: .leading)
       #endif

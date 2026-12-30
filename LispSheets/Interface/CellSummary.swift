@@ -130,6 +130,15 @@ struct PositionField: View {
   @State private var draft: String? = nil
   @State private var isInvalid = false
 
+  /// The letters are as close as in the field for the content. The font has a smaller width for
+  /// this, since a `TextField` ignores `tracking`.
+  static let font: NSFont = {
+    let look = CellTextField.Look.bar
+    let width = look.font.maximumAdvancement.width + look.tracking
+    let descriptor = look.font.fontDescriptor.addingAttributes([.fixedAdvance: width])
+    return NSFont(descriptor: descriptor, size: look.font.pointSize) ?? look.font
+  }()
+
   var body: some View {
     TextField("Selected Cells", text: Binding { self.draft ?? self.name } set: { text in
       if self.focus == .position && text != self.draft ?? self.name {
@@ -140,7 +149,7 @@ struct PositionField: View {
     .labelsHidden()
     .textFieldStyle(.plain)
     // As in the field for the content, so that both have the same base line
-    .font(.body.monospaced())
+    .font(Font(PositionField.font as CTFont))
     .foregroundStyle(self.isInvalid ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
     .autocorrectionDisabled()
     .focused(self.$focus, equals: .position)

@@ -96,6 +96,17 @@ struct FormulaBarTests {
     #expect(model.input(at: pos, sheet: sheet)?.hasSuffix("3") ?? false)
   }
 
+  /// The names of the selected cells have the same letters as the content.
+  @Test func fieldsHaveTheSameLetters() {
+    let look = CellTextField.Look.bar
+    let text = "AB12:CD345" as NSString
+    let size = text.size(withAttributes: [.font: PositionField.font])
+    let expected = text.size(withAttributes: [.font: look.font, .kern: look.tracking])
+    #expect(abs(size.width - expected.width) < 0.5)
+    #expect(PositionField.font.pointSize == look.font.pointSize)
+    #expect(PositionField.font.ascender == look.font.ascender)
+  }
+
   /// Nothing moves when the field grows.
   @Test func takesThePlaceOfOneLine() {
     for height in [FieldStyle.height, 100] {
