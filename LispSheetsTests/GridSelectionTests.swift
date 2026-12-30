@@ -95,6 +95,7 @@ struct GridSelectionTests {
     #expect(one.map(\.title) == ["Insert Column Before", "Insert Column After", "Delete Column C"])
     #expect(one.map(\.change) == [.insertColumns(at: 2, count: 1), .insertColumns(at: 3, count: 1),
                                   .deleteColumns(at: 2, count: 1)])
+    #expect(one.map(\.source) == [2, 2, nil])
     // It does not matter where the user has started to select
     for (start, end) in [("C1", "E1"), ("E1", "C1")] {
       let changes = GridSelection(try self.position(start), .columns)
@@ -104,6 +105,8 @@ struct GridSelectionTests {
       #expect(changes.map(\.change) == [.insertColumns(at: 2, count: 3),
                                         .insertColumns(at: 5, count: 3),
                                         .deleteColumns(at: 2, count: 3)])
+      // New ones look like the selected one next to them
+      #expect(changes.map(\.source) == [2, 4, nil])
     }
     // Nothing can be inserted after the last possible column
     let last = try #require(GridSelection("ZZY:ZZZ")).changes
@@ -136,6 +139,7 @@ struct GridSelectionTests {
     #expect(rows.changes.map(\.change) == [.insertRows(at: 2, count: 3),
                                            .insertRows(at: 5, count: 3),
                                            .deleteRows(at: 2, count: 3)])
+    #expect(rows.changes.map(\.source) == [2, 4, nil])
     #expect(GridSelection(try self.position("A3")).changes.isEmpty)
     #expect(GridSelection(try self.position("A3"), .sheet).changes.isEmpty)
   }

@@ -191,6 +191,25 @@ struct MergedCellTests {
     #expect(self.names(sheet) == ["B3:D6"])
   }
 
+  @Test func insertedRowsKeepTheLookOfMergedCells() throws {
+    var sheet = try self.makeSheet([:], merged: ["B2:C3"])
+    try sheet.changeStyles(in: self.styleArea("B2:C3")) { $0 = self.red }
+    try sheet.setBorders(.outside, self.line, in: self.styleArea("B2:C3"),
+                         workbookStyle: CellStyle())
+    // Inside, the new cells belong to the merged one
+    var inside = sheet
+    inside.apply(.insertRows(at: 2, count: 1), likeIndex: 1)
+    #expect(self.names(inside) == ["B2:C4"])
+    #expect(try self.background("C3", inside) == self.red.background)
+    #expect(try self.border(.top, "B3", inside) == nil)
+    #expect(try self.border(.bottom, "B3", inside) == nil)
+    #expect(try self.border(.right, "C3", inside) == self.line)
+    // Outside, only the format is copied
+    sheet.apply(.insertRows(at: 3, count: 1), likeIndex: 2)
+    #expect(self.names(sheet) == ["B2:C3"])
+    #expect(try self.background("B4", sheet) == self.red.background)
+  }
+
   @Test func shrinkWithDeletedCells() throws {
     var sheet = try self.makeSheet(["B2": "x"], merged: ["B2:D3", "F2:F3"])
     sheet.apply(.deleteColumns(at: 2, count: 1))

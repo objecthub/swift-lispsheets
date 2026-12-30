@@ -99,6 +99,9 @@ final class CellTextView: NSTextView {
 
   fileprivate func setUp(_ field: CellTextField) {
     self.isRichText = false
+    // With the focus, it would put its color into the color panel, which passes it on to the color
+    // that the user is choosing in the inspector
+    self.usesFontPanel = false
     self.importsGraphics = false
     self.allowsUndo = true
     self.isAutomaticQuoteSubstitutionEnabled = false

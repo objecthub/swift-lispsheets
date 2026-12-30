@@ -124,8 +124,10 @@ least one of each remains.
 | `(rows-move! sheet row target [count])`, `(columns-move! sheet column target [count])` | Moves rows or columns before _target_, which is counted before the move. Formulas refer to the same cells as before. For example, `(columns-move! #f "C" "H" 2)` moves the columns C and D before column H, and `(rows-move! #f 4 1)` moves row 5 before row 2 |
 | `(row-count sheet)`, `(column-count sheet)` | The number of rows or columns of the sheet |
 | `(rows-add! sheet count)`, `(columns-add! sheet count)` | Adds rows at the bottom or columns at the right end |
-| `(column-width sheet column)`, `(row-height sheet row)` | The size in points, or `#f` for the default size |
-| `(column-width-set! sheet column width)`, `(row-height-set! sheet row height)` | Sets the size; `#f` is the default size |
+| `(column-width sheet column)` | The width in points, or `#f` for the default width |
+| `(column-width-set! sheet column width)` | Sets the width; `#f` is the default width |
+| `(row-height sheet row)` | The height in points, or `#f` if the row follows its content. The height that it then has is not known to programs |
+| `(row-height-set! sheet row height)` | Fixes the height; with `#f`, the row follows its content again |
 | `(columns-hide! sheet column [count])`, `(rows-hide! sheet row [count])` | Hides columns or rows. They keep their sizes and contents. At least one column and one row stay visible |
 | `(columns-unhide! sheet column [count])`, `(rows-unhide! sheet row [count])` | Shows them again |
 | `(hidden-columns sheet)`, `(hidden-rows sheet)` | A list with the indices of the hidden columns or rows, counted from 0 |
@@ -186,14 +188,17 @@ region of a sheet without an invariant and without formulas that have to be comp
 | `(asset-exists? name)` | Is there an asset with this name? |
 | `(read-asset name)` | The data of an asset as a bytevector |
 | `(image-asset name)` | The image in an asset |
+| `(image-asset name max-width max-height)` | The same image, scaled down if it is larger than one of the limits in points. _max-height_ is optional, and `#f` means no limit |
 | `(write-asset! name content)` | Adds an asset or replaces its data. _content_ is a bytevector, or a string, which is stored as UTF-8. Missing folders are created |
 | `(delete-asset! name)` | Deletes an asset. The folder that contains it stays |
 | `(asset-path name)` | The path of a private file with the data of an asset, for procedures that need a file |
 | `(live-asset-path name)` | The path of a file that all programs share and whose changes count at once, e.g. for a database that stays open |
 
 A cell shows the image that its formula returns, e.g. `=image-asset("Logo.png")`. The app enters
-such a formula when the user pastes an image. The procedures of `(lispkit draw)` can change images
-and make drawings, which cells show, too.
+such a formula when the user pastes an image. `=image-asset("Logo.png", 200, 100)` shows it at most
+200 points wide and 100 points high, and `=image-asset("Logo.png", false, 100)` only limits the
+height. The procedures of `(lispkit draw)` can change images and make drawings, which cells show,
+too. A limit can be in another cell, but this must not be empty.
 
 `write-asset!` and `delete-asset!` need a program that can write. It sees its own changes at once, and
 tables and formulas that use a changed asset are computed again. Change handlers are not called.

@@ -251,11 +251,20 @@ final class WorkbookModel {
     didSet {
       self.lastInput = nil
       self.version += 1
+      if !self.isReplacingCells {
+        self.rowHeights.workbookChanged(self.version)
+      }
     }
   }
 
   /// Counts the changes of the document
   @ObservationIgnored private(set) var version = 0
+
+  /// The heights of the rows that follow their content
+  let rowHeights = RowHeights()
+
+  /// Do only cells change that `showEdited` reports?
+  @ObservationIgnored private var isReplacingCells = false
 
   /// The last result of `input(at:sheet:)`, until the workbook changes
   @ObservationIgnored
@@ -461,6 +470,7 @@ final class WorkbookModel {
   /// Sets the states of all cells to what they show until they are computed.
   private func showWorkbook(results: [SheetID: SheetResults]) {
     self.states = [:]
+    self.rowHeights.reset()
     self.tableStates = [:]
     for sheet in self.workbook.sheets {
       self.states[sheet.id] = sheet.cells.reduce(into: [:]) { states, cell in
@@ -667,6 +677,7 @@ final class WorkbookModel {
     }
     for sheet in old.sheets where new[sheet: sheet.id] == nil {
       self.states[sheet.id] = nil
+      self.rowHeights.remove(sheet.id)
       self.stopped[sheet.id] = nil
       self.edited[sheet.id] = nil
       self.editedTables.remove(sheet.id)
@@ -704,6 +715,7 @@ final class WorkbookModel {
         states[pos] = state
       }
     }
+    self.rowHeights.changed(positions, ofSheet: sheet.id)
     self.stopped[sheet.id]?.subtract(positions)
     self.edited[sheet.id, default: []].formUnion(positions)
   }
@@ -969,6 +981,7 @@ final class WorkbookModel {
       for (pos, content) in contents {
         self.states[id, default: [:]][pos] = content.map { WorkbookModel.preliminaryState(of: $0) }
       }
+      self.rowHeights.changed(contents.keys, ofSheet: id)
       return
     }
     // Otherwise, the changes of the program would have to be discarded
@@ -1024,7 +1037,9 @@ final class WorkbookModel {
           sheet.layout.grow(toContain: StyleArea(pos))
         }
       }
+      self.isReplacingCells = true
       self.workbook.sheets[index] = sheet
+      self.isReplacingCells = false
       // Only of these cells; a copy of all states would prevent changing them in place
       var states: [CellPosition: CellState] = [:]
       for pos in cells.keys {
@@ -1633,9 +1648,25 @@ final class WorkbookModel {
     }
   }
 
-  /// Sets the heights of rows; nil is the default height.
-  func setRowHeights(_ heights: [Int: Double?], ofSheet sheet: SheetID) throws {
-    try self.changeFormat(ofSheet: sheet, "Change Row Height") { content, _ in
+  /// Sets the heights of rows, which then do not follow their content any more.
+  func setRowHeights(_ heights: [Int: Double], ofSheet sheet: SheetID) throws {
+    try self.setRowHeights(heights, ofSheet: sheet, "Change Row Height")
+  }
+
+  /// Makes the heights of rows follow their content, or fixes them. `heights` contains the rows
+  /// with the heights that they have at the moment.
+  func setAutomaticHeight(_ isAutomatic: Bool,
+                          ofRows heights: [Int: Double],
+                          ofSheet sheet: SheetID) throws {
+    try self.setRowHeights(isAutomatic ? heights.mapValues { _ in nil } : heights, ofSheet: sheet,
+                           (isAutomatic ? "Automatic" : "Fixed") + " Row Height" +
+                             (heights.count == 1 ? "" : "s"))
+  }
+
+  private func setRowHeights(_ heights: [Int: Double?],
+                             ofSheet sheet: SheetID,
+                             _ actionName: String) throws {
+    try self.changeFormat(ofSheet: sheet, actionName) { content, _ in
       for (row, height) in heights {
         content.layout.rowHeights[row] = height
       }
@@ -1800,9 +1831,12 @@ final class WorkbookModel {
 
   // MARK: - Rows and columns
 
-  /// Inserts or deletes rows or columns. Formulas follow the moved cells. Returns when the
-  /// document has changed.
-  func apply(_ change: CSSheetChange, toSheet id: SheetID) async throws {
+  /// Inserts or deletes rows or columns. Formulas follow the moved cells. If `source` is not nil,
+  /// inserted ones get the format and size of this row or column. Returns when the document has
+  /// changed.
+  func apply(_ change: CSSheetChange,
+             likeIndex source: Int? = nil,
+             toSheet id: SheetID) async throws {
     guard change.isValid else {
       throw ModelError.invalidChange
     }
@@ -1820,9 +1854,10 @@ final class WorkbookModel {
       self.cut = nil
       self.registerRestoring(self.revision, change.actionName)
       let sources = engine.apply(change, toSheet: id)
-      self.workbook.apply(change, toSheet: id, sources: sources)
+      self.workbook.apply(change, likeIndex: source, toSheet: id, sources: sources)
       engine.setTables(self.workbook.sheets[index].tables, ofSheet: id)
       self.states[id] = change.moved(self.states[id] ?? [:])
+      self.rowHeights.changedAll(ofSheet: id)
       self.stopped[id] = Set((self.stopped[id] ?? []).compactMap { change.adjusted($0) })
       self.refresh()
       self.needsRecalculation = true
@@ -2978,6 +3013,7 @@ final class WorkbookModel {
             states[pos] = sheet.state(at: pos, previous: states[pos])
           }
         }
+        self.rowHeights.changed(changes, ofSheet: sheet.id)
       }
     }
   }
@@ -3230,6 +3266,7 @@ final class WorkbookModel {
       if run.movedSheets.contains(sheet.id) {
         // The engine reports the states of all cells
         self.states[sheet.id] = [:]
+        self.rowHeights.changedAll(ofSheet: sheet.id)
         self.stopped[sheet.id] = nil
       } else if let stopped = self.stopped[sheet.id] {
         let oldCells = old[sheet: sheet.id]?.cells ?? [:]
@@ -3314,6 +3351,7 @@ final class WorkbookModel {
             states[target.position] = state
           }
         }
+        model.rowHeights.changed(results.map(\.0.position), ofSheet: id)
       }
       for (table, state) in recalculation.takeTables()
           where model.workbook[sheet: table.sheet.id]?.tables.contains(table.definition) ?? false {

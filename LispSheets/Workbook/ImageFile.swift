@@ -77,8 +77,21 @@ nonisolated enum AssetReference {
     return #/(?:(?:image|read)-asset|asset-path)[\s\(]*"((?:[^"\\]|\\.)*)"/#
   }
 
+  /// Matches a formula that just loads an image. The size can have limits, which are numbers,
+  /// `false`, `#f` or references such as `B1` and `Data.$B$1`.
   private static var image: Regex<(Substring, Substring)> {
-    return #/\s*\(?\s*image-asset[\s\(]*"((?:[^"\\]|\\.)*)"\s*\)\s*/#
+    return #/
+      \s* \(? \s* image-asset [\s\(]* "((?:[^"\\]|\\.)*)"
+      (?:
+        (?: \s*,\s* | \s+ )
+        (?:
+          \d+(?:\.\d*)? | \.\d+ | false | \#f |
+          (?: (?:[\p{L}_][\p{L}\d_\-]*|`[^`]+`) \. )? \$?[A-Za-z]{1,3}\$?\d+ |
+          \|[^\|]+\.\$?[A-Za-z]{1,3}\$?\d+\|
+        )
+      ){0,2}
+      \s* \) \s*
+    /#
   }
 
   /// Returns the formula that loads an image.

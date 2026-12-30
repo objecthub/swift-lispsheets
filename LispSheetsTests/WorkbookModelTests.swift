@@ -287,6 +287,29 @@ struct WorkbookModelTests {
     }
   }
 
+  @Test func insertingWithTheFormatIsOneUndoStep() async throws {
+    let undoManager = UndoManager()
+    undoManager.groupsByEvent = false
+    let model = try await self.makeModel([("A1", "7"), ("A2", "=A1 + 1")])
+    let sheet = model.workbook.sheets[0].id
+    try model.changeStyles(in: StyleArea(columns: nil, rows: 0...0), ofSheet: sheet) {
+      $0.bold = true
+    }
+    await model.waitUntilIdle()
+    model.undoManager = undoManager
+    let original = model.workbook
+    undoManager.beginUndoGrouping()
+    try await model.apply(.insertRows(at: 1, count: 1), likeIndex: 0, toSheet: sheet)
+    undoManager.endUndoGrouping()
+    await model.waitUntilIdle()
+    #expect(model.workbook.sheets[0].styles.rows == [0: CellStyle(bold: true),
+                                                     1: CellStyle(bold: true)])
+    #expect(try self.input("A2", model) == nil && self.text("A3", model) == "8")
+    undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(model.workbook == original)
+  }
+
   @Test func formulasFollowSeveralColumnsAndRows() async throws {
     let model = try await self.makeModel([("A1", "7"), ("B1", "1"), ("C1", "2"), ("D1", "=A1 + 1"),
                                           ("A4", "=D1 + 1")])

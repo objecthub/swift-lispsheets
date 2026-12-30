@@ -1949,13 +1949,13 @@ struct WorkbookView: View {
       } else if self.focus != .grid || self.cellInput.isFormulaActive {
         self.requestFocus(.grid)
       }
-    }, change: { change, inserted in
+    }, change: { item, inserted in
       guard self.commit() else {
         return
       }
       let old = self.cellInput.selections[sheet.id]
       self.perform {
-        try await self.model.apply(change, toSheet: sheet.id)
+        try await self.model.apply(item.change, likeIndex: item.source, toSheet: sheet.id)
         // The user can have selected something else in the meantime
         if let inserted, self.cellInput.selections[sheet.id] == old {
           self.cellInput.selections[sheet.id] = inserted
@@ -1993,8 +1993,14 @@ struct WorkbookView: View {
         if kind == .columns {
           try self.model.setColumnWidths(sizes, ofSheet: sheet.id)
         } else {
-          try self.model.setRowHeights(sizes, ofSheet: sheet.id)
+          try self.model.setRowHeights(sizes.compactMapValues { $0 }, ofSheet: sheet.id)
         }
+      } catch {
+        self.error = error.localizedDescription
+      }
+    }, setAutomaticHeight: { isAutomatic, heights in
+      do {
+        try self.model.setAutomaticHeight(isAutomatic, ofRows: heights, ofSheet: sheet.id)
       } catch {
         self.error = error.localizedDescription
       }

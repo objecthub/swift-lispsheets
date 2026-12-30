@@ -13,6 +13,25 @@ typealias PlatformFont = UIFont
 #endif
 
 ///
+/// A text that has to be measured. This takes time and does not need the main thread. Fonts do not
+/// change, so they can be shared.
+///
+nonisolated struct TextBlock: @unchecked Sendable {
+  let text: String
+  let font: PlatformFont
+  /// The width of its lines
+  let width: CGFloat
+  /// The space above and below the text, together
+  let margin: CGFloat
+
+  /// The height of a row for the text
+  var height: Double {
+    return CellText.size(of: self.text, self.font, inWidth: self.width).height.rounded(.up) +
+      self.margin
+  }
+}
+
+///
 /// The text or image that a cell shows, and how much space it needs
 ///
 struct CellText {
@@ -24,6 +43,10 @@ struct CellText {
 
   /// The space at the left and right of the text
   nonisolated static let padding: CGFloat = 4
+
+  /// The space above and below the text, together
+  nonisolated static let rowMargin: CGFloat = 4
+  private static let buttonMargin: CGFloat = 8
 
   /// The space around an image, so that it does not cover the borders
   static let imagePadding: CGFloat = 2
@@ -69,22 +92,38 @@ struct CellText {
 
   /// The height of a row for this text or image if the column has the given width
   func height(inWidth width: CGFloat) -> Double {
+    return self.fixedHeight(inWidth: width) ?? self.block(inWidth: width, self.font).height
+  }
+
+  /// The height of a row for an image or a checkbox; nil if text has to be measured
+  func fixedHeight(inWidth width: CGFloat) -> Double? {
     if let image = self.image {
       let space = CGSize(width: width - 2 * CellText.imagePadding, height: .greatestFiniteMagnitude)
       return image.size(fitting: space).height.rounded(.up) + 2 * CellText.imagePadding
     } else if self.checkbox != nil {
       return CheckboxFace.size(for: self.style) + 2 * CheckboxFace.padding.height
     }
+    return nil
+  }
+
+  /// The text whose height determines the one of the row. `font` is the one of the style.
+  func block(inWidth width: CGFloat, _ font: PlatformFont) -> TextBlock {
     let isWrapped = self.style.wrap ?? false
-    let width = isWrapped ? max(1, width - 2 * self.horizontalPadding) : .greatestFiniteMagnitude
-    return self.size(inWidth: width).height.rounded(.up) + (self.isButton ? 8 : 4)
+    return TextBlock(text: self.measuredText, font: font,
+                     width: isWrapped ? max(1, width - 2 * self.horizontalPadding) :
+                       .greatestFiniteMagnitude,
+                     margin: CellText.margin(isButton: self.isButton))
+  }
+
+  static func margin(isButton: Bool) -> CGFloat {
+    return isButton ? CellText.buttonMargin : CellText.rowMargin
   }
 
   private var horizontalPadding: CGFloat {
     return self.isButton ? ButtonFace.margin + ButtonFace.padding : CellText.padding
   }
 
-  private func size(inWidth width: CGFloat) -> CGSize {
+  private var measuredText: String {
     var text = self.hasError ? CellText.error : self.text
     if self.isButton && !(self.style.wrap ?? false) {
       // A button shows only one line
@@ -93,7 +132,11 @@ struct CellText {
       // The last line is empty
       text += " "
     }
-    return CellText.size(of: text, self.font, inWidth: width)
+    return text
+  }
+
+  private func size(inWidth width: CGFloat) -> CGSize {
+    return CellText.size(of: self.measuredText, self.font, inWidth: width)
   }
 
   /// The lines of a text that is not wrapped; nil if there is only one
@@ -126,7 +169,9 @@ struct CellText {
   }
 
   /// The size of a text whose lines have at most the given width
-  static func size(of text: String, _ font: PlatformFont, inWidth width: CGFloat) -> CGSize {
+  nonisolated static func size(of text: String,
+                               _ font: PlatformFont,
+                               inWidth width: CGFloat) -> CGSize {
     let limits = CGSize(width: width, height: .greatestFiniteMagnitude)
     return (text as NSString).boundingRect(with: limits, options: [.usesLineFragmentOrigin],
                                            attributes: [.font: font], context: nil).size

@@ -314,6 +314,8 @@ nonisolated extension GridSelection {
   nonisolated struct ChangeItem: Hashable {
     let title: String
     let change: CSSheetChange
+    /// The selected column or row whose format and size inserted ones get
+    var source: Int? = nil
   }
 
   /// Returns what is selected after `change` was made: the inserted columns or rows. It is nil if
@@ -392,7 +394,7 @@ nonisolated extension GridSelection {
   }
 
   /// The ways to insert and delete columns or rows if whole ones are selected. As many are inserted
-  /// as are selected, and all selected ones are deleted.
+  /// as are selected, which look like the one next to them, and all selected ones are deleted.
   var changes: [ChangeItem] {
     switch self.kind {
       case .columns:
@@ -404,9 +406,10 @@ nonisolated extension GridSelection {
         let old = GridSelection.title(.columns, columns)
         return [
           ChangeItem(title: "Insert \(new) Before",
-                     change: .insertColumns(at: first, count: count)),
+                     change: .insertColumns(at: first, count: count), source: first),
           ChangeItem(title: "Insert \(new) After",
-                     change: .insertColumns(at: first + count, count: count)),
+                     change: .insertColumns(at: first + count, count: count),
+                     source: first + count - 1),
           ChangeItem(title: "Delete \(old)", change: .deleteColumns(at: first, count: count))
         ]
       case .rows:
@@ -417,9 +420,11 @@ nonisolated extension GridSelection {
         let new = count == 1 ? "Row" : "\(count) Rows"
         let old = GridSelection.title(.rows, rows)
         return [
-          ChangeItem(title: "Insert \(new) Above", change: .insertRows(at: first, count: count)),
+          ChangeItem(title: "Insert \(new) Above",
+                     change: .insertRows(at: first, count: count), source: first),
           ChangeItem(title: "Insert \(new) Below",
-                     change: .insertRows(at: first + count, count: count)),
+                     change: .insertRows(at: first + count, count: count),
+                     source: first + count - 1),
           ChangeItem(title: "Delete \(old)", change: .deleteRows(at: first, count: count))
         ]
       case .cells, .sheet:

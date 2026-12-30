@@ -147,6 +147,9 @@ final class CodeTextView: NSTextView {
 
   fileprivate func setUp() {
     self.isRichText = false
+    // With the focus, it would put its color into the color panel, which passes it on to the color
+    // that the user is choosing in the inspector
+    self.usesFontPanel = false
     // The document has the undo steps. Two histories of the same text would contradict each other.
     self.allowsUndo = false
     self.usesFindBar = true
