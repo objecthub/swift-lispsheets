@@ -74,9 +74,9 @@ struct CellFinderTests {
     #expect(self.history.searches.first == search)
     #expect(self.history.searches.prefix(3).map(\.text) == ["20", "10", "19"])
     // But a regular expression is another search
-    self.history.add(Search(text: "20", isRegularExpression: true))
+    self.history.add(Search(text: "20", kind: .regularExpression))
     #expect(self.history.searches.prefix(3).map(\.text) == ["20", "20", "10"])
-    #expect(self.history.searches.prefix(2).map(\.isRegularExpression) == [true, false])
+    #expect(self.history.searches.prefix(2).map(\.kind) == [.regularExpression, .wholeCell])
     #expect(self.history.searches.count == SearchHistory.maxCount)
     let stored = SearchHistory(defaults: self.defaults)
     #expect(stored.searches == self.history.searches)
@@ -113,17 +113,16 @@ struct CellFinderTests {
        {"text": "c", "kind": "unknown"}]
       """.utf8), forKey: "RecentSearches")
     #expect(SearchHistory(defaults: self.defaults).searches ==
-              [Search(text: "a", isRegularExpression: true), Search(text: "b"), Search(text: "c")])
+              [Search(text: "a", kind: .regularExpression), Search(text: "b"), Search(text: "c")])
   }
 
   @Test func recordsAndRestoresSearches() {
     let finder = CellFinder(history: self.history)
     finder.text = "a.c"
-    finder.options = CellSearch.Options(matchesCase: true, kind: .fullWord,
-                                        isRegularExpression: true)
+    finder.options = CellSearch.Options(matchesCase: true, kind: .regularExpression)
     finder.recordReplacement()
     #expect(self.history.searches ==
-              [Search(text: "a.c", matchesCase: true, kind: .fullWord, isRegularExpression: true)])
+              [Search(text: "a.c", matchesCase: true, kind: .regularExpression)])
     // The matches were deleted
     #expect(self.history.replacements ==
               [Replacement(search: self.history.searches[0], text: "")])
@@ -138,8 +137,7 @@ struct CellFinderTests {
     finder.use(self.history.searches[1])
     #expect(finder.text == "a.c")
     // Where to search stays as it is
-    #expect(finder.options == CellSearch.Options(matchesCase: true, kind: .fullWord,
-                                                 isRegularExpression: true,
+    #expect(finder.options == CellSearch.Options(matchesCase: true, kind: .regularExpression,
                                                  includesFormulas: true))
     #expect(finder.wrapsAround)
     // This also restores what was searched
@@ -152,13 +150,12 @@ struct CellFinderTests {
 
   /// Everything that the user can choose in the bar belongs to the history, except for the button
   /// for formulas and the sheet selector.
-  @Test(arguments: [CellSearch.Kind.startsWith, .fullWord, .wholeCell])
+  @Test(arguments: [CellSearch.Kind.startsWith, .fullWord, .wholeCell, .regularExpression])
   func storesEverythingButWhereToSearch(_ kind: CellSearch.Kind) {
     let old = CellFinder(history: self.history)
     old.text = "a.c"
     old.replacement = "$0"
-    old.options = CellSearch.Options(matchesCase: true, kind: kind, isRegularExpression: true,
-                                     includesFormulas: true)
+    old.options = CellSearch.Options(matchesCase: true, kind: kind, includesFormulas: true)
     old.wrapsAround = false
     old.setScope(.allSheets, sheet: nil, selection: nil)
     old.recordReplacement()
@@ -181,6 +178,21 @@ struct CellFinderTests {
       #expect(new.showsReplace == usesReplacement)
       #expect(new.scope == .sheet)
     }
+  }
+
+  @Test func convertsCombinedExpressions() throws {
+    // Expressions could be combined with the other kinds of match
+    let kinds = ["contains", "startsWith", "fullWord", "wholeCell"]
+    self.defaults.set(try JSONSerialization.data(withJSONObject: kinds.map {
+      ["text": "a|b", "kind": $0, "isRegularExpression": true]
+    }), forKey: "RecentSearches")
+    let history = SearchHistory(defaults: self.defaults)
+    #expect(history.searches.map(\.text) ==
+              ["a|b", "\\b(?:a|b)", "\\b(?:a|b)\\b", "^(?:a|b)$"])
+    #expect(history.searches.allSatisfy { $0.kind == .regularExpression })
+    // They are converted only once
+    history.add(Search(text: "c"))
+    #expect(SearchHistory(defaults: self.defaults).searches == history.searches)
   }
 
   @Test func readsPairsWithoutAllOptions() {

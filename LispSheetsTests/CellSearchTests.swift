@@ -15,7 +15,7 @@ struct CellSearchTests {
   private typealias Options = CellSearch.Options
 
   private let wholeCell = CellSearch.Options(kind: .wholeCell)
-  private let expression = CellSearch.Options(isRegularExpression: true)
+  private let expression = CellSearch.Options(kind: .regularExpression)
   private let formulas = CellSearch.Options(includesFormulas: true)
 
   private func makeModel(_ cells: [(String, String)],
@@ -86,7 +86,7 @@ struct CellSearchTests {
     #expect(try self.find("^(tea|iced)", model) == [])
     #expect(try CellSearch("") == nil)
     #expect(throws: CellSearch.InvalidExpression.self) {
-      try CellSearch("a)(b", Options(kind: .wholeCell, isRegularExpression: true))
+      try CellSearch("a)(b", Options(kind: .regularExpression))
     }
   }
 
@@ -100,20 +100,18 @@ struct CellSearchTests {
   func findsWords(_ kind: CellSearch.Kind, _ text: String, _ expected: [String]) async throws {
     let model = try await self.makeModel([("A1", "Count"), ("A2", "counter"), ("A3", "account"),
                                           ("B1", "the count"), ("B2", "x -5"), ("B3", "US$5")])
-    let found = try self.find(text, model, Options(kind: kind))
-    #expect(Set(found) == Set(expected))
-    // The same as a regular expression
-    let pattern = NSRegularExpression.escapedPattern(for: text)
-    #expect(try self.find(pattern, model, Options(kind: kind, isRegularExpression: true)) == found)
+    #expect(Set(try self.find(text, model, Options(kind: kind))) == Set(expected))
   }
 
-  @Test func kindsApplyToAlternatives() async throws {
+  /// Expressions can say what the other kinds of match mean.
+  @Test(arguments: [
+    ("tea|ice", ["A1", "A2", "A3", "A4"]), ("^(tea|ice)$", ["A1"]),
+    ("\\b(tea|ice)", ["A1", "A3", "A4"]), ("\\b(tea|ice)\\b", ["A1", "A3"])
+  ])
+  func findsExpressions(_ text: String, _ expected: [String]) async throws {
     let model = try await self.makeModel([("A1", "tea"), ("A2", "steam"), ("A3", "an ice"),
                                           ("A4", "iced")])
-    #expect(try self.find("tea|ice", model, Options(kind: .fullWord, isRegularExpression: true))
-              == ["A1", "A3"])
-    #expect(try self.find("tea|ice", model, Options(kind: .startsWith, isRegularExpression: true))
-              == ["A1", "A3", "A4"])
+    #expect(try self.find(text, model, self.expression) == expected)
   }
 
   @Test func findsWhatCellsShow() async throws {

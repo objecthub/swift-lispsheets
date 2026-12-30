@@ -2284,7 +2284,9 @@ struct WorkbookView: View {
           self.finder.text = self.model.input(at: pos, sheet: sheet.id) ??
             self.model.state(of: pos, sheet: sheet.id)?.text ?? ""
         }
-        self.finder.options.isRegularExpression = false
+        if self.finder.options.kind == .regularExpression {
+          self.finder.options.kind = .contains
+        }
         if case .formula = content {
           self.finder.options.includesFormulas = true
         }

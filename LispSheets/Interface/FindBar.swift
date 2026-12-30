@@ -136,7 +136,7 @@ struct FindBar: View {
         .onSubmit {
           self.perform(.next)
         }
-      if self.finder.options.isRegularExpression {
+      if self.finder.options.kind == .regularExpression {
         // This is hidden in the menu, but often the reason why something is not found
         Image(systemName: FindBar.expressionImage)
           .font(.caption)
@@ -256,12 +256,11 @@ struct FindBar: View {
           .tag(CellSearch.Kind.fullWord)
         Text("Whole Cell")
           .tag(CellSearch.Kind.wholeCell)
+        Text("Regular Expression")
+          .tag(CellSearch.Kind.regularExpression)
       }
       .pickerStyle(.inline)
       .labelsHidden()
-      Divider()
-      Toggle("Regular Expression", systemImage: FindBar.expressionImage,
-             isOn: self.$finder.options.isRegularExpression)
       Divider()
       self.recentSearches
       if self.isEditable {
@@ -324,7 +323,7 @@ struct FindBar: View {
                           _ search: SearchHistory.Search,
                           action: @escaping () -> Void) -> some View {
     Button(action: action) {
-      if search.isRegularExpression {
+      if search.kind == .regularExpression {
         Label(title, systemImage: FindBar.expressionImage)
       } else {
         Text(verbatim: title)

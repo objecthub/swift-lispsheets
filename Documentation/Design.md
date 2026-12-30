@@ -656,10 +656,11 @@ that changes while the user goes through the matches is below the bar.
   `1,250` and `1250` both find a price that is shown as `1,250.00`, and `#ERROR` finds errors. The
   source of formulas is only searched with the button "Formulas", their results always. Images and
   checkboxes, programs and definitions of tables are not searched.
-- **Options** are in the menu of the magnifying glass: Ignore Case, Wrap Around, one of Contains,
-  Starts With, Full Word and Whole Cell, and Regular Expression. "Starts With" is about the start of a
-  word, not of the cell. The text field shows a symbol if Regular Expression is on. Accents always
-  make a difference.
+- **Options** are in the menu of the magnifying glass: Ignore Case, Wrap Around, and one of
+  Contains, Starts With, Full Word, Whole Cell and Regular Expression. "Starts With" is about the start
+  of a word, not of the cell. A regular expression defines itself which part of a cell has to match, so
+  it cannot be combined with the others. The text field shows a symbol for it. Accents always make a
+  difference.
 - **Recent searches.** The same menu has the last 15 searches and the last 15 replacements of all
   workbooks. A search gets there when the user goes to a match, replaces something or closes the bar,
   not while typing. It remembers everything that the user has chosen, except for where to search, i.e.

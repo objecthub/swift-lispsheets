@@ -18,7 +18,6 @@ final class SearchHistory {
     let text: String
     var matchesCase = false
     var kind = CellSearch.Kind.contains
-    var isRegularExpression = false
     var wrapsAround = true
   }
 
@@ -96,20 +95,39 @@ extension SearchHistory.Search {
   /// The same text is there only once, whatever the other options are. Regular expressions are
   /// different, and have a symbol in the menu.
   func isSimilar(to other: SearchHistory.Search) -> Bool {
-    return self.text == other.text && self.isRegularExpression == other.isRegularExpression
+    return self.text == other.text &&
+      (self.kind == .regularExpression) == (other.kind == .regularExpression)
   }
 
-  /// Options that are missing or unknown have their defaults: at first, only the text and
-  /// `isRegularExpression` were stored.
+  /// Before regular expressions were a kind of their own, they could be combined with the others.
+  private enum OldKeys: CodingKey {
+    case isRegularExpression
+  }
+
+  /// Options that are missing or unknown have their defaults, since at first not all were stored.
   init(from decoder: any Decoder) throws {
     let container = try decoder.container(keyedBy: CodingKeys.self)
+    var text = try container.decode(String.self, forKey: .text)
+    var kind = try container.decodeIfPresent(String.self, forKey: .kind)
+      .flatMap { CellSearch.Kind(rawValue: $0) } ?? .contains
+    if try decoder.container(keyedBy: OldKeys.self)
+         .decodeIfPresent(Bool.self, forKey: .isRegularExpression) ?? false {
+      switch kind {
+        case .contains, .regularExpression:
+          break
+        case .startsWith:
+          text = "\\b(?:\(text))"
+        case .fullWord:
+          text = "\\b(?:\(text))\\b"
+        case .wholeCell:
+          text = "^(?:\(text))$"
+      }
+      kind = .regularExpression
+    }
     self.init(
-      text: try container.decode(String.self, forKey: .text),
+      text: text,
       matchesCase: try container.decodeIfPresent(Bool.self, forKey: .matchesCase) ?? false,
-      kind: try container.decodeIfPresent(String.self, forKey: .kind)
-        .flatMap { CellSearch.Kind(rawValue: $0) } ?? .contains,
-      isRegularExpression: try container.decodeIfPresent(
-        Bool.self, forKey: .isRegularExpression) ?? false,
+      kind: kind,
       wrapsAround: try container.decodeIfPresent(Bool.self, forKey: .wrapsAround) ?? true)
   }
 }

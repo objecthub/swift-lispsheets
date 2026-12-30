@@ -13,19 +13,20 @@ import Foundation
 ///
 nonisolated struct CellSearch: Hashable, Sendable {
 
-  /// Which part of a cell has to match
+  /// How the text is compared with a cell
   nonisolated enum Kind: String, Codable, Sendable {
     case contains
     /// The start of a word, not of the cell
     case startsWith
     case fullWord
     case wholeCell
+    /// The expression itself defines which part of a cell has to match
+    case regularExpression
   }
 
   nonisolated struct Options: Hashable, Sendable {
     var matchesCase = false
     var kind = Kind.contains
-    var isRegularExpression = false
     /// Is the source of formulas searched, too? Their results always are.
     var includesFormulas = false
   }
@@ -82,21 +83,19 @@ nonisolated struct CellSearch: Hashable, Sendable {
     guard !text.isEmpty else {
       return nil
     }
-    var pattern = options.isRegularExpression ? text :
-      NSRegularExpression.escapedPattern(for: text)
-    if options.isRegularExpression, (try? NSRegularExpression(pattern: pattern)) == nil {
-      // Brackets that do not match could be valid within those that are added below
-      throw InvalidExpression()
-    }
+    let escaped = NSRegularExpression.escapedPattern(for: text)
+    let pattern: String
     switch options.kind {
       case .contains:
-        break
+        pattern = escaped
       case .startsWith:
-        pattern = "\(CellSearch.wordBoundary)(?:\(pattern))"
+        pattern = CellSearch.wordBoundary + escaped
       case .fullWord:
-        pattern = "\(CellSearch.wordBoundary)(?:\(pattern))\(CellSearch.wordBoundary)"
+        pattern = CellSearch.wordBoundary + escaped + CellSearch.wordBoundary
       case .wholeCell:
-        pattern = "\\A(?:\(pattern))\\z"
+        pattern = "\\A\(escaped)\\z"
+      case .regularExpression:
+        pattern = text
     }
     do {
       self.expression = try NSRegularExpression(
@@ -218,7 +217,7 @@ nonisolated struct CellSearch: Hashable, Sendable {
       return nil
     }
     let template: String
-    if self.options.isRegularExpression {
+    if self.options.kind == .regularExpression {
       template = CellSearch.unescaped(replacement)
     } else {
       template = NSRegularExpression.escapedTemplate(for: replacement)
