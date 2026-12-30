@@ -20,46 +20,54 @@ final class SearchHistory {
     var isRegularExpression = false
   }
 
+  /// What was searched, and what it was replaced with, which can be empty
+  struct Replacement: Codable, Hashable {
+    let search: Search
+    let text: String
+  }
+
   /// The number of searches and of replacements that are kept
   static let maxCount = 15
 
   static let shared = SearchHistory()
 
   private static let searchesKey = "RecentSearches"
-  private static let replacementsKey = "RecentReplacements"
+  private static let replacementsKey = "RecentReplacementPairs"
+  /// The first version stored only the new texts, which cannot be shown any more
+  private static let oldReplacementsKey = "RecentReplacements"
 
   /// The newest ones are first
   private(set) var searches: [Search]
-  private(set) var replacements: [String]
+  private(set) var replacements: [Replacement]
 
   @ObservationIgnored private let defaults: UserDefaults
 
   init(defaults: UserDefaults = .standard) {
     self.defaults = defaults
-    self.searches = defaults.data(forKey: SearchHistory.searchesKey).flatMap {
-      try? JSONDecoder().decode([Search].self, from: $0)
-    } ?? []
-    self.replacements = defaults.stringArray(forKey: SearchHistory.replacementsKey) ?? []
+    self.searches = SearchHistory.load(SearchHistory.searchesKey, from: defaults)
+    self.replacements = SearchHistory.load(SearchHistory.replacementsKey, from: defaults)
+    defaults.removeObject(forKey: SearchHistory.oldReplacementsKey)
   }
 
   func add(_ search: Search) {
     guard !search.text.isEmpty, search != self.searches.first else {
       return
     }
-    // The same text is there only once, whatever the other options are. Regular expressions are
-    // different, and have a symbol in the menu.
-    self.searches = SearchHistory.adding(search, to: self.searches.filter {
-      $0.text != search.text || $0.isRegularExpression != search.isRegularExpression
-    })
+    self.searches = SearchHistory.adding(search, to: self.searches) {
+      $0.isSimilar(to: search)
+    }
     self.defaults.set(try? JSONEncoder().encode(self.searches), forKey: SearchHistory.searchesKey)
   }
 
-  func add(replacement: String) {
-    guard !replacement.isEmpty, replacement != self.replacements.first else {
+  func add(_ replacement: Replacement) {
+    guard !replacement.search.text.isEmpty, replacement != self.replacements.first else {
       return
     }
-    self.replacements = SearchHistory.adding(replacement, to: self.replacements)
-    self.defaults.set(self.replacements, forKey: SearchHistory.replacementsKey)
+    self.replacements = SearchHistory.adding(replacement, to: self.replacements) {
+      $0.text == replacement.text && $0.search.isSimilar(to: replacement.search)
+    }
+    self.defaults.set(try? JSONEncoder().encode(self.replacements),
+                      forKey: SearchHistory.replacementsKey)
   }
 
   func clear() {
@@ -69,12 +77,25 @@ final class SearchHistory {
     self.defaults.removeObject(forKey: SearchHistory.replacementsKey)
   }
 
-  private static func adding<T: Equatable>(_ new: T, to old: [T]) -> [T] {
-    return Array(([new] + old.filter { $0 != new }).prefix(SearchHistory.maxCount))
+  private static func load<T: Decodable>(_ key: String, from defaults: UserDefaults) -> [T] {
+    return defaults.data(forKey: key).flatMap {
+      try? JSONDecoder().decode([T].self, from: $0)
+    } ?? []
+  }
+
+  /// Puts `new` before the old entries, without those that it replaces.
+  private static func adding<T>(_ new: T, to old: [T], replacing: (T) -> Bool) -> [T] {
+    return Array(([new] + old.filter { !replacing($0) }).prefix(SearchHistory.maxCount))
   }
 }
 
 extension SearchHistory.Search {
+
+  /// The same text is there only once, whatever the other options are. Regular expressions are
+  /// different, and have a symbol in the menu.
+  func isSimilar(to other: SearchHistory.Search) -> Bool {
+    return self.text == other.text && self.isRegularExpression == other.isRegularExpression
+  }
 
   /// Options that are missing or unknown have their defaults: at first, only the text and
   /// `isRegularExpression` were stored.

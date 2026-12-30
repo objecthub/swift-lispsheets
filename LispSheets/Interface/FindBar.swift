@@ -285,17 +285,9 @@ struct FindBar: View {
   private var recentSearches: some View {
     Menu("Recent Searches") {
       ForEach(self.finder.history.searches, id: \.self) { search in
-        Button {
+        self.recentItem(FindBar.title(search.text, maxLength: 40), search) {
           self.finder.use(search)
           self.focus = .find
-        } label: {
-          if search.isRegularExpression {
-            Label(FindBar.title(search.text), systemImage: FindBar.expressionImage)
-          } else if search.kind == .wholeCell {
-            Label(FindBar.title(search.text), systemImage: FindBar.wholeCellImage)
-          } else {
-            Text(verbatim: FindBar.title(search.text))
-          }
         }
       }
     }
@@ -305,25 +297,41 @@ struct FindBar: View {
   private var recentReplacements: some View {
     Menu("Recent Replacements") {
       ForEach(self.finder.history.replacements, id: \.self) { replacement in
-        Button {
-          self.finder.replacement = replacement
-          self.finder.showsReplace = true
+        let old = FindBar.title(replacement.search.text, maxLength: 30)
+        let new = replacement.text.isEmpty ? String(localized: "(nothing)") :
+          FindBar.title(replacement.text, maxLength: 30)
+        self.recentItem("\(old) → \(new)", replacement.search) {
+          self.finder.use(replacement)
           // The field may exist only after the next update of the views
           Task {
             self.focus = .replacement
           }
-        } label: {
-          Text(verbatim: FindBar.title(replacement))
         }
+        .accessibilityLabel("Replace \(old) with \(new)")
       }
     }
     .disabled(self.finder.history.replacements.isEmpty)
   }
 
-  /// Returns the text as the title of a menu item, which has one line.
-  private static func title(_ text: String) -> String {
+  /// A menu item with a symbol for how the text is searched
+  private func recentItem(_ title: String,
+                          _ search: SearchHistory.Search,
+                          action: @escaping () -> Void) -> some View {
+    Button(action: action) {
+      if search.isRegularExpression {
+        Label(title, systemImage: FindBar.expressionImage)
+      } else if search.kind == .wholeCell {
+        Label(title, systemImage: FindBar.wholeCellImage)
+      } else {
+        Text(verbatim: title)
+      }
+    }
+  }
+
+  /// Returns the text for the title of a menu item, which has one line.
+  private static func title(_ text: String, maxLength: Int) -> String {
     let line = text.replacing(/\s+/, with: " ")
-    return line.count > 40 ? line.prefix(39) + "…" : line
+    return line.count > maxLength ? line.prefix(maxLength - 1) + "…" : line
   }
 
   /// Reminds the user of options that are hidden in the menu, but often are the reason why

@@ -193,18 +193,26 @@ final class CellFinder {
 
   // MARK: - History
 
+  /// What the history has to know about the text and the options
+  private var currentSearch: SearchHistory.Search {
+    return SearchHistory.Search(
+      text: self.text, matchesCase: self.options.matchesCase, kind: self.options.kind,
+      isRegularExpression: self.options.isRegularExpression)
+  }
+
   /// Remembers the search when the user does something with it, not while typing.
   func recordSearch() {
     if self.error == nil {
-      self.history.add(SearchHistory.Search(
-        text: self.text, matchesCase: self.options.matchesCase, kind: self.options.kind,
-        isRegularExpression: self.options.isRegularExpression))
+      self.history.add(self.currentSearch)
     }
   }
 
   func recordReplacement() {
-    self.recordSearch()
-    self.history.add(replacement: self.replacement)
+    if self.error == nil {
+      self.history.add(self.currentSearch)
+      self.history.add(SearchHistory.Replacement(search: self.currentSearch,
+                                                 text: self.replacement))
+    }
   }
 
   /// Searches the text as before. Where to search stays as it is.
@@ -213,6 +221,13 @@ final class CellFinder {
     self.options.matchesCase = search.matchesCase
     self.options.kind = search.kind
     self.options.isRegularExpression = search.isRegularExpression
+  }
+
+  /// Searches the text as before, and gets ready to replace it.
+  func use(_ replacement: SearchHistory.Replacement) {
+    self.use(replacement.search)
+    self.replacement = replacement.text
+    self.showsReplace = true
   }
 
   /// Closes the bar. The next search starts with the same text.

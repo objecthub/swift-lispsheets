@@ -664,7 +664,9 @@ that changes while the user goes through the matches is below the bar.
   workbooks. A search gets there when the user goes to a match, replaces something or closes the bar,
   not while typing. It remembers how to find the text, i.e. Ignore Case, the kind of match and
   Regular Expression, but not where. Searching the same text with other options replaces the old entry,
-  but a regular expression and plain text are different.
+  but a regular expression and plain text are different. A replacement is shown as "From → To", or
+  "From → (nothing)" if the text was removed. Choosing it restores both texts and how to find the
+  first one, but does not replace anything yet.
 - **Where.** What defines where to search is outside of the menu: the button "Formulas", which has the
   symbol ƒ(x), and the selector beside it. The bar searches the visible sheet, the cells that were
   selected when the user chose "Selection", or all sheets. Matches in hidden columns and rows are left

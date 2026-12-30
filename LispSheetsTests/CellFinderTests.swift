@@ -13,6 +13,7 @@ import Testing
 struct CellFinderTests {
 
   private typealias Search = SearchHistory.Search
+  private typealias Replacement = SearchHistory.Replacement
 
   private let defaults: UserDefaults
   private let history: SearchHistory
@@ -57,10 +58,11 @@ struct CellFinderTests {
   @Test func keepsTheLastSearches() {
     for index in 1...20 {
       self.history.add(Search(text: "\(index)"))
-      self.history.add(replacement: "r\(index)")
+      self.history.add(Replacement(search: Search(text: "\(index)"), text: "r\(index)"))
     }
     #expect(self.history.searches.map(\.text) == (6...20).reversed().map { "\($0)" })
-    #expect(self.history.replacements == (6...20).reversed().map { "r\($0)" })
+    #expect(self.history.replacements.map(\.text) == (6...20).reversed().map { "r\($0)" })
+    #expect(self.history.replacements.map(\.search) == self.history.searches)
     // Nothing is there twice
     self.history.add(Search(text: "10"))
     self.history.add(Search(text: ""))
@@ -84,6 +86,26 @@ struct CellFinderTests {
     #expect(SearchHistory(defaults: self.defaults).searches.isEmpty)
   }
 
+  @Test func keepsPairsOfReplacements() {
+    let pairs = [("a", "b"), ("a", "c"), ("d", "b"), ("a", "")]
+    for (old, new) in pairs {
+      self.history.add(Replacement(search: Search(text: old), text: new))
+    }
+    #expect(self.history.replacements.map(\.search.text) == ["a", "d", "a", "a"])
+    #expect(self.history.replacements.map(\.text) == ["", "b", "c", "b"])
+    // The same pair with other options replaces the old entry
+    let replacement = Replacement(search: Search(text: "a", matchesCase: true), text: "b")
+    self.history.add(replacement)
+    #expect(self.history.replacements.map(\.text) == ["b", "", "b", "c"])
+    #expect(self.history.replacements.first == replacement)
+    self.history.add(Replacement(search: Search(text: ""), text: "b"))
+    #expect(self.history.replacements.count == 4)
+    // The first version stored only the new texts
+    self.defaults.set(["b", "c"], forKey: "RecentReplacements")
+    #expect(SearchHistory(defaults: self.defaults).replacements == self.history.replacements)
+    #expect(self.defaults.object(forKey: "RecentReplacements") == nil)
+  }
+
   @Test func readsOldSearches() {
     // The first version did not store all options
     self.defaults.set(Data("""
@@ -102,14 +124,16 @@ struct CellFinderTests {
     finder.recordReplacement()
     #expect(self.history.searches ==
               [Search(text: "a.c", matchesCase: true, kind: .fullWord, isRegularExpression: true)])
-    #expect(self.history.replacements.isEmpty)
+    // The matches were deleted
+    #expect(self.history.replacements ==
+              [Replacement(search: self.history.searches[0], text: "")])
     finder.text = "b"
     finder.options = CellSearch.Options(includesFormulas: true)
     finder.wrapsAround = false
     finder.replacement = "c"
     finder.recordReplacement()
     #expect(self.history.searches.map(\.text) == ["b", "a.c"])
-    #expect(self.history.replacements == ["c"])
+    #expect(self.history.replacements.first == Replacement(search: Search(text: "b"), text: "c"))
     finder.use(self.history.searches[1])
     #expect(finder.text == "a.c")
     // Where to search stays as it is
@@ -117,6 +141,11 @@ struct CellFinderTests {
                                                  isRegularExpression: true,
                                                  includesFormulas: true))
     #expect(!finder.wrapsAround)
+    // This also restores what was searched
+    #expect(!finder.showsReplace)
+    finder.use(self.history.replacements[0])
+    #expect(finder.text == "b" && finder.replacement == "c" && finder.showsReplace)
+    #expect(finder.options == CellSearch.Options(includesFormulas: true))
   }
 
   #if os(macOS)
