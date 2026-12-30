@@ -216,7 +216,8 @@ struct WorkbookProceduresTests {
 
   @Test func formulasFindCells() async throws {
     var workbook = try self.makeWorkbook([
-      "A1": "@=(length (range-find #f \"B*\" \"x\"))", "A2": "@=(length (range-find #f \"B*\" \"%\"))",
+      "A1": "@=(length (range-find #f \"B*\" \"x\"))",
+      "A2": "@=(length (range-find #f \"B*\" \"%\"))",
       "A3": "=found", "A4": "=length(range-find(Other, false, \"x\", \"whole-cell\"))",
       "B1": "x", "B2": "=C1", "B3": "0.5", "C1": "xy"
     ], initializer: "(define found (length (range-find #f \"B1:C1\" \"x\")))")
