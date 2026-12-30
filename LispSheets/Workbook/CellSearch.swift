@@ -106,8 +106,10 @@ nonisolated struct CellSearch: Hashable, Sendable {
     self.options = options
   }
 
-  /// Does the text match? Expressions can take very long, so this ends when the task is cancelled.
-  func matches(_ text: String) -> Bool {
+  /// Does the text match? Expressions can take very long, so this ends when the task is cancelled,
+  /// or whatever else `isCancelled` checks.
+  func matches(_ text: String,
+               isCancelled: () -> Bool = { Task.isCancelled }) -> Bool {
     var isFound = false
     self.expression.enumerateMatches(in: text, options: [.reportProgress],
                                      range: NSRange(text.startIndex..., in: text)) {
@@ -115,7 +117,7 @@ nonisolated struct CellSearch: Hashable, Sendable {
       if result != nil {
         isFound = true
         stop.pointee = true
-      } else if Task.isCancelled {
+      } else if isCancelled() {
         stop.pointee = true
       }
     }
@@ -124,27 +126,33 @@ nonisolated struct CellSearch: Hashable, Sendable {
 
   // MARK: - Finding
 
-  /// Finds the cells that match. The result is not complete if the task is cancelled.
-  func result(in sources: [Source], settings: WorkbookSettings) -> Result {
+  /// Finds the cells that match. Those in hidden columns and rows are only counted, unless
+  /// `includesHidden` is set. The result is not complete if the search is cancelled.
+  func result(in sources: [Source],
+              settings: WorkbookSettings,
+              includesHidden: Bool = false,
+              isCancelled: () -> Bool = { Task.isCancelled }) -> Result {
     var result = Result()
     let formatter = ValueFormatter()
     for source in sources {
       let layout = source.sheet.layout
       var found: [Match] = []
       for (pos, cell) in source.sheet.cells {
-        if Task.isCancelled {
+        if isCancelled() {
           return result
         }
         guard let content = cell.content, source.area?.contains(pos) ?? true,
               !self.isCheckbox(pos, content, source, settings) else {
           continue
         }
-        let canReplace = self.text(of: content).map { self.matches($0) } ?? false
+        let canReplace = self.text(of: content)
+          .map { self.matches($0, isCancelled: isCancelled) } ?? false
         guard canReplace || self.shownText(at: pos, content, source, settings, formatter)
-          .map({ self.matches($0) }) ?? false else {
+          .map({ self.matches($0, isCancelled: isCancelled) }) ?? false else {
           continue
         }
-        if layout.hiddenColumns.contains(pos.column) || layout.hiddenRows.contains(pos.row) {
+        if !includesHidden,
+           layout.hiddenColumns.contains(pos.column) || layout.hiddenRows.contains(pos.row) {
           result.hiddenCount += 1
         } else {
           found.append(Match(sheet: source.sheet.id, position: pos, canReplace: canReplace))

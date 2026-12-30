@@ -12,6 +12,7 @@
           cell-set! cell-clear! cell-formula cell-formula-set! cell-input cell-input-set!
           ;; Ranges
           range-set! range-clear! range-fill! range-autofill! range-sort!
+          range-find range-replace!
           ;; Merged cells
           range-merge! range-unmerge! merged-ranges cell-merged-range
           ;; Rows and columns
@@ -48,14 +49,25 @@
       (let ((button (pressed-button)))
         (and button (apply cell-id button))))
 
-    ;; Sorts the rows of a range by the values in `columns`: a list of columns, or of pairs of a
-    ;; column and `ascending` or `descending`. Reading the cells computes their formulas; those that
-    ;; fail have an error as the result, which also has its place in the order.
-    (define (range-sort! sheet range columns)
+    ;; Reading cells computes their formulas. Those that fail have an error as the result.
+    (define (compute-cells cells)
       (for-each (lambda (cell)
                   (guard (e (#t #f))
                     (apply cell-ref cell)))
-                (pending-sort-cells sheet range columns))
+                cells))
+
+    ;; Returns the identifiers of the cells of a range that contain `text`, or that show it. The
+    ;; options are symbols.
+    (define (range-find sheet range text . options)
+      (compute-cells (pending-range-cells sheet range))
+      (map (lambda (cell) (apply cell-id cell))
+           (apply find-cells sheet range text options)))
+
+    ;; Sorts the rows of a range by the values in `columns`: a list of columns, or of pairs of a
+    ;; column and `ascending` or `descending`. Errors of formulas also have their place in the
+    ;; order.
+    (define (range-sort! sheet range columns)
+      (compute-cells (pending-sort-cells sheet range columns))
       (sort-range! sheet range columns))
 
     ;; Tables are read with `table-ref`, so that formulas depend on them
