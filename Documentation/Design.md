@@ -692,8 +692,9 @@ that changes while the user goes through the matches is below the bar.
 - **Programs** use `range-find` and `range-replace!` of `(lispsheets workbook)`, with the same rules and
   options. `range-find` computes the formulas that it needs and returns cell identifiers;
   `range-replace!` returns the number of changed cells. Both also search hidden columns and rows, since
-  a program names exactly the cells. As cells are searched with their formats, which only programs that
-  may write can read, formulas cannot use them.
+  a program names exactly the cells. All code can call `range-find`, and formulas depend on the range
+  that they search. As it also finds the text that cells show, the engine has the document with its
+  formats while a job runs. Formulas are not computed again when only a format changes.
 
 `CellSearch` has the rules and does not need the interface. `CellFinder` holds the state of the bar. It
 searches a snapshot of the sheets outside of the main thread and stops when the user types on.

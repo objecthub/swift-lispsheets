@@ -38,7 +38,7 @@
 
   (import (lispkit base)
           (lispkit data-frame)
-          (only (lispkit cs) cell-id cell-ref current-sheet table-ref)
+          (only (lispkit cs) cell-id cell-ref current-sheet range-ref table-ref)
           (lispsheets workbook native))
 
   (begin
@@ -57,8 +57,9 @@
                 cells))
 
     ;; Returns the identifiers of the cells of a range that contain `text`, or that show it. The
-    ;; options are symbols.
+    ;; options are symbols. A formula depends on the whole range, like with `range-values`.
     (define (range-find sheet range text . options)
+      (apply range-ref (search-range sheet range))
       (compute-cells (pending-range-cells sheet range))
       (map (lambda (cell) (apply cell-id cell))
            (apply find-cells sheet range text options)))

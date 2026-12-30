@@ -89,6 +89,15 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The program that is running and that may write
   private(set) var writingRun: WorkbookRun? = nil
 
+  /// The document when the running job started, whose cells the engine has. Nil if no job runs, so
+  /// that there is no second copy of the document when the user edits it.
+  var document: Workbook?
+
+  /// The document as the running code sees it, including the changes of a program that may write
+  var currentDocument: Workbook? {
+    return self.writingRun?.workbook ?? self.document
+  }
+
   /// The cell with the button that has started the running program
   private(set) var pressedButton: (sheet: EngineSheet, cell: CellPosition)? = nil
 
@@ -97,6 +106,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
        live: LiveAssets = LiveAssets(),
        console: Console = Console()) throws {
     self.engine = try SchemeEngine(console: console)
+    self.document = workbook
     self.initializer = workbook.initializer
     self.programs = workbook.programs
     self.libraries = workbook.libraries

@@ -102,7 +102,7 @@ of the formulas move with their row. It is an error if a merged cell with severa
 the names of the columns of a table.
 
 `range-find` and `range-replace!` work like Find in the app. If _range_ is `#f`, they search the whole
-sheet. An empty _text_ is never found. The options are symbols:
+sheet. An empty _text_ is never found. The options are symbols or strings:
 
 | Option | Meaning |
 | --- | --- |
@@ -127,8 +127,16 @@ the result of a formula, `1,250.00` for the number 1250, or `#ERROR`. It compute
 range that have no result yet. `range-replace!` only changes contents. The new text is read as if the
 user had typed it, so that a cell can become a number, but text never becomes a formula. With the
 option `formulas`, formulas that would have a syntax error stay as they are. Other than in the app,
-both procedures include hidden columns and rows. Checkboxes are not searched. Like all procedures that
-change cells, `range-replace!` does not call change handlers. Both need a program that can write.
+both procedures include hidden columns and rows. Checkboxes are not searched.
+
+All code can call `range-find`. A formula that uses it is computed again when a cell of the range
+changes, but not when only a format changes. The range must not contain the formula itself. Like all
+procedures that change cells, `range-replace!` needs a program that can write, and it does not call
+change handlers.
+
+```scheme
+=length(range-find(false, "B*", "open", "full-word"))
+```
 
 ## Merged cells
 

@@ -214,11 +214,36 @@ struct WorkbookProceduresTests {
     #expect(try self.input("A1", model) == "=1 + 3")
   }
 
-  @Test func formulasCannotSearch() async throws {
-    let model = try await self.makeModel(
-      try self.makeWorkbook(["A1": "=range-find(false, \"B1\", \"x\")"]))
-    #expect(model.state(of: try self.position("A1"),
-                        sheet: model.workbook.sheets[0].id)?.error != nil)
+  @Test func formulasFindCells() async throws {
+    var workbook = try self.makeWorkbook([
+      "A1": "@=(length (range-find #f \"B*\" \"x\"))", "A2": "@=(length (range-find #f \"B*\" \"%\"))",
+      "A3": "=found", "A4": "=length(range-find(Other, false, \"x\", \"whole-cell\"))",
+      "B1": "x", "B2": "=C1", "B3": "0.5", "C1": "xy"
+    ], initializer: "(define found (length (range-find #f \"B1:C1\" \"x\")))")
+    var style = CellStyle()
+    style.format = ValueFormat(.percent)
+    workbook.sheets[0].cells[try self.position("B3")]?.style = style
+    let model = try await self.makeModel(workbook)
+    #expect(model.outcome.sheets.values.compactMap(\.error) == [])
+    #expect(try ["A1", "A2", "A3", "A4"].map { try self.text($0, model) } == ["2", "1", "2", "0"])
+    // The formulas depend on all cells that they search, including empty ones
+    let ids = model.workbook.sheets.map(\.id)
+    try model.setCell("z", at: self.position("C1"), sheet: ids[0])
+    try model.setCell("x", at: self.position("B9"), sheet: ids[0])
+    try model.setCell("xx", at: self.position("B10"), sheet: ids[0])
+    try model.setCell("x", at: self.position("D4"), sheet: ids[1])
+    await model.waitUntilIdle()
+    #expect(try ["A1", "A2", "A4"].map { try self.text($0, model) } == ["3", "1", "1"])
+  }
+
+  @Test func formulasCannotFindThemselves() async throws {
+    let model = try await self.makeModel(try self.makeWorkbook(
+      ["A1": "x", "A2": "@=(length (range-find #f \"A*\" \"x\"))",
+       "B1": "@=(range-replace! #f \"A1\" \"x\" \"y\")"]))
+    let states = try #require(model.states[model.workbook.sheets[0].id])
+    #expect(states[try self.position("A2")]?.error?.contains("circular reference") == true)
+    #expect(states[try self.position("B1")]?.error != nil)
+    #expect(try self.input("A1", model) == "x")
   }
 
   @Test(arguments: [

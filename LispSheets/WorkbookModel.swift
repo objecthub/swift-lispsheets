@@ -3455,6 +3455,7 @@ final class WorkbookModel {
                      update: @escaping (WorkbookModel) -> Void,
                      completion: @escaping (WorkbookModel) -> Void) {
     let job = EvaluationJob(engine: self.engine?.engine)
+    self.engine?.document = self.workbook
     self.job = job
     self.activity = activity
     // The tasks do not retain the model while the job runs, so that closing a workbook
@@ -3478,6 +3479,7 @@ final class WorkbookModel {
       update(self)
       self.updateOutput()
       completion(self)
+      self.engine?.document = nil
       self.job = nil
       self.activity = .idle
       self.isStopping = false
