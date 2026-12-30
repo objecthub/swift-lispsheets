@@ -649,20 +649,23 @@ that changes while the user goes through the matches is below the bar.
   is disabled.
 - **The bar** looks like the one for text in Mac apps: the text with the number of matches, where to
   search, the buttons for the previous and next match, "Done" and "Replace", which shows a second field
-  below the text. If there is little space, the buttons are below the text, too.
+  below the text. If there is little space, only "Done" stays beside the text, and the others are
+  below it.
 - **What matches.** A cell matches if its content or the text that it shows contains the text. So
   `1,250` and `1250` both find a price that is shown as `1,250.00`, and `#ERROR` finds errors. The
-  source of formulas is only searched with the option "Formulas", their results always. Images and
+  source of formulas is only searched with the button "Formulas", their results always. Images and
   checkboxes, programs and definitions of tables are not searched.
 - **Options** are in the menu of the magnifying glass: Ignore Case, Wrap Around, one of Contains,
-  Starts With, Full Word and Whole Cell, and Regular Expression and Formulas. "Starts With" is about
-  the start of a word, not of the cell. The bar shows a symbol for Whole Cell, Regular Expression and
-  Formulas if they are chosen. Accents always make a difference.
+  Starts With, Full Word and Whole Cell, and Regular Expression. "Starts With" is about the start of a
+  word, not of the cell. The bar shows a symbol for Whole Cell and Regular Expression if they are
+  chosen. Accents always make a difference.
 - **Recent searches.** The same menu has the last 15 searches and the last 15 replacements of all
   workbooks. A search gets there when the user goes to a match, replaces something or closes the bar,
   not while typing. It remembers whether it is a regular expression.
-- **Where.** In the visible sheet, in the cells that were selected when the user chose "Selection", or
-  in all sheets. Matches in hidden columns and rows are left out, but the bar shows their number.
+- **Where.** What defines where to search is outside of the menu: the button "Formulas", which has the
+  symbol ƒ(x), and the selector beside it. The bar searches the visible sheet, the cells that were
+  selected when the user chose "Selection", or all sheets. Matches in hidden columns and rows are left
+  out, but the bar shows their number.
 - **Matches** are yellow, and the current one is orange. If only the shown text matches, there is a
   frame instead. The current match is the active cell. After the last match, the first one follows,
   unless "Wrap Around" is off. Return and Shift-Return go through them, and Escape closes the bar. The

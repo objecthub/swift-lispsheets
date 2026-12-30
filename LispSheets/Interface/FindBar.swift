@@ -45,11 +45,10 @@ struct FindBar: View {
   @State private var controlsWidth: CGFloat? = nil
 
   /// With less space, the buttons are below the text
-  private static let minWidth: CGFloat = 640
+  private static let minWidth: CGFloat = 700
 
   private static let wholeCellImage = "arrow.left.and.line.vertical.and.arrow.right"
   private static let expressionImage = "curlybraces"
-  private static let formulasImage = "function"
 
   /// The index of the match that is selected
   private var index: Int? {
@@ -69,7 +68,12 @@ struct FindBar: View {
       AnyLayout(HStackLayout())
     VStack(alignment: .leading, spacing: 6) {
       layout {
-        self.textField
+        HStack {
+          self.textField
+          if self.isNarrow {
+            self.doneButton
+          }
+        }
         self.controls
           .fixedSize(horizontal: !self.isNarrow, vertical: true)
           .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
@@ -98,7 +102,8 @@ struct FindBar: View {
       }
     }
     .padding(8)
-    .frame(maxWidth: .infinity, alignment: .leading)
+    // Without a minimum, the bar would never get narrow if the wide one does not fit
+    .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
     .background(.bar)
     .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
       self.width = $0
@@ -145,12 +150,21 @@ struct FindBar: View {
     .modifier(FieldStyle(isFocused: self.focus == .find))
   }
 
-  /// The scope and the buttons beside the text
+  /// Where to search, and the buttons beside the text
   private var controls: some View {
-    HStack {
+    HStack(spacing: self.isNarrow ? 6 : 8) {
+      Toggle(isOn: self.$finder.options.includesFormulas) {
+        // As high as the text of the other buttons
+        Image(systemName: "function")
+          .frame(minHeight: 16)
+      }
+      .toggleStyle(.button)
+      .fixedSize()
+      .help("Search in formulas, too")
+      .accessibilityLabel("Search in formulas, too")
       self.scope
       if self.isNarrow {
-        Spacer(minLength: 0)
+        Spacer(minLength: 8)
       }
       ControlGroup {
         self.button("Previous Match", "chevron.left", .previous)
@@ -158,10 +172,9 @@ struct FindBar: View {
       }
       .disabled(self.finder.matches.isEmpty)
       .fixedSize()
-      Button("Done") {
-        self.perform(.close)
+      if !self.isNarrow {
+        self.doneButton
       }
-      .fixedSize()
       if self.isEditable {
         Toggle("Replace", isOn: self.$finder.showsReplace)
           #if os(macOS)
@@ -173,6 +186,13 @@ struct FindBar: View {
           .help("Show or hide the field for replacing")
       }
     }
+  }
+
+  private var doneButton: some View {
+    Button("Done") {
+      self.perform(.close)
+    }
+    .fixedSize()
   }
 
   private var replaceField: some View {
@@ -233,8 +253,6 @@ struct FindBar: View {
       Divider()
       Toggle("Regular Expression", systemImage: FindBar.expressionImage,
              isOn: self.$finder.options.isRegularExpression)
-      Toggle("Formulas", systemImage: FindBar.formulasImage,
-             isOn: self.$finder.options.includesFormulas)
       Divider()
       self.recentSearches
       if self.isEditable {
@@ -313,9 +331,6 @@ struct FindBar: View {
       if self.finder.options.isRegularExpression {
         self.activeOption("Regular Expression", FindBar.expressionImage)
       }
-      if self.finder.options.includesFormulas {
-        self.activeOption("Formulas", FindBar.formulasImage)
-      }
     }
     .font(.caption)
     .foregroundStyle(.secondary)
@@ -338,21 +353,52 @@ struct FindBar: View {
   }
 
   private var scope: some View {
+    #if os(macOS)
+    self.scopePicker
+      .labelsHidden()
+      .pickerStyle(.menu)
+    #else
+    // The label of a picker would get several lines if there is little space
+    Menu {
+      self.scopePicker
+        .pickerStyle(.inline)
+        .labelsHidden()
+    } label: {
+      HStack(spacing: 4) {
+        self.title(self.finder.scope)
+          .lineLimit(1)
+        Image(systemName: "chevron.up.chevron.down")
+          .imageScale(.small)
+      }
+    }
+    .accessibilityLabel("Search in")
+    .accessibilityValue(self.title(self.finder.scope))
+    #endif
+  }
+
+  private var scopePicker: some View {
     Picker("Search in", selection: Binding {
       self.finder.scope
     } set: {
       self.finder.setScope($0, sheet: self.sheet, selection: self.selection)
     }) {
-      Text("This Sheet")
-        .tag(CellFinder.Scope.sheet)
-      // The selection does not follow the matches
-      Text("Selection \((self.finder.selection?.cells ?? self.selection).name)")
-        .tag(CellFinder.Scope.selection)
-      Text("All Sheets")
-        .tag(CellFinder.Scope.allSheets)
+      ForEach([CellFinder.Scope.sheet, .selection, .allSheets], id: \.self) {
+        self.title($0)
+          .tag($0)
+      }
     }
-    .labelsHidden()
-    .pickerStyle(.menu)
+  }
+
+  private func title(_ scope: CellFinder.Scope) -> Text {
+    switch scope {
+      case .sheet:
+        return Text("This Sheet")
+      case .selection:
+        // The selection does not follow the matches
+        return Text("Selection \((self.finder.selection?.cells ?? self.selection).name)")
+      case .allSheets:
+        return Text("All Sheets")
+    }
   }
 
   private var count: String {
@@ -379,8 +425,8 @@ struct FindBar: View {
         parts.append(self.finder.options.includesFormulas ?
           String(localized: "Only the result of this formula matches.") :
           String(localized: """
-            This is the result of a formula. The option “Formulas” also searches the formula \
-            itself.
+            This is the result of a formula. Turn on “ƒ(x)” to search in the formula itself, \
+            too.
             """))
       } else {
         parts.append(String(localized: """
