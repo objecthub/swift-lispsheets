@@ -59,6 +59,9 @@ struct WorkbookView: View {
     case asset
     /// The input of the console, which only macOS has
     case console
+    /// The fields of the find bar
+    case find
+    case replacement
   }
 
   #if os(iOS)
@@ -91,6 +94,7 @@ struct WorkbookView: View {
   /// The number of jumps to cells, after which the grid scrolls (see `SheetGrid.jump`)
   @State private var jumps = 0
   @State private var cellInput = CellInput()
+  @State private var finder = CellFinder()
   #if os(macOS)
   @AppStorage("ShowsInspector") private var showsInspector = true
   @AppStorage("ShowsConsole") private var showsConsole = false
@@ -130,6 +134,8 @@ struct WorkbookView: View {
   #if os(iOS)
   @State private var panel: Panel? = nil
   @Environment(\.horizontalSizeClass) private var sizeClass
+  /// 16 points is the size of the text style `callout` at the default text size
+  @ScaledMetric(relativeTo: .callout) private var positionTracking = FieldStyle.tracking * 16
   #endif
   @State private var importsImages = false
   @State private var insertsButton = false
@@ -159,6 +165,7 @@ struct WorkbookView: View {
       }
     } : nil)
     .focusedSceneValue(\.mergeMenu, self.mergeMenu)
+    .focusedSceneValue(\.findMenu, self.findMenu)
     .confirmsMerging(self.$merge) { merge in
       self.perform {
         try await self.model.mergeCells(in: merge.area, merge.direction, ofSheet: merge.sheet)
@@ -175,6 +182,16 @@ struct WorkbookView: View {
           self.model.undoManager?.redo()
         }
         .disabled(self.cellInput.draft != nil || !(self.model.undoManager?.canRedo ?? false))
+        Toggle("Find", systemImage: "magnifyingglass", isOn: Binding {
+          self.finder.isActive
+        } set: { isActive in
+          if isActive {
+            self.perform(FindAction.find)
+          } else {
+            self.closeFindBar()
+          }
+        })
+        .disabled(self.isTypingFormula)
       }
       #endif
       #if os(macOS)
@@ -325,7 +342,14 @@ struct WorkbookView: View {
   @ViewBuilder
   private var sheetView: some View {
     if let sheet = self.sheet {
+      // What changes while the user goes through the matches is below the find bar
+      if self.finder.isActive {
+        self.findBar(sheet)
+        Divider()
+      }
       self.formulaBar(sheet)
+        // The text field can cover cells
+        .zIndex(1)
       Divider()
       self.grid(sheet)
         #if os(macOS)
@@ -1149,6 +1173,7 @@ struct WorkbookView: View {
       #else
       Text(verbatim: self.positionName(GridSelection(pos), sheet))
         .font(.callout.monospaced())
+        .tracking(self.positionTracking)
         .foregroundStyle(.secondary)
         .frame(minWidth: 44, alignment: .leading)
       #endif
@@ -1162,29 +1187,23 @@ struct WorkbookView: View {
       #if os(iOS)
       // There may be no keyboard with a Delete key
       if self.cellInput.draft == nil && !selection.isSingleCell && self.isEditable {
-        Button("Clear Cells", systemImage: "delete.left") {
+        FieldButton("Clear Cells", systemImage: "delete.left") {
           self.clear(sheet)
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
       }
       #endif
       if self.cellInput.draft != nil {
-        Button("Cancel", systemImage: "xmark.circle") {
+        FieldButton("Cancel", systemImage: "xmark") {
           self.cancel()
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
         .help("Keep the old content of the cell")
-        Button("Enter", systemImage: "checkmark.circle.fill") {
+        FieldButton("Enter", systemImage: "checkmark", isProminent: true) {
           let target = self.cellInput.target
           if self.commit() {
             self.showSheet(of: target)
             self.requestFocus(.grid)
           }
         }
-        .labelStyle(.iconOnly)
-        .buttonStyle(.borderless)
         .help("Put the text into the cell")
       }
     }
@@ -1406,6 +1425,17 @@ struct WorkbookView: View {
     }
   }
 
+  /// What the formula bar shows if the content cannot be edited as text
+  @ViewBuilder
+  private func prompt(_ text: String) -> some View {
+    if self.input.isEmpty {
+      Text(verbatim: text)
+        .foregroundStyle(.tertiary)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+    }
+  }
+
   #if os(iOS)
   /// Is the cursor behind a reference of a CS formula that was inserted a moment ago?
   private var isAfterReference: Bool {
@@ -1415,56 +1445,38 @@ struct WorkbookView: View {
   }
 
   private func formulaField(prompt: String) -> some View {
-    FormulaTextView(text: { self.input }, isActive: self.$cellInput.isFormulaActive,
-                    isEditable: self.isEditable,
-                    isBrowsing: { self.cellInput.isBrowsing },
-                    arrowsEndInput: { self.cellInput.arrowsEndInput },
-                    arrowsChooseCells: { self.arrowsChooseCells },
-                    cursor: { self.cellInput.cursor },
-                    cursorMoved: { self.cellInput.moveCursor(to: $0, afterTyping: $1) },
-                    isAfterReference: { self.isAfterReference },
-                    references: { self.references },
-                    choose: { _ = self.handleArrow($0, $1, extends: $2) },
-                    toggleDollars: { self.toggleDollars() },
-                    toggleArrows: { self.cellInput.toggleArrows() },
-                    change: { self.type($0) },
-                    commit: { self.commitAndMove($0, $1) },
-                    move: { self.move($0, $1) },
-                    cancel: { self.cancel() })
-      .background(alignment: .leading) {
-        if self.input.isEmpty {
-          Text(verbatim: prompt)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .padding(.horizontal, 8)
+    ExpandingField(isFocused: self.cellInput.isFormulaActive) {
+      FormulaTextView(text: { self.input }, isActive: self.$cellInput.isFormulaActive,
+                      isEditable: self.isEditable,
+                      isExpanded: self.cellInput.isFormulaActive && !self.cellInput.isBrowsing,
+                      isBrowsing: { self.cellInput.isBrowsing },
+                      arrowsEndInput: { self.cellInput.arrowsEndInput },
+                      arrowsChooseCells: { self.arrowsChooseCells },
+                      cursor: { self.cellInput.cursor },
+                      cursorMoved: { self.cellInput.moveCursor(to: $0, afterTyping: $1) },
+                      isAfterReference: { self.isAfterReference },
+                      references: { self.references },
+                      choose: { _ = self.handleArrow($0, $1, extends: $2) },
+                      toggleDollars: { self.toggleDollars() },
+                      toggleArrows: { self.cellInput.toggleArrows() },
+                      change: { self.type($0) },
+                      commit: { self.commitAndMove($0, $1) },
+                      move: { self.move($0, $1) },
+                      cancel: { self.cancel() })
+        .background(alignment: .leading) {
+          self.prompt(prompt)
         }
-      }
-      .background(.background, in: .rect(cornerRadius: 6))
-      .overlay {
-        RoundedRectangle(cornerRadius: 6)
-          .strokeBorder(.separator)
-      }
+    }
   }
   #else
   private func formulaField(prompt: String) -> some View {
-    self.cellField(.bar, CellTextField.Look(font: .monospacedSystemFont(
-      ofSize: NSFont.systemFontSize, weight: .regular)))
-      .background(alignment: .leading) {
-        if self.input.isEmpty {
-          Text(verbatim: prompt)
-            .foregroundStyle(.tertiary)
-            .lineLimit(1)
-            .padding(.horizontal, 6)
+    let isActive = self.cellInput.isFormulaActive && self.cellInput.place == .bar
+    return ExpandingField(isFocused: isActive) {
+      self.cellField(.bar, .bar)
+        .background(alignment: .leading) {
+          self.prompt(prompt)
         }
-      }
-      .background(.background, in: .rect(cornerRadius: 6))
-      .overlay {
-        let isActive = self.cellInput.isFormulaActive && self.cellInput.place == .bar
-        RoundedRectangle(cornerRadius: 6)
-          .strokeBorder(isActive ? AnyShapeStyle(.tint) : AnyShapeStyle(.separator),
-                        lineWidth: isActive ? 2 : 1)
-          .allowsHitTesting(false)
-      }
+    }
   }
 
   private func cellField(_ place: CellInput.Place, _ look: CellTextField.Look) -> CellTextField {
@@ -1636,13 +1648,14 @@ struct WorkbookView: View {
       return
     }
     if self.focus == .sidebar || self.focus == .position, let request = self.focusRequest,
-       request.field == .grid, request.time.duration(to: .now) < .seconds(0.5) {
+       [.grid, .find, .replacement].contains(request.field),
+       request.time.duration(to: .now) < .seconds(0.5) {
       // They can get the focus when the grid of another sheet disappears, also one after the other
-      self.focus = .grid
+      self.focus = request.field
       return
     }
     switch self.focus {
-      case .grid, .formula, .position, .program, .asset:
+      case .grid, .formula, .position, .program, .asset, .find, .replacement:
         // The inspector belongs to what has the focus
         self.assetID = self.item?.assetID
       case .format, .sidebar, .itemName, .console, nil:
@@ -1657,7 +1670,7 @@ struct WorkbookView: View {
         break
       case .console:
         self.commitForConsole()
-      case .program, .format, .itemName, .position, .sidebar, .asset:
+      case .program, .format, .itemName, .position, .sidebar, .asset, .find, .replacement:
         _ = self.commit(takesFocus: false)
       case .grid, .formula:
         break
@@ -1934,7 +1947,8 @@ struct WorkbookView: View {
 
   private func grid(_ sheet: SheetSnapshot) -> some View {
     SheetGrid(model: self.model, sheet: sheet, selection: self.selection(sheet),
-              origins: self.scrollOrigins, jump: self.jumps, editor: self.editor(sheet),
+              origins: self.scrollOrigins, jump: self.jumps, finder: self.finder,
+              editor: self.editor(sheet),
               formula: self.formulaSelection(sheet), isEditable: self.isEditable,
               isTypingFormula: self.isTypingFormula, select: { selection, edits in
       if self.insertReference(to: selection, sheet) {
@@ -2164,16 +2178,249 @@ struct WorkbookView: View {
         self.cancel()
       } else if self.model.cut != nil {
         self.model.cancelCut()
+      } else if self.finder.isActive {
+        self.closeFindBar()
       } else {
         return .ignored
       }
       return .handled
     }
     .onAppear {
-      // With the arrow keys, the user can go through the sidebar
-      if self.focus != .sidebar && self.focus != .itemName && !self.cellInput.isFormulaActive {
+      // With the arrow keys, the user can go through the sidebar, and in the find bar through the
+      // matches
+      if self.focus != .sidebar && self.focus != .itemName && self.focus != .find &&
+          self.focus != .replacement && !self.cellInput.isFormulaActive {
         self.focus = .grid
       }
+    }
+  }
+
+  // MARK: - Finding and replacing
+
+  private var findMenu: FindMenu? {
+    guard self.showsSheet, self.sheet != nil else {
+      return nil
+    }
+    return FindMenu(isEnabled: !self.isTypingFormula, isEditable: self.isEditable) {
+      self.perform($0)
+    }
+  }
+
+  private func findBar(_ sheet: SheetSnapshot) -> some View {
+    let query = self.finder.query(sheet: sheet.id)
+    return FindBar(model: self.model, finder: self.finder, sheet: sheet.id,
+                   selection: self.selection(sheet), focus: self.$focus,
+                   isEditable: self.isEditable) { action in
+      switch action {
+        case .next:
+          self.finder.recordSearch()
+          self.showMatch(isForward: true)
+        case .previous:
+          self.finder.recordSearch()
+          self.showMatch(isForward: false)
+        case .replace:
+          self.replaceMatch()
+        case .replaceAll:
+          self.replaceAll()
+        case .close:
+          self.closeFindBar()
+      }
+    }
+    .disabled(self.isTypingFormula)
+    .onChange(of: FindTrigger(query, self.model), initial: true) {
+      self.finder.update(query, self.model) {
+        self.showMatch(includesCell: true)
+      }
+    }
+  }
+
+  /// When to search again: also if the workbook or the results of formulas change
+  private struct FindTrigger: Equatable {
+    let query: CellFinder.Query
+    let version: Int
+    let stateVersion: Int
+
+    init(_ query: CellFinder.Query, _ model: WorkbookModel) {
+      self.query = query
+      // The versions are not observed, but what they count
+      _ = model.workbook
+      _ = model.states
+      self.version = model.version
+      self.stateVersion = model.stateVersion
+    }
+  }
+
+  private func perform(_ action: FindAction) {
+    guard !self.isTypingFormula, self.commit(), self.showsSheet, let sheet = self.sheet else {
+      return
+    }
+    switch action {
+      case .find:
+        self.openFindBar()
+      case .replace:
+        self.finder.showsReplace = true
+        self.openFindBar()
+      case .next, .previous:
+        if self.finder.isActive {
+          self.finder.recordSearch()
+          self.showMatch(isForward: action == .next)
+        } else {
+          self.openFindBar(showsMatch: true)
+        }
+      case .useSelection:
+        let pos = self.selection(sheet).active
+        let content = sheet.cells[pos]?.content
+        if case .value(let value, _) = content, let text = value.string {
+          self.finder.text = text
+        } else {
+          self.finder.text = self.model.input(at: pos, sheet: sheet.id) ??
+            self.model.state(of: pos, sheet: sheet.id)?.text ?? ""
+        }
+        if self.finder.options.kind == .regularExpression {
+          self.finder.options.kind = .contains
+        }
+        if case .formula = content {
+          self.finder.options.includesFormulas = true
+        }
+        self.openFindBar(showsMatch: true)
+    }
+  }
+
+  /// Opens the bar with the text of the last time. If `showsMatch` is true, the first match gets
+  /// selected.
+  private func openFindBar(showsMatch: Bool = false) {
+    if self.finder.isActive {
+      self.focusFindBar(.find)
+      return
+    }
+    self.finder.open(showsMatch: showsMatch)
+    // The field exists only after the next update of the views
+    Task {
+      self.focusFindBar(.find)
+    }
+  }
+
+  private func closeFindBar() {
+    if self.commit() {
+      self.finder.recordSearch()
+      self.finder.close()
+      self.requestFocus(.grid)
+    }
+  }
+
+  private func focusFindBar(_ field: Field) {
+    let isOutdated = self.cellInput.isFormulaActive
+    self.cellInput.isBrowsing = false
+    self.cellInput.isFormulaActive = false
+    if self.focus == field && !isOutdated {
+      #if os(macOS)
+      // The user can type another text at once, as after opening the bar
+      NSApp.sendAction(#selector(NSText.selectAll(_:)), to: nil, from: nil)
+      #endif
+      return
+    }
+    self.focusRequest = (field, .now)
+    if self.focus == field {
+      // It did not notice that a text field for cells had the focus
+      self.focus = nil
+      Task {
+        self.focus = field
+      }
+    } else {
+      self.focus = field
+    }
+  }
+
+  /// Selects the next or the previous match. The find bar keeps the focus.
+  private func showMatch(isForward: Bool = true, includesCell: Bool = false) {
+    guard let sheet = self.sheet else {
+      return
+    }
+    if !includesCell {
+      self.finder.message = nil
+    }
+    if let match = self.finder.match(after: self.selection(sheet).active, sheet: sheet.id,
+                                     sheets: self.model.workbook.sheets.map(\.id),
+                                     isForward: isForward, includesCell: includesCell) {
+      self.show(match)
+    } else if !includesCell {
+      #if os(macOS)
+      NSSound.beep()
+      #endif
+    }
+  }
+
+  private func show(_ match: CellSearch.Match) {
+    guard self.commit(), self.model.workbook[sheet: match.sheet] != nil else {
+      return
+    }
+    let selection = GridSelection(match.position)
+    if self.item == .sheet(match.sheet) {
+      self.cellInput.selections[match.sheet] = selection
+      self.jumps += 1
+      return
+    }
+    let staysInBar = self.focus == .find || self.focus == .replacement
+    if staysInBar, let field = self.focus {
+      // The sidebar can get the focus when the grid of the other sheet disappears
+      self.focusRequest = (field, .now)
+    }
+    self.show(.sheet(match.sheet))
+    // The grid scrolls to a new selection only if it is visible already
+    Task {
+      self.cellInput.selections[match.sheet] = selection
+      self.jumps += 1
+      if !staysInBar {
+        self.requestFocus(.grid)
+      }
+    }
+  }
+
+  /// Replaces what was found in the selected cell, and selects the next match.
+  private func replaceMatch() {
+    guard let sheet = self.sheet, let search = self.finder.search,
+          let index = self.finder.index(of: self.selection(sheet).active, sheet: sheet.id) else {
+      return
+    }
+    let match = self.finder.matches[index]
+    self.replace([match], search) { outcome in
+      if outcome.invalidCount > 0 {
+        self.finder.message = String(localized:
+          "The formula would not be valid, so it stays as it is.")
+      } else if outcome.count > 0, self.sheet?.id == match.sheet,
+                self.sheet.map({ self.selection($0).active }) == match.position {
+        // Otherwise, the user has selected something else while a program was running
+        self.showMatch()
+      }
+    }
+  }
+
+  private func replaceAll() {
+    guard let search = self.finder.search else {
+      return
+    }
+    let result = self.finder.result
+    let matches = result.matches.filter(\.canReplace)
+    self.replace(matches, search) { outcome in
+      self.finder.message = outcome.message(
+        shownCount: result.matches.count - matches.count, hiddenCount: result.hiddenCount)
+    }
+  }
+
+  private func replace(_ matches: [CellSearch.Match],
+                       _ search: CellSearch,
+                       completion: @escaping (WorkbookModel.ReplaceOutcome) -> Void) {
+    guard self.isEditable, !self.finder.isReplacing, self.commit() else {
+      return
+    }
+    let replacement = self.finder.replacement
+    self.finder.recordReplacement()
+    self.finder.isReplacing = true
+    self.perform {
+      defer {
+        self.finder.isReplacing = false
+      }
+      completion(try await self.model.replace(matches, with: replacement, search))
     }
   }
 

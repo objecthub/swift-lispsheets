@@ -22,6 +22,20 @@ struct CellTextField: NSViewRepresentable {
     var alignment = NSTextAlignment.left
     /// Does the text continue in another line? Otherwise, it scrolls sideways.
     var wraps = false
+    /// The additional space between letters
+    var tracking: CGFloat = 0
+
+    /// The look in the formula bar
+    static var bar: Look {
+      let font = NSFont.monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+      let padding = (FieldStyle.height - Look.lineHeight(of: font)) / 2
+      return Look(font: font, padding: CGSize(width: 10, height: padding), wraps: true,
+                  tracking: FieldStyle.tracking * font.pointSize)
+    }
+
+    static func lineHeight(of font: NSFont) -> CGFloat {
+      return NSLayoutManager().defaultLineHeight(for: font)
+    }
   }
 
   /// What happens when the user types
@@ -51,13 +65,23 @@ struct CellTextField: NSViewRepresentable {
   let look: Look
   let actions: Actions
 
+  /// The number of lines in the formula bar after which the text scrolls
+  static let maxLines = 6
+
+  /// Does this field have the focus, or should it have it?
+  fileprivate var isActive: Bool {
+    return self.input.isFormulaActive && self.input.place == self.place
+  }
+
   func makeNSView(context: Context) -> NSScrollView {
     let view = CellTextView(frame: .zero)
     view.setUp(self)
-    let scrollView = NSScrollView()
+    let scrollView = CellScrollView()
     scrollView.drawsBackground = false
     scrollView.borderType = .noBorder
-    scrollView.hasVerticalScroller = false
+    scrollView.hasVerticalScroller = self.place == .bar
+    scrollView.autohidesScrollers = true
+    scrollView.scrollerStyle = .overlay
     scrollView.hasHorizontalScroller = false
     scrollView.verticalScrollElasticity = .none
     scrollView.horizontalScrollElasticity = .none
@@ -76,9 +100,48 @@ struct CellTextField: NSViewRepresentable {
       // It gets its size from the grid
       return proposal.replacingUnspecifiedDimensions()
     }
-    let line = NSLayoutManager().defaultLineHeight(for: self.look.font)
-    return CGSize(width: proposal.replacingUnspecifiedDimensions().width,
-                  height: line.rounded(.up) + 2 * self.look.padding.height)
+    let width = proposal.replacingUnspecifiedDimensions().width
+    let lines = self.isActive ? self.lineCount(width: width - 2 * self.look.padding.width) : 1
+    return CGSize(width: width, height: CGFloat(lines) * Look.lineHeight(of: self.look.font) +
+                    2 * self.look.padding.height)
+  }
+
+  /// The number of visible lines if the text has the given width
+  private func lineCount(width: CGFloat) -> Int {
+    let charWidth = self.look.font.maximumAdvancement.width + self.look.tracking
+    guard width > charWidth, charWidth > 0 else {
+      return 1
+    }
+    // More characters do not fit into the visible lines anyway
+    let maxLength = Int(width / charWidth + 1) * CellTextField.maxLines
+    var text = String(self.actions.text().prefix(maxLength))
+    if text.last?.isNewline ?? true {
+      // The cursor is in the last line, although it is empty
+      text += " "
+    }
+    let height = (text as NSString).boundingRect(
+      with: CGSize(width: width, height: .greatestFiniteMagnitude),
+      options: [.usesLineFragmentOrigin, .usesFontLeading],
+      attributes: [.font: self.look.font, .kern: self.look.tracking]).height
+    let lines = Int((height / Look.lineHeight(of: self.look.font)).rounded())
+    return min(max(lines, 1), CellTextField.maxLines)
+  }
+}
+
+///
+/// Shows the first line again when the height has grown to that of the text
+///
+private final class CellScrollView: NSScrollView {
+  override func setFrameSize(_ size: NSSize) {
+    super.setFrameSize(size)
+    guard let view = self.documentView else {
+      return
+    }
+    let maxY = max(view.frame.minY, view.frame.maxY - self.contentSize.height)
+    if self.contentView.bounds.minY > maxY {
+      self.contentView.scroll(to: NSPoint(x: self.contentView.bounds.minX, y: maxY))
+      self.reflectScrolledClipView(self.contentView)
+    }
   }
 }
 
@@ -115,6 +178,7 @@ final class CellTextView: NSTextView {
     self.isGrammarCheckingEnabled = false
     self.smartInsertDeleteEnabled = false
     self.drawsBackground = false
+    self.textStorage?.delegate = self
     self.textContainer?.lineFragmentPadding = 0
     self.minSize = .zero
     self.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude,
@@ -135,7 +199,7 @@ final class CellTextView: NSTextView {
 
   /// Should this field have the focus?
   private var isActive: Bool {
-    return self.field.map { $0.input.isFormulaActive && $0.input.place == $0.place } ?? false
+    return self.field?.isActive ?? false
   }
 
   private var hasFocus: Bool {
@@ -153,7 +217,7 @@ final class CellTextView: NSTextView {
       paragraph.alignment = field.look.alignment
       self.defaultParagraphStyle = paragraph
       self.typingAttributes = [.font: field.look.font, .foregroundColor: field.look.color,
-                               .paragraphStyle: paragraph]
+                               .paragraphStyle: paragraph, .kern: field.look.tracking]
       self.alignment = field.look.alignment
       self.textContainerInset = field.look.padding
     }
@@ -161,9 +225,22 @@ final class CellTextView: NSTextView {
     // away
     self.isEditable = field.isEditable || self.isActive
     self.isSelectable = true
+    self.updateLines()
     self.updateText()
     self.updateColors()
     self.updateFocus()
+  }
+
+  /// Without the focus, the formula bar has one line, with an ellipsis if there is more text.
+  private func updateLines() {
+    guard let field = self.field, field.place == .bar, let container = self.textContainer else {
+      return
+    }
+    let maxLines = field.isActive ? 0 : 1
+    if container.maximumNumberOfLines != maxLines {
+      container.maximumNumberOfLines = maxLines
+      container.lineBreakMode = maxLines == 1 ? .byTruncatingTail : .byWordWrapping
+    }
   }
 
   private func updateText() {
@@ -418,6 +495,19 @@ final class CellTextView: NSTextView {
 
   private func handleArrow(_ columns: Int, _ rows: Int, _ extends: Bool) -> Bool {
     return self.field?.actions.arrow(columns, rows, extends) ?? false
+  }
+}
+
+extension CellTextView: NSTextStorageDelegate {
+
+  /// All text has the same space between its letters, no matter where it comes from
+  func textStorage(_ textStorage: NSTextStorage,
+                   willProcessEditing editedMask: NSTextStorageEditActions,
+                   range editedRange: NSRange,
+                   changeInLength delta: Int) {
+    if let tracking = self.field?.look.tracking, tracking != 0 {
+      textStorage.addAttribute(.kern, value: tracking, range: editedRange)
+    }
   }
 }
 #endif

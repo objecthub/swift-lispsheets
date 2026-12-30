@@ -29,6 +29,7 @@ struct LispSheetsApp: App {
     #endif
     .commands {
       ClipboardCommands()
+      FindCommands()
       InsertCommands()
       FormatCommands()
       #if os(macOS)

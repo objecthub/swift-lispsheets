@@ -271,7 +271,15 @@ final class WorkbookModel {
   private var lastInput: (pos: CellPosition, sheet: SheetID, text: String?)? = nil
 
   /// What the cells with content show
-  private(set) var states: [SheetID: [CellPosition: CellState]] = [:]
+  private(set) var states: [SheetID: [CellPosition: CellState]] = [:] {
+    didSet {
+      // This does not refer to the old value, which would copy it
+      self.stateVersion += 1
+    }
+  }
+
+  /// Counts the changes of `states`
+  @ObservationIgnored private(set) var stateVersion = 0
 
   /// What the interface shows of the tables
   private(set) var tableStates: [TableID: TableState] = [:]
@@ -958,6 +966,76 @@ final class WorkbookModel {
       }
     }
     try self.setContents(contents, sheet: id, "Convert to Value")
+  }
+
+  // MARK: - Finding and replacing
+
+  /// Returns what `CellSearch` needs to know about a sheet, or about all sheets.
+  func searchSources(sheet id: SheetID?, area: StyleArea? = nil) -> [CellSearch.Source] {
+    return self.workbook.sheets.filter { id == nil || $0.id == id }.map {
+      CellSearch.Source(sheet: $0, states: self.states[$0.id] ?? [:], area: area)
+    }
+  }
+
+  /// How many cells `replace` has changed, and how many it could not change
+  nonisolated struct ReplaceOutcome: Equatable, Sendable {
+    var count = 0
+    /// Formulas and expressions that would have a syntax error
+    var invalidCount = 0
+  }
+
+  /// Replaces what was found in the given cells, as one undo step. This is an edit, so it can call
+  /// change handlers. It waits until the engine is free. Cells that have changed meanwhile stay as
+  /// they are.
+  func replace(_ matches: [CellSearch.Match],
+               with replacement: String,
+               _ search: CellSearch) async throws -> ReplaceOutcome {
+    var contents: [(match: CellSearch.Match, content: CellContent)] = []
+    for match in matches where match.canReplace {
+      if let content = self.workbook[sheet: match.sheet]?.cells[match.position]?.content {
+        contents.append((match, content))
+      }
+    }
+    let old = contents
+    // This can take long for many cells
+    let replacements = await Task.detached {
+      old.map { search.replacement(in: $0.content, with: replacement) }
+    }.value
+    var outcome = ReplaceOutcome()
+    try await self.whenFree {
+      var cells: [SheetID: [CellPosition: Cell]] = [:]
+      var edited: [SheetID: [CellPosition: CellContent?]] = [:]
+      for ((match, content), replacement) in zip(old, replacements) {
+        guard let replacement,
+              var cell = self.workbook[sheet: match.sheet]?.cells[match.position],
+              cell.content == content else {
+          continue
+        }
+        guard case .content(let new) = replacement else {
+          outcome.invalidCount += 1
+          continue
+        }
+        outcome.count += 1
+        if new != content {
+          cell.content = new
+          cells[match.sheet, default: [:]][match.position] = cell
+          if self.canCallHandlers(match.position, sheet: match.sheet) {
+            edited[match.sheet, default: [:]].updateValue(new, forKey: match.position)
+          }
+        }
+      }
+      for id in cells.keys {
+        try self.checkUndamaged(.sheet(id))
+      }
+      guard !cells.isEmpty else {
+        return
+      }
+      let actionName = "Replace"
+      self.replaceCells(cells, actionName,
+                        edit: edited.isEmpty ? nil : Edit(edited, actionName: actionName,
+                                                          previous: self.revision))
+    }
+    return outcome
   }
 
   /// Changes the contents of cells for the user, as one undo step. If a program has added change

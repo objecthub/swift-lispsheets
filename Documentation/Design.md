@@ -39,6 +39,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
+| [Finding and replacing](#finding-and-replacing) in the app | Implemented |
+| Finding and replacing from programs | Not implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
 | [Managing assets](#assets) with folders | Implemented |
@@ -437,6 +439,11 @@ workbook.
 - **Where.** On the Mac, the user types into the cell itself, and the formula bar shows the same text.
   A click into the bar continues there, and then the cell shows what is typed. On iPhone and iPad,
   the user always types into the bar, and the cell shows the text.
+- **Formula bar.** The field for the content has the same height and shape as the one for the selected
+  cells beside it, and as those of the find bar. While the user types there, it grows with the text up
+  to six lines, and then scrolls. It covers the cells below it, so nothing in the sheet moves. Without
+  the focus, it has one line, which ends with an ellipsis if there is more text. The buttons beside it
+  are as high as one line, and stay beside the first one.
 - **Start.** Typing replaces the content of the active cell. Return, F2 or a click on the selected
   cell opens its content.
 - **Size.** The text field covers the cell. It grows with the text, and at the edge of the grid
@@ -632,6 +639,62 @@ merged cells of the sheet. The document and the interpreter get the moved cells 
 
 `SortPlan` holds which row goes where. The document and the interpreter get the moved cells like after
 pasting, so only the formulas that depend on them are computed again.
+
+### Finding and replacing
+
+*This section is implemented, except for the procedures for programs.*
+
+A bar above the formula bar finds text in cells while the user types it, and replaces it. Everything
+that changes while the user goes through the matches is below the bar.
+
+- **Commands.** The menu Edit has the submenu "Find": ⌘F opens the bar, ⌥⌘F with the field for
+  replacing, ⌘G and ⇧⌘G go to the next and previous match, and ⌘E searches the content of the active
+  cell. If a program or the output of the console has the focus, the commands are about its text. On
+  iPhone and iPad, the toolbar has a button for the bar. While the user is typing a formula, the bar
+  is disabled.
+- **The bar** looks similar to the one for text in Mac apps: the text with the number of matches, the
+  buttons for the previous and next match, where to search, "Done" and "Replace", which shows a second
+  field below the text. If there is little space, only the buttons for the matches stay beside the
+  text, and the others are below it. The text field keeps its length while the user goes through the
+  matches. Messages, e.g. how many cells were replaced, are beside "Replace All", or below it if there
+  is too little space.
+- **What matches.** A cell matches if its content or the text that it shows contains the text. So
+  `1,250` and `1250` both find a price that is shown as `1,250.00`, and `#ERROR` finds errors. The
+  source of formulas is only searched with the button "Formulas", their results always. Images and
+  checkboxes, programs and definitions of tables are not searched.
+- **Options** are in the menu of the magnifying glass: Ignore Case, Wrap Around, and one of
+  Contains, Starts With, Full Word, Whole Cell and Regular Expression. "Starts With" is about the start
+  of a word, not of the cell. A regular expression defines itself which part of a cell has to match, so
+  it cannot be combined with the others. The text field shows a symbol for it. Accents always make a
+  difference.
+- **Recent searches.** The same menu has the last 15 searches and the last 15 replacements of all
+  workbooks. A search gets there when the user goes to a match, replaces something or closes the bar,
+  not while typing. It remembers everything that the user has chosen, except for where to search, i.e.
+  the button "Formulas" and the selector beside it. Searching the same text with other options
+  replaces the old entry, but a regular expression and plain text are different. A replacement is
+  shown as "From → To", or "From → (nothing)" if the text was removed. Choosing it restores both texts
+  and all options of the menu, but does not replace anything yet.
+- **Where.** What defines where to search is outside of the menu: the button "Formulas", which has the
+  symbol ƒ(x), and the selector beside it. The bar searches the visible sheet, the cells that were
+  selected when the user chose "Selection", or all sheets. Matches in hidden columns and rows are left
+  out, but the bar shows their number.
+- **Matches** are yellow, and the current one is orange. If only the shown text matches, there is a
+  frame instead. The current match is the active cell. After the last match, the first one follows,
+  unless "Wrap Around" is off. Return and Shift-Return go through them, and Escape closes the bar. The
+  result follows when the workbook changes.
+- **Replacing** changes all occurrences in a cell. "Replace" then goes to the next match, "Replace All"
+  changes all cells and shows how many. The new text is read as if the user had typed it, so `a12`
+  without the `a` becomes a number. But text never becomes a formula, and text with an apostrophe
+  stays text. In regular expressions, `$1` is the first group, and `\n` a new line.
+- **What stays.** If only the shown text matches, there is nothing to replace. A formula that would
+  have a syntax error does not change. The bar counts both.
+- **Undo and change handlers.** A replacement is one undo step, also in several sheets, and calls
+  change handlers like pasting. While a program runs, it waits.
+- **Programs** will use `range-find` and `range-replace!`.
+
+`CellSearch` has the rules and does not need the interface. `CellFinder` holds the state of the bar. It
+searches a snapshot of the sheets outside of the main thread and stops when the user types on.
+`SearchHistory` keeps the recent searches and replacements in the user defaults.
 
 ### Cut, copy and paste
 
@@ -1130,10 +1193,10 @@ enter the date in column C when someone fills in column B. Usually, an initializ
 
 Rules:
 
-- **What triggers it.** Only direct edits: the user types into cells of the range, clears
-  them, pastes into them, fills them, or moves cells out of it or into it. Changes by a program are not direct edits, even if the user
-  has started it, such as a command. New results of formulas, changed styles, inserted or deleted
-  rows and columns, undo and redo do not trigger it.
+- **What triggers it.** Only direct edits: the user types into cells of the range, clears them,
+  pastes into them, fills them, replaces text in them, or moves cells out of it or into it. Changes
+  by a program are not direct edits, even if the user has started it, such as a command. New results
+  of formulas, changed styles, inserted or deleted rows and columns, undo and redo do not trigger it.
 - **No chains.** Changes by handlers, commands and `populate` do not trigger handlers, so handlers
   cannot call each other endlessly.
 - **One call per edit.** The handler gets two arguments: the sheet, and a list of the changed cells
@@ -1609,7 +1672,8 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app.
+All steps are done, except for editing the records of CSV and SQLite tables in the app, and finding
+and replacing from programs.
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.
