@@ -4,6 +4,7 @@
 //
 
 import Foundation
+import LispKitCS
 import Testing
 @testable import LispSheets
 
@@ -38,6 +39,82 @@ struct SheetFormattingTests {
     // Cells without a style and content are not stored
     try sheet.changeStyles(in: self.area("A1:B2")) { $0.bold = nil }
     #expect(sheet.cells.count == 1)
+  }
+
+  @Test func insertedRowsLookLikeTheSourceRow() throws {
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.changeStyles(in: StyleArea(columns: 0...0, rows: nil)) { $0.background = self.blue }
+    sheet.changeStyles(in: StyleArea(columns: nil, rows: 1...1)) { $0.background = self.red }
+    try sheet.changeStyles(in: self.area("C2:C2")) { $0.bold = true }
+    sheet.cells[try self.position("C2")]?.content = try CellContent(input: "7")
+    sheet.layout.rowHeights[1] = 50
+    let row = try ["A2", "B2", "C2"].map { try self.style($0, sheet) }
+    let next = try ["A3", "B3", "C3"].map { try self.style($0, sheet) }
+    // Above the source, which moves down
+    var above = sheet
+    above.apply(.insertRows(at: 1, count: 2), likeIndex: 1)
+    for index in 2...4 {
+      #expect(try ["A", "B", "C"].map { try self.style("\($0)\(index)", above) } == row)
+      #expect(above.layout.rowHeights[index - 1] == 50)
+    }
+    #expect(try ["A5", "B5", "C5"].map { try self.style($0, above) } == next)
+    #expect(try above.cells[self.position("C2")]?.content == nil)
+    #expect(try above.cells[self.position("C4")]?.content != nil)
+    // Below it
+    var below = sheet
+    below.apply(.insertRows(at: 2, count: 1), likeIndex: 1)
+    #expect(try ["A3", "B3", "C3"].map { try self.style($0, below) } == row)
+    #expect(try ["A4", "B4", "C4"].map { try self.style($0, below) } == next)
+    #expect(try below.cells[self.position("C3")]?.content == nil)
+    // Programs insert rows without a format
+    var plain = sheet
+    plain.apply(.insertRows(at: 2, count: 1))
+    #expect(try ["A3", "B3", "C3"].map { try self.style($0, plain) } == next)
+    #expect(plain.layout.rowHeights[2] == nil)
+  }
+
+  @Test func insertedColumnsLookLikeTheSourceColumn() throws {
+    var sheet = WorkbookSheet(name: "Data")
+    sheet.changeStyles(in: StyleArea(columns: 1...1, rows: nil)) { $0.background = self.blue }
+    try sheet.changeStyles(in: self.area("B3:B3")) { $0.italic = true }
+    sheet.layout.columnWidths[1] = 200
+    sheet.layout.hiddenColumns.insert(1...1)
+    for index in [1, 2] {
+      var changed = sheet
+      changed.apply(.insertColumns(at: index, count: 1), likeIndex: 1)
+      for name in ["B", "C"] {
+        #expect(try self.style("\(name)1", changed) == CellStyle(background: self.blue))
+        #expect(try self.style("\(name)3", changed) ==
+                  CellStyle(italic: true, background: self.blue))
+      }
+      #expect(try self.style("D1", changed) == CellStyle())
+      #expect(changed.layout.columnWidths == [1: 200, 2: 200])
+      // The new one is visible
+      #expect(!changed.layout.hiddenColumns.contains(index))
+    }
+  }
+
+  @Test func insertedRowsContinueBorders() throws {
+    let line = CellBorders.Edge(color: nil, width: 1)
+    func border(_ side: CellBorders.Side, _ name: String, _ sheet: WorkbookSheet) throws
+        -> CellBorders.Edge? {
+      return sheet.border(side, at: try self.position(name), workbookStyle: CellStyle())
+    }
+    var sheet = WorkbookSheet(name: "Data")
+    try sheet.setBorders([.top, .left], line, in: self.area("B2:B2"), workbookStyle: CellStyle())
+    // The line above the source is not repeated below it
+    var below = sheet
+    below.apply(.insertRows(at: 2, count: 1), likeIndex: 1)
+    #expect(try border(.top, "B2", below) == line && border(.top, "B3", below) == nil)
+    #expect(try border(.bottom, "B3", below) == nil && border(.left, "B3", below) == line)
+    // In a grid, all lines continue
+    try sheet.setBorders(.all, line, in: self.area("B2:C4"), workbookStyle: CellStyle())
+    sheet.apply(.insertRows(at: 2, count: 2), likeIndex: 1)
+    for row in 2...6 {
+      for side in CellBorders.Side.allCases {
+        #expect(try border(side, "B\(row)", sheet) == line)
+      }
+    }
   }
 
   @Test func theLastChangeWinsWhereAColumnCrossesARow() throws {

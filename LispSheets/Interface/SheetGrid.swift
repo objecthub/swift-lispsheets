@@ -47,7 +47,7 @@ struct SheetGrid: View {
 
   /// Called when the user inserts or deletes columns or rows. The selection is the one after
   /// inserting them, and nil if they are deleted.
-  let change: (CSSheetChange, GridSelection?) -> Void
+  let change: (GridSelection.ChangeItem, GridSelection?) -> Void
 
   /// Called when the user drags the names of selected columns or rows to another place
   let move: (IndexMove) -> Void
@@ -659,7 +659,7 @@ struct SheetGrid: View {
             Divider()
             ForEach(target.changes, id: \.change) { item in
               Button(item.title, role: item.change.isInsertion ? nil : .destructive) {
-                self.change(item.change, target.inserted(by: item.change))
+                self.change(item, target.inserted(by: item.change))
               }
               // Something has to remain, and the size of a sheet has a limit
               .disabled(!self.sheet.layout.permits(item.change))

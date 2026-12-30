@@ -13,8 +13,12 @@ nonisolated extension WorkbookSheet {
 
   /// Moves the cells, sizes, styles and tables of the sheet. The formulas are not changed
   /// here, since finding their references needs the interpreter. A table disappears together
-  /// with the row of its column names. Cells that are inserted into a merged one belong to it.
-  mutating func apply(_ change: CSSheetChange, workbookStyle: CellStyle = CellStyle()) {
+  /// with the row of its column names. Cells that are inserted into a merged one belong to it. If
+  /// `source` is not nil, inserted rows or columns look like this one, which is counted before the
+  /// change.
+  mutating func apply(_ change: CSSheetChange,
+                      likeIndex source: Int? = nil,
+                      workbookStyle: CellStyle = CellStyle()) {
     self.cells = change.moved(self.cells)
     if change.affectsRows {
       self.layout.rowCount = self.layout.count(after: change)
@@ -30,6 +34,9 @@ nonisolated extension WorkbookSheet {
       self.styles.columns = change.moved(self.styles.columns)
     }
     self.layout.showSomething()
+    if let source, change.isInsertion {
+      self.copyLook(ofIndex: source, toInserted: change)
+    }
     self.moveMergedAreas(change, workbookStyle: workbookStyle)
     self.tables = self.tables.compactMap { table in
       guard case .region(let area) = table.source else {
@@ -44,6 +51,48 @@ nonisolated extension WorkbookSheet {
       var table = table
       table.source = .region(CellArea(columns: moved.columns, rows: moved.rows))
       return table
+    }
+  }
+
+  /// Gives inserted rows or columns the format and size of the one at `source`. This includes the
+  /// formats of its cells, but neither contents nor merged cells.
+  private mutating func copyLook(ofIndex source: Int, toInserted change: CSSheetChange) {
+    guard let old = change.adjusted(source) else {
+      return
+    }
+    let inserted = change.index..<(change.index + change.count)
+    // Neighbors share an edge, so the border of `source` towards the inserted ones is also at their
+    // opposite side. The one at its other side stays there, e.g. a line above a header.
+    let (first, last): (CellBorders.Side, CellBorders.Side) =
+      change.affectsRows ? (.top, .bottom) : (.left, .right)
+    let edge = source < change.index ? last : first
+    func copy(_ style: CellStyle) -> CellStyle? {
+      var copy = style
+      copy.setBorder(style.borders?[edge], edge.opposite)
+      return copy.isEmpty ? nil : copy
+    }
+    if change.affectsRows {
+      let style = self.styles.rows[old].flatMap(copy)
+      for row in inserted {
+        self.styles.rows[row] = style
+        self.layout.rowHeights[row] = self.layout.rowHeights[old]
+      }
+    } else {
+      let style = self.styles.columns[old].flatMap(copy)
+      for column in inserted {
+        self.styles.columns[column] = style
+        self.layout.columnWidths[column] = self.layout.columnWidths[old]
+      }
+    }
+    for (pos, cell) in self.cells where (change.affectsRows ? pos.row : pos.column) == old {
+      guard let style = cell.style.flatMap(copy) else {
+        continue
+      }
+      for index in inserted {
+        let new = change.affectsRows ? CellPosition(column: pos.column, row: index) :
+          CellPosition(column: index, row: pos.row)
+        self.cells[new] = Cell(style: style)
+      }
     }
   }
 
@@ -70,13 +119,15 @@ nonisolated extension WorkbookSheet {
 nonisolated extension Workbook {
 
   /// Inserts or deletes rows or columns of a sheet. `sources` are the new sources of the formulas
-  /// of all sheets that refer to moved cells.
+  /// of all sheets that refer to moved cells. Inserted ones look like the one at `source`.
   mutating func apply(_ change: CSSheetChange,
+                      likeIndex source: Int? = nil,
                       toSheet id: SheetID,
                       sources: [SheetID: [CellPosition: String]]) {
     for index in self.sheets.indices {
       if self.sheets[index].id == id {
-        self.sheets[index].apply(change, workbookStyle: self.settings.style)
+        self.sheets[index].apply(change, likeIndex: source,
+                                 workbookStyle: self.settings.style)
       }
       for (pos, source) in sources[self.sheets[index].id] ?? [:] {
         if case .formula(_, let syntax) = self.sheets[index].cells[pos]?.content {

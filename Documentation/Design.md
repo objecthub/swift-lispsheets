@@ -368,6 +368,10 @@ Users select a range and change its style in a panel. Programs can do the same w
   columns C to E selected, "Insert 3 Columns Before" and "Insert 3 Columns After" insert three
   columns next to the selection, and "Delete Columns C–E" deletes all three. In the menu of another
   column or row, they are about this one only.
+- **Format.** As in Google Sheets, new columns and rows get the format of the selected one next to
+  them: "Insert Row Above" copies the first selected row, "Insert Row Below" the last. This includes
+  the formats of single cells, borders, the width of a column and a fixed height of a row, but
+  neither contents nor merged cells. Programs insert columns and rows without a format.
 - **Selection.** After inserting, the new columns or rows are selected.
 - **Undo.** Each command is one undo step.
 

@@ -1831,9 +1831,12 @@ final class WorkbookModel {
 
   // MARK: - Rows and columns
 
-  /// Inserts or deletes rows or columns. Formulas follow the moved cells. Returns when the
-  /// document has changed.
-  func apply(_ change: CSSheetChange, toSheet id: SheetID) async throws {
+  /// Inserts or deletes rows or columns. Formulas follow the moved cells. If `source` is not nil,
+  /// inserted ones get the format and size of this row or column. Returns when the document has
+  /// changed.
+  func apply(_ change: CSSheetChange,
+             likeIndex source: Int? = nil,
+             toSheet id: SheetID) async throws {
     guard change.isValid else {
       throw ModelError.invalidChange
     }
@@ -1851,7 +1854,7 @@ final class WorkbookModel {
       self.cut = nil
       self.registerRestoring(self.revision, change.actionName)
       let sources = engine.apply(change, toSheet: id)
-      self.workbook.apply(change, toSheet: id, sources: sources)
+      self.workbook.apply(change, likeIndex: source, toSheet: id, sources: sources)
       engine.setTables(self.workbook.sheets[index].tables, ofSheet: id)
       self.states[id] = change.moved(self.states[id] ?? [:])
       self.rowHeights.changedAll(ofSheet: id)

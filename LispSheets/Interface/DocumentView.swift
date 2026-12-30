@@ -1949,13 +1949,13 @@ struct WorkbookView: View {
       } else if self.focus != .grid || self.cellInput.isFormulaActive {
         self.requestFocus(.grid)
       }
-    }, change: { change, inserted in
+    }, change: { item, inserted in
       guard self.commit() else {
         return
       }
       let old = self.cellInput.selections[sheet.id]
       self.perform {
-        try await self.model.apply(change, toSheet: sheet.id)
+        try await self.model.apply(item.change, likeIndex: item.source, toSheet: sheet.id)
         // The user can have selected something else in the meantime
         if let inserted, self.cellInput.selections[sheet.id] == old {
           self.cellInput.selections[sheet.id] = inserted
