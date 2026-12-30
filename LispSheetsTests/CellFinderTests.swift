@@ -67,10 +67,14 @@ struct CellFinderTests {
     #expect(self.history.searches.prefix(2).map(\.text) == ["10", "20"])
     #expect(self.history.searches.count == SearchHistory.maxCount)
     // The same text with other options replaces the old entry
-    let search = Search(text: "20", matchesCase: true, kind: .wholeCell, isRegularExpression: true)
+    let search = Search(text: "20", matchesCase: true, kind: .wholeCell)
     self.history.add(search)
     #expect(self.history.searches.first == search)
     #expect(self.history.searches.prefix(3).map(\.text) == ["20", "10", "19"])
+    // But a regular expression is another search
+    self.history.add(Search(text: "20", isRegularExpression: true))
+    #expect(self.history.searches.prefix(3).map(\.text) == ["20", "20", "10"])
+    #expect(self.history.searches.prefix(2).map(\.isRegularExpression) == [true, false])
     #expect(self.history.searches.count == SearchHistory.maxCount)
     let stored = SearchHistory(defaults: self.defaults)
     #expect(stored.searches == self.history.searches)

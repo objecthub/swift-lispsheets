@@ -46,9 +46,10 @@ final class SearchHistory {
     guard !search.text.isEmpty, search != self.searches.first else {
       return
     }
-    // With other options, the same text would look the same in the menu
+    // The same text is there only once, whatever the other options are. Regular expressions are
+    // different, and have a symbol in the menu.
     self.searches = SearchHistory.adding(search, to: self.searches.filter {
-      $0.text != search.text
+      $0.text != search.text || $0.isRegularExpression != search.isRegularExpression
     })
     self.defaults.set(try? JSONEncoder().encode(self.searches), forKey: SearchHistory.searchesKey)
   }
