@@ -5,6 +5,7 @@
 
 import Foundation
 import Testing
+import LispKitCS
 @testable import LispSheets
 
 @MainActor
@@ -34,8 +35,8 @@ struct CellSearchTests {
   }
 
   private func result(_ text: String,
-                      _ options: CellSearch.Options = CellSearch.Options(),
                       _ model: WorkbookModel,
+                      _ options: CellSearch.Options = CellSearch.Options(),
                       area: String? = nil,
                       allSheets: Bool = false) throws -> CellSearch.Result {
     let search = try #require(try CellSearch(text, options))
@@ -47,20 +48,20 @@ struct CellSearchTests {
 
   /// The names of the cells that match. Those in which nothing can be replaced are in brackets.
   private func find(_ text: String,
-                    _ options: CellSearch.Options = CellSearch.Options(),
                     _ model: WorkbookModel,
+                    _ options: CellSearch.Options = CellSearch.Options(),
                     area: String? = nil) throws -> [String] {
-    return try self.result(text, options, model, area: area).matches.map {
+    return try self.result(text, model, options, area: area).matches.map {
       $0.canReplace ? $0.position.description : "(\($0.position))"
     }
   }
 
   private func replace(_ text: String,
                        _ replacement: String,
-                       _ options: CellSearch.Options = CellSearch.Options(),
                        _ model: WorkbookModel,
+                       _ options: CellSearch.Options = CellSearch.Options(),
                        allSheets: Bool = false) async throws -> WorkbookModel.ReplaceOutcome {
-    let matches = try self.result(text, options, model, allSheets: allSheets).matches
+    let matches = try self.result(text, model, options, allSheets: allSheets).matches
     let search = try #require(try CellSearch(text, options))
     let outcome = try await model.replace(matches, with: replacement, search)
     await model.waitUntilIdle()
@@ -78,10 +79,10 @@ struct CellSearchTests {
     let model = try await self.makeModel([("B1", "Coffee"), ("A2", "tea"), ("A3", "iced coffee"),
                                           ("C1", "coffee cup"), ("A1", "Coffee")])
     #expect(try self.find("coffee", model) == ["A1", "B1", "C1", "A3"])
-    #expect(try self.find("coffee", self.wholeCell, model) == ["A1", "B1"])
-    #expect(try self.find("coffee", Options(matchesCase: true), model) == ["C1", "A3"])
+    #expect(try self.find("coffee", model, self.wholeCell) == ["A1", "B1"])
+    #expect(try self.find("coffee", model, Options(matchesCase: true)) == ["C1", "A3"])
     #expect(try self.find("coffee", model, area: "A2:C9") == ["A3"])
-    #expect(try self.find("^(tea|iced)", self.expression, model) == ["A2", "A3"])
+    #expect(try self.find("^(tea|iced)", model, self.expression) == ["A2", "A3"])
     #expect(try self.find("^(tea|iced)", model) == [])
     #expect(try CellSearch("") == nil)
     #expect(throws: CellSearch.InvalidExpression.self) {
@@ -101,10 +102,10 @@ struct CellSearchTests {
     }
     #expect(try self.find("1250", model) == ["A1", "A4"])
     // The separators depend on the locale
-    #expect(try self.find("2.?500.00", self.expression, model) == ["(A2)"])
-    #expect(try self.find("1.250.00", self.expression, model) == ["(A1)"])
+    #expect(try self.find("2.?500.00", model, self.expression) == ["(A2)"])
+    #expect(try self.find("1.250.00", model, self.expression) == ["(A1)"])
     #expect(try self.find("A1", model) == [])
-    #expect(try self.find("a1", self.formulas, model) == ["A2"])
+    #expect(try self.find("a1", model, self.formulas) == ["A2"])
     #expect(try self.find("#error", model) == ["(A3)"])
   }
 
@@ -121,7 +122,7 @@ struct CellSearchTests {
   }
 
   @Test func skipsCheckboxes() async throws {
-    let model = try await self.makeModel([("A1", "true"), ("A2", "=1 = 1"), ("B1", "'true")])
+    let model = try await self.makeModel([("A1", "true"), ("A2", "=1 == 1"), ("B1", "'true")])
     #expect(try self.find("true", model) == ["A1", "B1", "(A2)"])
     try model.changeStyles(in: StyleArea(columns: 0...0, rows: nil),
                            ofSheet: model.workbook.sheets[0].id) {
@@ -174,17 +175,17 @@ struct CellSearchTests {
     let model = try await self.makeModel([("A1", "1"), ("A2", "2"), ("B1", "=A1 + 1"),
                                           ("B2", "=sum(A1:A2)")])
     #expect(try await self.replace("A1", "A2", model).count == 0)
-    let outcome = try await self.replace("A1 ", "A2 ", self.formulas, model)
+    let outcome = try await self.replace("A1 ", "A2 ", model, self.formulas)
     #expect(outcome == WorkbookModel.ReplaceOutcome(count: 1))
     #expect(try self.input("B1", model) == "=A2 + 1")
     #expect(model.state(of: try #require(CellPosition("B1")),
                         sheet: model.workbook.sheets[0].id)?.text == "3")
     // The first formula would not be valid
-    #expect(try await self.replace("+", "(", self.formulas, model) ==
+    #expect(try await self.replace("+", "(", model, self.formulas) ==
               WorkbookModel.ReplaceOutcome(count: 0, invalidCount: 1))
     #expect(try self.input("B1", model) == "=A2 + 1")
     // A formula cannot become text
-    #expect(try await self.replace("=", "", self.formulas, model).invalidCount == 2)
+    #expect(try await self.replace("=", "", model, self.formulas).invalidCount == 2)
   }
 
   @Test func isOneUndoStepOnAllSheets() async throws {
