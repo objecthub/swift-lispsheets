@@ -647,10 +647,11 @@ that changes while the user goes through the matches is below the bar.
   cell. If a program or the output of the console has the focus, the commands are about its text. On
   iPhone and iPad, the toolbar has a button for the bar. While the user is typing a formula, the bar
   is disabled.
-- **The bar** looks like the one for text in Mac apps: the text with the number of matches, where to
-  search, the buttons for the previous and next match, "Done" and "Replace", which shows a second field
-  below the text. If there is little space, only "Done" stays beside the text, and the others are
-  below it.
+- **The bar** looks similar to the one for text in Mac apps: the text with the number of matches, the
+  buttons for the previous and next match, where to search, "Done" and "Replace", which shows a second
+  field below the text. If there is little space, only the buttons for the matches stay beside the
+  text, and the others are below it. The text field keeps its length while the user goes through the
+  matches.
 - **What matches.** A cell matches if its content or the text that it shows contains the text. So
   `1,250` and `1250` both find a price that is shown as `1,250.00`, and `#ERROR` finds errors. The
   source of formulas is only searched with the button "Formulas", their results always. Images and

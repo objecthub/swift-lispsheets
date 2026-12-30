@@ -3,7 +3,7 @@
 //  LispSheetsTests
 //
 
-import Foundation
+import SwiftUI
 import Testing
 @testable import LispSheets
 
@@ -118,4 +118,41 @@ struct CellFinderTests {
                                                  includesFormulas: true))
     #expect(!finder.wrapsAround)
   }
+
+  #if os(macOS)
+  /// The find bar with the active cell `pos`
+  private struct Bar: View {
+    let model: WorkbookModel
+    let finder: CellFinder
+    let sheet: SheetID
+    let pos: CellPosition
+    @FocusState private var focus: WorkbookView.Field?
+
+    var body: some View {
+      FindBar(model: self.model, finder: self.finder, sheet: self.sheet,
+              selection: GridSelection(self.pos), focus: self.$focus, isEditable: true) { _ in }
+    }
+  }
+
+  /// The text field gets the space that the sheet selector does not need, so its length would
+  /// change from match to match.
+  @Test func selectorDoesNotDependOnTheActiveCell() throws {
+    let model = WorkbookModel(codeTrust: CodeTrust(defaults: self.defaults))
+    let sheet = try model.addSheet(named: "Sheet1")
+    let finder = CellFinder(history: self.history)
+    func width(_ name: String) throws -> CGFloat {
+      let bar = Bar(model: model, finder: finder, sheet: sheet,
+                    pos: try #require(CellPosition(name)))
+      return NSHostingView(rootView: bar.fixedSize()).fittingSize.width
+    }
+    let old = try width("A1")
+    #expect(old > 300)
+    #expect(try width("AB120") == old)
+    // The cells that were chosen have a name, but it stays the same
+    finder.setScope(.selection, sheet: sheet, selection: GridSelection("A1:AB120"))
+    let new = try width("A1")
+    #expect(new > old)
+    #expect(try width("AB120") == new)
+  }
+  #endif
 }

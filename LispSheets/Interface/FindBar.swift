@@ -42,9 +42,12 @@ struct FindBar: View {
   let perform: (Action) -> Void
 
   @State private var width: CGFloat = 1000
-  @State private var controlsWidth: CGFloat? = nil
+  @State private var matchButtonsWidth: CGFloat = 0
+  @State private var controlsWidth: CGFloat = 0
 
-  /// With less space, the buttons are below the text
+  private static let spacing: CGFloat = 8
+
+  /// With less space, only the buttons for the matches stay beside the text
   private static let minWidth: CGFloat = 700
 
   private static let wholeCellImage = "arrow.left.and.line.vertical.and.arrow.right"
@@ -65,14 +68,16 @@ struct FindBar: View {
 
   var body: some View {
     let layout = self.isNarrow ? AnyLayout(VStackLayout(alignment: .leading)) :
-      AnyLayout(HStackLayout())
+      AnyLayout(HStackLayout(spacing: FindBar.spacing))
     VStack(alignment: .leading, spacing: 6) {
       layout {
-        HStack {
+        HStack(spacing: FindBar.spacing) {
           self.textField
-          if self.isNarrow {
-            self.doneButton
-          }
+          self.matchButtons
+            .fixedSize()
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: {
+              self.matchButtonsWidth = $0
+            }
         }
         self.controls
           .fixedSize(horizontal: !self.isNarrow, vertical: true)
@@ -81,12 +86,14 @@ struct FindBar: View {
           }
       }
       if self.showsReplace {
-        HStack {
+        HStack(spacing: FindBar.spacing) {
           self.replaceField
           // The field is as wide as the one above
           self.replaceButtons
             .fixedSize()
-            .frame(width: self.isNarrow ? nil : self.controlsWidth, alignment: .leading)
+            .frame(width: self.isNarrow ? nil :
+                     self.matchButtonsWidth + FindBar.spacing + self.controlsWidth,
+                   alignment: .leading)
         }
       }
       if self.showsReplace || self.message != nil {
@@ -150,9 +157,17 @@ struct FindBar: View {
     .modifier(FieldStyle(isFocused: self.focus == .find))
   }
 
-  /// Where to search, and the buttons beside the text
+  private var matchButtons: some View {
+    ControlGroup {
+      self.button("Previous Match", "chevron.left", .previous)
+      self.button("Next Match", "chevron.right", .next)
+    }
+    .disabled(self.finder.matches.isEmpty)
+  }
+
+  /// Where to search, and the other buttons
   private var controls: some View {
-    HStack(spacing: self.isNarrow ? 6 : 8) {
+    HStack(spacing: FindBar.spacing) {
       Toggle(isOn: self.$finder.options.includesFormulas) {
         // As high as the text of the other buttons
         Image(systemName: "function")
@@ -164,17 +179,12 @@ struct FindBar: View {
       .accessibilityLabel("Search in formulas, too")
       self.scope
       if self.isNarrow {
-        Spacer(minLength: 8)
+        Spacer(minLength: 0)
       }
-      ControlGroup {
-        self.button("Previous Match", "chevron.left", .previous)
-        self.button("Next Match", "chevron.right", .next)
+      Button("Done") {
+        self.perform(.close)
       }
-      .disabled(self.finder.matches.isEmpty)
       .fixedSize()
-      if !self.isNarrow {
-        self.doneButton
-      }
       if self.isEditable {
         Toggle("Replace", isOn: self.$finder.showsReplace)
           #if os(macOS)
@@ -186,13 +196,6 @@ struct FindBar: View {
           .help("Show or hide the field for replacing")
       }
     }
-  }
-
-  private var doneButton: some View {
-    Button("Done") {
-      self.perform(.close)
-    }
-    .fixedSize()
   }
 
   private var replaceField: some View {
@@ -396,8 +399,9 @@ struct FindBar: View {
       case .sheet:
         return Text("This Sheet")
       case .selection:
-        // The selection does not follow the matches
-        return Text("Selection \((self.finder.selection?.cells ?? self.selection).name)")
+        // The chosen cells do not follow the matches. The name of the active cell must not be
+        // here, since the selector is as wide as its widest item.
+        return self.finder.selection.map { Text("Selection \($0.cells.name)") } ?? Text("Selection")
       case .allSheets:
         return Text("All Sheets")
     }
