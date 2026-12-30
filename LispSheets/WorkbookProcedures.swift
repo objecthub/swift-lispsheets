@@ -904,7 +904,11 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     return .bytes(MutableBox([UInt8](try self.data(ofAsset: name))))
   }
 
-  private func imageAsset(_ name: Expr) throws -> Expr {
+  /// Returns the image in an asset. It is scaled down if it exceeds one of the limits in points.
+  private func imageAsset(_ name: Expr,
+                          _ maxWidth: Expr?,
+                          _ maxHeight: Expr?) throws -> Expr {
+    let limits = CGSize(width: try self.sizeLimit(maxWidth), height: try self.sizeLimit(maxHeight))
     let data = try self.data(ofAsset: name)
     #if os(macOS)
     let image = NSImage(data: data)
@@ -914,7 +918,20 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     guard let image else {
       throw self.failure("the asset $0 is not an image", name)
     }
-    return .object(NativeImage(image))
+    return .object(NativeImage(image.limited(to: limits)))
+  }
+
+  /// Returns the highest width or height of an image. There is no limit without an argument and
+  /// with #f.
+  private func sizeLimit(_ expr: Expr?) throws -> CGFloat {
+    guard let expr, !expr.isFalse else {
+      return .infinity
+    }
+    let limit = try expr.asDouble(coerce: true)
+    guard limit.isFinite, limit > 0 else {
+      throw self.failure("the size limit of an image must be greater than 0, but is $0", expr)
+    }
+    return limit
   }
 
   private func data(ofAsset name: Expr) throws -> Data {

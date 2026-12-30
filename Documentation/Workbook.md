@@ -188,14 +188,17 @@ region of a sheet without an invariant and without formulas that have to be comp
 | `(asset-exists? name)` | Is there an asset with this name? |
 | `(read-asset name)` | The data of an asset as a bytevector |
 | `(image-asset name)` | The image in an asset |
+| `(image-asset name max-width max-height)` | The same image, scaled down if it is larger than one of the limits in points. _max-height_ is optional, and `#f` means no limit |
 | `(write-asset! name content)` | Adds an asset or replaces its data. _content_ is a bytevector, or a string, which is stored as UTF-8. Missing folders are created |
 | `(delete-asset! name)` | Deletes an asset. The folder that contains it stays |
 | `(asset-path name)` | The path of a private file with the data of an asset, for procedures that need a file |
 | `(live-asset-path name)` | The path of a file that all programs share and whose changes count at once, e.g. for a database that stays open |
 
 A cell shows the image that its formula returns, e.g. `=image-asset("Logo.png")`. The app enters
-such a formula when the user pastes an image. The procedures of `(lispkit draw)` can change images
-and make drawings, which cells show, too.
+such a formula when the user pastes an image. `=image-asset("Logo.png", 200, 100)` shows it at most
+200 points wide and 100 points high, and `=image-asset("Logo.png", false, 100)` only limits the
+height. The procedures of `(lispkit draw)` can change images and make drawings, which cells show,
+too. A limit can be in another cell, but this must not be empty.
 
 `write-asset!` and `delete-asset!` need a program that can write. It sees its own changes at once, and
 tables and formulas that use a changed asset are computed again. Change handlers are not called.

@@ -243,11 +243,14 @@ again. The procedure is not called `load-image`, since a program that imports `(
 would replace it with LispKit's procedure of this name.
 
 A cell shows the image or drawing that its formula returns, whichever way the formula made it. The
-picture is scaled down to fit into the cell and is never enlarged. It is in the center unless the
-cell has an alignment. A drawing has no size: its picture starts at the origin of the drawing and
-ends with the last point that was drawn, at most 1024 points to the right and below. `make-bitmap`
-turns it into an image of a certain size. Pictures are not part of the document. A workbook without
-the user's trust does not show them, since its formulas do not run.
+picture is scaled down to fit into the cell and is never enlarged. Two optional arguments of
+`image-asset` limit the width and height in points, as in `=image-asset("Logo.png", 200, 100)`. This
+changes only the size of the picture, not its pixels or proportions, and automatic rows and fitted
+columns follow it. A picture is in the center unless the cell has an alignment. A drawing has no
+size: its picture starts at the origin of the drawing and ends with the last point that was drawn,
+at most 1024 points to the right and below. `make-bitmap` turns it into an image of a certain size.
+Pictures are not part of the document. A workbook without the user's trust does not show them, since
+its formulas do not run.
 
 Numbers keep their type, so `3` and `3.0`, fractions and large integers survive saving. A value that
 LispKit cannot serialize, such as an open database, is rejected when a program tries to store it. A
@@ -648,7 +651,7 @@ formula bar and in other text fields, the commands apply to the text.
 - **Other apps** get the text that the cells show, separated by tabs. Lists are written as in
   LispKit CS, e.g. `[1, [a, b], 2]`, and long texts are complete. If a single cell with an image is
   copied, they get the image: as PNG with at most 2048 pixels in each direction, and also the
-  original file if the formula just loads it.
+  original file if the formula just loads it, also with limits for the size.
 - **Other workbooks** get everything, including the assets whose names are in the formulas as
   arguments of `image-asset`, `read-asset` or `asset-path`.
 

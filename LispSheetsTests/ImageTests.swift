@@ -115,6 +115,25 @@ struct ImageTests {
     #expect(AssetReference.names(in: .value(CellValue("image-asset(\"a.png\")"))) == [])
   }
 
+  @Test(arguments: ["=image-asset(\"a.png\", 200)", "=image-asset( \"a.png\" , 200.5, .5 )",
+                    "=image-asset(\"a.png\", false, 80)", "=image-asset(\"a.png\", $B$1, Data.C2)",
+                    "=image-asset(\"a.png\", `My Data`.B1)",
+                    "@=(image-asset \"a.png\" #f 80)",
+                    "@=(image-asset \"a.png\" |My Data.B1| 200)"])
+  func findsImagesWithLimits(_ input: String) throws {
+    let content = try #require(try CellContent(input: input))
+    #expect(AssetReference.image(of: content) == "a.png")
+    #expect(AssetReference.renaming(["a.png": "b.png"], in: content).input ==
+              input.replacing("a.png", with: "b.png"))
+  }
+
+  @Test(arguments: ["=image-asset(\"a.png\" & B1)", "=image-asset(\"a.png\", 200) & \"x\"",
+                    "=image-asset(\"a.png\", f(B1))", "=image-asset(\"a.png\", 1, 2, 3)",
+                    "@=(image-asset \"a.png\" (f 1))", "=read-asset(\"a.png\", 200)"])
+  func otherFormulasAreNoImages(_ input: String) throws {
+    #expect(AssetReference.image(of: try CellContent(input: input)) == nil)
+  }
+
   // MARK: - Showing images
 
   @Test func cellsShowImages() async throws {
@@ -161,6 +180,51 @@ struct ImageTests {
     #expect(try self.pixel(image.image, 40, 30).alpha == 0)
     #expect(try self.pixel(image.image, 40, 100).alpha == 255)
     #expect(try self.state("A2", model)?.image == nil)
+  }
+
+  @Test func limitsSizes() async throws {
+    let model = try await self.makeModel([
+      "A2": "=image-asset(\"Image.png\", 20)",
+      "A3": "=image-asset(\"Image.png\", 30, 5)",
+      "A4": "=image-asset(\"Image.png\", false, 5.0)",
+      "A5": "@=(image-asset \"Image.png\" #f #f)",
+      "A6": "=image-asset(\"Image.png\", 400, 300)",
+      "A7": "=image-asset(\"Image.png\", 100, 10)"
+    ])
+    try await self.paste(try self.makeImage(), to: "A1", model)
+    for (name, width) in ["A1": 40.0, "A2": 20, "A3": 10, "A4": 10, "A5": 40, "A6": 40, "A7": 20] {
+      let image = try #require(try self.state(name, model)?.image)
+      #expect(image.size == CGSize(width: width, height: width / 2), "\(name)")
+      // No pixels are lost
+      #expect(image.image.width == 40 && image.image.height == 20, "\(name)")
+      #expect(try self.pixel(image.image, 20, 2).red > 250)
+    }
+  }
+
+  @Test(arguments: ["0", "-1", "\"20\"", "0.0 / 0.0", "true", "C9", "20, 0"])
+  func limitsMustBePositive(_ limits: String) async throws {
+    let model = try await self.makeModel(["B1": "=image-asset(\"Image.png\", \(limits))"])
+    try await self.paste(try self.makeImage(), to: "A1", model)
+    #expect(try self.state("B1", model)?.image == nil)
+    #expect(try self.state("B1", model)?.error != nil)
+  }
+
+  @Test func limitsFollowOtherCells() async throws {
+    let model = try await self.makeModel(["B1": "100",
+                                          "C3": "=image-asset(\"Image.png\", B1, B1)"])
+    let sheet = model.workbook.sheets[0]
+    try await self.paste(try self.makeImage(width: 90, height: 90), to: "A1", model)
+    func height() -> Double {
+      return model.rowHeights.geometry(of: model.snapshot(ofSheet: sheet.id)!,
+                                       states: model.states[sheet.id] ?? [:],
+                                       settings: model.workbook.settings).rows.size(of: 2)
+    }
+    #expect(try self.state("C3", model)?.image?.size == CGSize(width: 90, height: 90))
+    #expect(height() == 94)
+    try model.setCell("60", at: try self.position("B1"), sheet: sheet.id)
+    await model.waitUntilIdle()
+    #expect(try self.state("C3", model)?.image?.size == CGSize(width: 60, height: 60))
+    #expect(height() == 64)
   }
 
   // MARK: - Pasting
@@ -262,5 +326,10 @@ struct ImageTests {
     #expect(files.map(\.type) == [.png, .jpeg])
     #expect(files.last?.data == jpeg.data)
     #expect(model.imageFiles(at: try self.position("C1"), sheet: id).isEmpty)
+    // Limits do not matter for other apps
+    try model.setCell("=image-asset(\"Image.jpeg\", 10)", at: try self.position("D1"), sheet: id)
+    await model.waitUntilIdle()
+    #expect(try self.state("D1", model)?.image?.size.width == 10)
+    #expect(model.imageFiles(at: try self.position("D1"), sheet: id).last?.data == jpeg.data)
   }
 }

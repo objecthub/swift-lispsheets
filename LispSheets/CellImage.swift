@@ -167,3 +167,32 @@ nonisolated struct CellImage: Hashable, @unchecked Sendable {
     return lastRow < 0 ? nil : CGSize(width: lastColumn + 1, height: lastRow + 1)
   }
 }
+
+// MARK: - Limiting the size
+
+#if os(macOS)
+typealias PlatformImage = NSImage
+#else
+typealias PlatformImage = UIImage
+#endif
+
+nonisolated extension PlatformImage {
+
+  /// Returns the image with a size within the limits and the same pixels and proportions. A smaller
+  /// image does not change.
+  func limited(to limits: CGSize) -> PlatformImage {
+    let size = self.size
+    guard size.width > limits.width || size.height > limits.height else {
+      return self
+    }
+    let scale = min(limits.width / size.width, limits.height / size.height)
+    #if os(macOS)
+    self.size = CGSize(width: size.width * scale, height: size.height * scale)
+    return self
+    #else
+    return self.cgImage.map {
+      UIImage(cgImage: $0, scale: self.scale / scale, orientation: self.imageOrientation)
+    } ?? self
+    #endif
+  }
+}
