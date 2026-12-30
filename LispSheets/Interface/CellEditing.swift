@@ -113,6 +113,16 @@ final class CellInput {
     self.choosesCells = true
   }
 
+  /// Makes the opened content of a cell a draft, so that it stays when another sheet is shown.
+  func keep(_ text: String, of target: Target) {
+    if self.draft == nil {
+      let (cursor, choosesCells) = (self.cursor, self.choosesCells)
+      self.type(text, into: target)
+      self.cursor = cursor
+      self.choosesCells = choosesCells
+    }
+  }
+
   /// Notes where the cursor is, either after typing or because the user has moved it.
   func moveCursor(to range: NSRange, afterTyping: Bool = false) {
     if range != self.cursor {
@@ -252,6 +262,12 @@ struct CellEditor {
   /// shows the text
   let field: ((CellTextField.Look) -> CellTextField)?
   #endif
+
+  /// Returns the look of the text in a cell with the style `style`. The format of a cell is about
+  /// its value, so a formula has none.
+  static func style(for text: String, in style: CellStyle) -> CellStyle {
+    return CellContent.isFormula(text) ? CellStyle() : style
+  }
 }
 
 ///

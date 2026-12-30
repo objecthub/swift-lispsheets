@@ -63,6 +63,11 @@ nonisolated extension CellContent {
     }
   }
 
+  /// Is this the input of a formula? It can be incomplete.
+  static func isFormula(_ input: String) -> Bool {
+    return input.hasPrefix("=") || input.hasPrefix("@=")
+  }
+
   /// Replaces typographic quotes in formulas and expressions, which the keyboard of iOS types
   /// by default.
   static func straightened(_ input: String) -> String {

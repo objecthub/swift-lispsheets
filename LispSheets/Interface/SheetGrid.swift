@@ -349,8 +349,8 @@ struct SheetGrid: View {
                           y: isFrozenRow ? 0 : viewport.frozenSize.height)
       let origin = CGPoint(x: cell.minX - (isFrozenColumn ? 0 : self.visible.minX),
                            y: cell.minY - (isFrozenRow ? 0 : self.visible.minY))
-      let style = self.sheet.value.effectiveStyle(at: editor.position, workbookStyle:
-        self.model.workbook.settings.style)
+      let style = CellEditor.style(for: editor.text, in: self.sheet.value.effectiveStyle(
+        at: editor.position, workbookStyle: self.model.workbook.settings.style))
       let font = CellText.font(for: style)
       let alignment = self.alignment(of: editor, style)
       let layout = CellEditorLayout(
@@ -387,7 +387,7 @@ struct SheetGrid: View {
   /// The text is where the value of the cell was before. A formula starts at the left, whatever its
   /// result is.
   private func alignment(of editor: CellEditor, _ style: CellStyle) -> HorizontalAlignment {
-    if editor.text.hasPrefix("=") || editor.text.hasPrefix("@") {
+    if CellContent.isFormula(editor.text) {
       return .leading
     }
     return CellText.alignment(of: self.model.state(of: editor.position, sheet: self.sheet.id),

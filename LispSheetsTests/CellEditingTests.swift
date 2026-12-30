@@ -97,6 +97,35 @@ struct CellEditingTests {
     #expect(input.draft == "=C3")
   }
 
+  @Test func keepsOpenedFormula() throws {
+    let input = CellInput()
+    input.moveCursor(to: NSRange(location: 3, length: 0), afterTyping: true)
+    input.keep("=f(, 1)", of: self.first)
+    #expect(input.draft == "=f(, 1)")
+    #expect(input.target == self.first)
+    #expect(input.cursor == NSRange(location: 3, length: 0))
+    #expect(input.choosesCells)
+    #expect(try self.insert("Data.B2", into: input))
+    #expect(input.draft == "=f(Data.B2, 1)")
+    // What the user has typed stays as it is
+    input.keep("=1", of: self.second)
+    #expect(input.draft == "=f(Data.B2, 1)")
+    #expect(input.target == self.first)
+    #expect(input.inserted != nil)
+  }
+
+  @Test(arguments: [("=", true), ("=A1 + ", true), ("@=(+ 1 2)", true), ("", false), ("12", false),
+                    ("Text", false), ("@(1 2)", false), ("'=A1", false)])
+  func formulasHaveNoStyle(_ text: String, _ isFormula: Bool) {
+    var style = CellStyle()
+    style.size = 20
+    style.bold = true
+    style.align = .right
+    style.wrap = true
+    style.background = StyleColor(red: 255, green: 0, blue: 0)
+    #expect(CellEditor.style(for: text, in: style) == (isFormula ? CellStyle() : style))
+  }
+
   @Test func arrowsChooseCellsWhileTyping() {
     let input = CellInput()
     input.type("=A1 + ", into: self.first)

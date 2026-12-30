@@ -222,11 +222,27 @@ struct WorkbookView: View {
     }
     .alert("New Sheet", isPresented: self.$namesSheet) {
       TextField("Name", text: self.$sheetName, prompt: Text(verbatim: self.newSheetName))
-      Button("Cancel", role: .cancel) {}
+      Button("Cancel", role: .cancel) {
+        if self.cellInput.draft != nil {
+          self.requestFocus(.formula)
+        }
+      }
       Button("Add") {
         self.perform {
           let name = self.sheetName.isEmpty ? self.newSheetName : self.sheetName
-          self.show(.sheet(try self.model.addSheet(named: name)))
+          let id = try self.model.addSheet(named: name)
+          if self.isInserting {
+            self.showForInserting(id)
+          } else {
+            self.show(.sheet(id))
+            #if os(macOS)
+            // The text field that was open must not continue in the new sheet, whose grid does not
+            // exist yet
+            Task {
+              self.requestFocus(.grid)
+            }
+            #endif
+          }
         }
       }
     }
@@ -613,6 +629,10 @@ struct WorkbookView: View {
 
   /// Performs an action that the user has chosen in the sidebar or in a menu.
   private func perform(_ action: WorkbookAction) {
+    if case .addSheet = action, self.isInserting {
+      self.askForSheetName()
+      return
+    }
     guard self.commit() else {
       return
     }
@@ -620,8 +640,7 @@ struct WorkbookView: View {
     try? self.commitEditors()
     switch action {
       case .addSheet:
-        self.sheetName = ""
-        self.namesSheet = true
+        self.askForSheetName()
       case .duplicate(let item):
         self.attempt {
           if let copy = try self.model.duplicate(item) {
@@ -777,6 +796,10 @@ struct WorkbookView: View {
 
   /// Shows what the user has selected in the sidebar. With the arrow keys, the focus stays there.
   private func open(_ item: WorkbookItem, isClick: Bool) {
+    if case .sheet(let id) = item, isClick, self.isInserting {
+      self.showForInserting(id)
+      return
+    }
     guard self.commit() else {
       return
     }
@@ -1315,12 +1338,30 @@ struct WorkbookView: View {
 
   /// Shows another sheet, so that the user can choose its cells for the formula.
   private func showForInserting(_ sheet: SheetID) {
+    self.keepFormula()
     // The field in the cell disappears with its sheet
     self.cellInput.place = .bar
     self.show(.sheet(sheet))
     self.requestFocus(.formula)
     // The sidebar can get the focus when the grid of the other sheet disappears
     self.focusRequest = (.formula, .now)
+  }
+
+  /// Keeps a formula that was opened but not changed when its text field disappears.
+  private func keepFormula() {
+    if let target = self.inputTarget {
+      self.cellInput.keep(self.input, of: target)
+    }
+  }
+
+  /// Asks for the name of a new sheet. A formula into which a reference fits stays open, so that
+  /// the user can choose cells of the new sheet.
+  private func askForSheetName() {
+    if self.isInserting {
+      self.keepFormula()
+    }
+    self.sheetName = ""
+    self.namesSheet = true
   }
 
   /// Shows the sheet of the edited cell again after the input has ended.
@@ -1566,6 +1607,9 @@ struct WorkbookView: View {
     }
     #endif
     switch self.focus {
+      case .sidebar where self.isInserting:
+        // The user can choose another sheet there for the formula
+        break
       case .program, .format, .itemName, .position, .sidebar, .asset, .console:
         _ = self.commit(takesFocus: false)
       case .grid, .formula:
@@ -2134,9 +2178,8 @@ struct WorkbookView: View {
         .padding(.horizontal, 8)
       }
       Button("Add Sheet", systemImage: "plus") {
-        if self.commit() {
-          self.sheetName = ""
-          self.namesSheet = true
+        if self.isInserting || self.commit() {
+          self.askForSheetName()
         }
       }
       .labelStyle(.iconOnly)

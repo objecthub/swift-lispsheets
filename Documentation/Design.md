@@ -416,8 +416,10 @@ workbook.
 - **Start.** Typing replaces the content of the active cell. Return, F2 or a click on the selected
   cell opens its content.
 - **Size.** The text field covers the cell. It grows with the text, and at the edge of the grid
-  downwards; in cells with wrapping only downwards. It has the font and the colors of the cell.
-  Nothing in the sheet moves.
+  downwards; in cells with wrapping only downwards. Nothing in the sheet moves.
+- **Look.** The text has the font, the colors and the wrapping of the cell. This format is about the
+  value, so a formula does not have it: it has the default look from the first `=` on, and only its
+  references have colors.
 - **Alignment.** The text is aligned like the value of the cell, and the field grows to the other
   side; if it is in the center, to both sides. Formulas are always at the left.
 - **Several lines.** Option-Return starts a new line. The cell shows all lines, with and without
@@ -457,8 +459,9 @@ While the user is typing a formula, choosing cells inserts a reference to them.
 - **Arrow keys.** While the user is typing, they choose a cell where a reference fits, and with
   Shift a range. F2 switches between choosing cells and moving the cursor.
 - **Dollar signs.** F4 changes the reference at the cursor: `A1`, `$A$1`, `A$1`, `$A1`.
-- **Other sheets.** Where a reference fits, a click on the tab of another sheet shows that sheet,
-  and a click there inserts `Data.B2`. Return goes back to the sheet of the formula.
+- **Other sheets.** Where a reference fits, a click on another sheet, among the tabs or in the
+  sidebar, shows that sheet, and a click there inserts `Data.B2`. Return goes back to the sheet of
+  the formula. A new sheet can also be added in the meantime, and it is then shown in the same way.
 - **Colors.** Each reference has a color in the text, and its cells have a frame in the same color.
   References to the same cells have the same one. This also applies to formulas that are opened.
 - **Spaces.** Operators of CS need spaces, since `A1*` is a name. If they are missing around the
