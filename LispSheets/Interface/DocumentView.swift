@@ -233,7 +233,7 @@ struct WorkbookView: View {
           .help("Show or hide the tables of the sheet")
         self.toggle("Assets", systemImage: "folder", .assets)
           .help("Show or hide the files that belong to the workbook")
-        self.toggle("Programs", systemImage: "chevron.left.forwardslash.chevron.right", .programs)
+        self.toggle("Programs", systemImage: "ellipsis.curlybraces", .programs)
           .help("Show or hide the programs of the workbook")
       }
       #endif

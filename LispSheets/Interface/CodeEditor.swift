@@ -530,7 +530,7 @@ struct CodeBar: View {
           .fontWeight(.semibold)
           .lineLimit(1)
       } icon: {
-        Image(systemName: "chevron.left.forwardslash.chevron.right")
+        Image(systemName: "ellipsis.curlybraces")
           .foregroundStyle(.tint)
       }
       .layoutPriority(1)

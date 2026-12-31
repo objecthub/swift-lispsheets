@@ -1,0 +1,183 @@
+{
+  "fill-specializations": [
+    {
+      "value": {
+        "solid": "extended-srgb:0.56078,0.73725,0.58039,1.00000"
+      }
+    },
+    {
+      "appearance": "dark",
+      "value": {
+        "solid": "extended-srgb:0.56078,0.73725,0.58039,1.00000"
+      }
+    }
+  ],
+  "groups": [
+    {
+      "blend-mode": "screen",
+      "blur-material-specializations": [
+        {
+          "appearance": "dark",
+          "value": null
+        },
+        {
+          "appearance": "tinted",
+          "value": null
+        }
+      ],
+      "hidden": false,
+      "layers": [
+        {
+          "blend-mode-specializations": [
+            {
+              "value": "normal"
+            },
+            {
+              "appearance": "tinted",
+              "value": "plus-lighter"
+            }
+          ],
+          "fill-specializations": [
+            {
+              "appearance": "tinted",
+              "value": "automatic"
+            }
+          ],
+          "glass-specializations": [
+            {
+              "value": true
+            },
+            {
+              "appearance": "tinted",
+              "value": true
+            }
+          ],
+          "hidden": false,
+          "image-name": "Lambda 2.png",
+          "name": "Lambda",
+          "position": {
+            "scale": 0.88,
+            "translation-in-points": [
+              93.6844,
+              68.2331
+            ]
+          }
+        }
+      ],
+      "name": "Lambda",
+      "shadow-specializations": [
+        {
+          "value": {
+            "kind": "layer-color",
+            "opacity": 0.8
+          }
+        },
+        {
+          "appearance": "tinted",
+          "value": {
+            "kind": "layer-color",
+            "opacity": 0.8
+          }
+        }
+      ],
+      "specular-specializations": [
+        {
+          "appearance": "dark",
+          "value": true
+        },
+        {
+          "appearance": "tinted",
+          "value": true
+        }
+      ],
+      "translucency-specializations": [
+        {
+          "value": {
+            "enabled": true,
+            "value": 0.5
+          }
+        },
+        {
+          "appearance": "dark",
+          "value": {
+            "enabled": true,
+            "value": 0.5
+          }
+        },
+        {
+          "appearance": "tinted",
+          "value": {
+            "enabled": true,
+            "value": 0.4
+          }
+        }
+      ]
+    },
+    {
+      "blend-mode": "normal",
+      "blur-material-specializations": [
+        {
+          "value": 0.5
+        },
+        {
+          "appearance": "tinted",
+          "value": null
+        }
+      ],
+      "hidden": false,
+      "layers": [
+        {
+          "glass": false,
+          "image-name": "Lines.svg",
+          "name": "Lines"
+        },
+        {
+          "glass": false,
+          "image-name": "Headers.svg",
+          "name": "Headers"
+        },
+        {
+          "glass": true,
+          "image-name": "Sheet.svg",
+          "name": "Sheet"
+        }
+      ],
+      "lighting": "individual",
+      "name": "Sheet",
+      "shadow-specializations": [
+        {
+          "value": {
+            "kind": "layer-color",
+            "opacity": 0.8
+          }
+        },
+        {
+          "appearance": "tinted",
+          "value": {
+            "kind": "neutral",
+            "opacity": 0.5
+          }
+        }
+      ],
+      "specular": true,
+      "translucency-specializations": [
+        {
+          "value": {
+            "enabled": false,
+            "value": 0.4
+          }
+        },
+        {
+          "appearance": "tinted",
+          "value": {
+            "enabled": true,
+            "value": 0.55
+          }
+        }
+      ]
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

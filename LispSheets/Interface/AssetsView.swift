@@ -1120,7 +1120,7 @@ struct AssetIcon: View {
     } else if AssetIcon.isImage(node) {
       return "photo"
     } else if EngineWorkbook.syntax(ofAsset: node.name) != nil {
-      return "chevron.left.forwardslash.chevron.right"
+      return "ellipsis.curlybraces"
     } else if TableReader.source(forAsset: node.name) != nil {
       return "tablecells"
     }
