@@ -132,6 +132,28 @@ recomputed on their own when time passes.
 - `lookup`, `sum-if` and `average-if` accept whole columns (`A*`) only together with whole
   columns of the same sheet.
 
+## Views
+
+| Function | Result |
+|---|---|
+| `filtered(range, view)` | The values of the cells of `range` in the rows that a view of its sheet shows, row by row |
+
+```
+sum(filtered(E2:E36, "Large orders"))
+sum-if(filtered(B*, "Large orders"), "South", filtered(E*, "Large orders"))
+```
+
+- It does not matter which view is active. The rows are those that meet the column filters and the row
+  invariant of the view. The header does not belong to them, and rows that the user has hidden do.
+- The result is a list, in which blank cells are void. Other cells of `range` are not read, so their
+  errors do not matter.
+- It is an error if the sheet has no such view, or if its row invariant cannot be applied. If the view
+  needs the result of the formula, this is a circular reference.
+- When a view gets a new name, formulas follow if they contain the old name in quotes.
+
+`view-rows` and `views` return the rows and the names of views: see
+[Workbook.md](Workbook.md#views).
+
 ## Scripts
 
 A script can define a function with the name of one of these functions; formulas then call
