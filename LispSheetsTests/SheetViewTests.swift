@@ -107,6 +107,17 @@ struct SheetViewTests {
     await model.waitUntilIdle()
   }
 
+  /// Makes a change that is an undo step of its own. Otherwise, a step only ends when the
+  /// run loop of the app gets the next event.
+  private func step(_ change: () throws -> Void) rethrows {
+    self.undoManager.groupsByEvent = false
+    self.undoManager.beginUndoGrouping()
+    defer {
+      self.undoManager.endUndoGrouping()
+    }
+    try change()
+  }
+
   // MARK: - Column filters
 
   @Test func newViewsShowAllRows() async throws {
@@ -257,7 +268,7 @@ struct SheetViewTests {
     sheet.views = [view, SheetView(name: "Filters")]
     workbook.sheets = [sheet]
     let defaults = try #require(UserDefaults(suiteName: "test." + UUID().uuidString))
-    let model = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
+    let model = WorkbookModel(opening: workbook, codeTrust: CodeTrust(defaults: defaults))
     await model.waitUntilIdle()
     #expect(!model.isTrusted)
     #expect(model.code.contains { $0.contains("x => true") })
@@ -327,14 +338,22 @@ struct SheetViewTests {
     #expect(throws: WorkbookModel.ModelError.self) {
       try model.addView(SheetView(name: "Test"), toSheet: id)
     }
-    let copy = try #require(try model.duplicate(.view(first.id, id)))
+    var duplicate: WorkbookItem? = nil
+    try self.step {
+      duplicate = try model.duplicate(.view(first.id, id))
+    }
+    let copy = try #require(duplicate)
     #expect(self.sheet(model).views.count == 2)
     #expect(self.sheet(model).views[1].filters == first.filters)
-    try model.rename(copy, to: "Copy")
-    model.move(copy, to: 0)
+    try self.step {
+      try model.rename(copy, to: "Copy")
+      model.move(copy, to: 0)
+    }
     #expect(self.sheet(model).views.map(\.name) == ["Copy", "Test"])
     // Deleting the active view shows all rows
-    try model.removeView(first.id, ofSheet: id)
+    try self.step {
+      try model.removeView(first.id, ofSheet: id)
+    }
     await model.waitUntilIdle()
     #expect(model.activeViews[id] == nil)
     #expect(try self.shown(model) == [1, 2, 3, 4, 5, 6])

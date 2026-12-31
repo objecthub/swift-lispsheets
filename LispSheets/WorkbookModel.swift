@@ -934,7 +934,9 @@ final class WorkbookModel {
   /// Makes the visible cells empty for which `isIncluded` holds. Their styles stay.
   func clearCells(ofSheet id: SheetID, where isSelected: (CellPosition) -> Bool) throws {
     let hidden = self.activeViews[id]?.hiddenRows ?? IndexRanges()
-    let isIncluded = { isSelected($0) && !hidden.contains($0.row) }
+    func isIncluded(_ pos: CellPosition) -> Bool {
+      return isSelected(pos) && !hidden.contains(pos.row)
+    }
     var contents: [CellPosition: CellContent?] = [:]
     for (pos, cell) in self.workbook[sheet: id]?.cells ?? [:]
     where cell.content != nil && isIncluded(pos) {
