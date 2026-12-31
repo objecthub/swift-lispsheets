@@ -684,8 +684,10 @@ a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
 - **Arguments.** The inspector has a list of columns. The procedure is called for each row with the
   values of these columns, by position. The names of its parameters do not matter, and the app
   neither shows nor needs them. "Add Argument" is a menu of the columns that are not in the list
-  yet. The user can drag the columns into another order and remove them. This never changes the
-  expression.
+  yet. The user can drag the columns into another order and remove them. As for sorting, a column is
+  shown with its header and letter, e.g. "Product (C)", or as "Column C" without a header. This is
+  only a label: after moving the column and changing its header, it is "Item (F)", and the view
+  stays the same. Changing the list never changes the expression.
 
 ```
 large-order?
@@ -814,7 +816,11 @@ struct SheetView: Identifiable, Hashable, Sendable {
 }
 
 struct RowInvariant: Hashable, Sendable {
-  var columns: [Int?]                      // the arguments; by position, nil if deleted
+  enum Argument: Hashable, Sendable {
+    case column(Int)
+    case deleted(String)                   // with its last header, for the inspector
+  }
+  var columns: [Argument]                  // by position
   var predicate: String                    // an expression whose value is a procedure
   var syntax: CSSyntax
 }
