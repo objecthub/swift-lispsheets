@@ -29,18 +29,35 @@ struct ViewMenu: View {
   private struct Item: Identifiable, Equatable {
     let id: ViewID
     let name: String
+    let hasError: Bool
+  }
+
+  @ViewBuilder
+  private func title(_ view: Item) -> some View {
+    if view.hasError {
+      Label {
+        Text(verbatim: view.name)
+      } icon: {
+        Image(systemName: "exclamationmark.triangle.fill")
+      }
+      .foregroundStyle(.red)
+    } else {
+      Text(verbatim: view.name)
+    }
   }
 
   var body: some View {
     let views = (self.model.workbook[sheet: self.sheet]?.views ?? []).map {
-      Item(id: $0.id, name: $0.name)
+      Item(id: $0.id, name: $0.name,
+           hasError: self.model.error(of: $0.id, ofSheet: self.sheet) != nil)
     }
-    let active = self.model.activeView(ofSheet: self.sheet)
+    let activeID = self.model.activeView(ofSheet: self.sheet)?.id
+    let active = views.first { $0.id == activeID }
     Menu {
       Picker("Sheet Views", selection: Binding { active?.id } set: { self.select($0) }) {
         Text("All Rows").tag(ViewID?.none)
         ForEach(views) { view in
-          Text(verbatim: view.name).tag(Optional(view.id))
+          self.title(view).tag(Optional(view.id))
         }
       }
       .pickerStyle(.inline)
@@ -69,6 +86,7 @@ struct ViewMenu: View {
       Label {
         if let active {
           Text(verbatim: active.name)
+            .foregroundStyle(active.hasError ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
         } else {
           Text("All Rows")
         }

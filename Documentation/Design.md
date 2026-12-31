@@ -735,6 +735,10 @@ large-order?
   While the expression has a syntax error, the rows stay as they were. A row for which the procedure
   fails is not shown, as it is not valid in a table. The app says how many there are, and shows the
   first error with its row.
+- **Where errors are shown.** The name of a view that does not work as defined is red in the sidebar,
+  the menu and the inspector, and has a red triangle in the sidebar and the menu. A deleted argument
+  is found at once in all views. Whether an expression fails is only known after its view was active;
+  the mark stays until the definition changes or the view is shown again.
 - **Trust.** Row invariants are part of the code that the user is asked to trust. Before, a view
   with a row invariant cannot be selected. Views with only column filters can, unless they need
   formulas that were not computed.

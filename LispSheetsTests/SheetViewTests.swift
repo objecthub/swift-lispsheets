@@ -367,6 +367,32 @@ struct SheetViewTests {
     #expect(self.sheet(model).layout.hiddenColumns.isEmpty)
   }
 
+  @Test func reportsErrorsOfViews() async throws {
+    let model = try await self.makeModel(frozenRows: 1) {
+      $0.rowInvariant = self.invariant("", 1)
+    }
+    let id = self.sheet(model).id
+    let view = self.sheet(model).views[0].id
+    #expect(model.error(of: view, ofSheet: id) == nil)
+    // Also without an expression, and while the view is not active
+    try await model.apply(.deleteColumns(at: 1, count: 1), toSheet: id)
+    await model.waitUntilIdle()
+    #expect(model.error(of: view, ofSheet: id)?.contains("Product") ?? false)
+    try model.showView(nil, ofSheet: id)
+    #expect(model.error(of: view, ofSheet: id) != nil)
+    try await self.edit(model) { $0.rowInvariant?.isOn = false }
+    #expect(model.error(of: view, ofSheet: id) == nil)
+    // The error of an expression stays until the definition changes
+    try await self.edit(model) { $0.rowInvariant = self.invariant("1 + 1", 0) }
+    try model.showView(view, ofSheet: id)
+    await model.waitUntilIdle()
+    #expect(model.error(of: view, ofSheet: id) != nil)
+    try model.showView(nil, ofSheet: id)
+    #expect(model.error(of: view, ofSheet: id) != nil)
+    try await self.edit(model) { $0.rowInvariant = self.invariant("x => true", 0) }
+    #expect(model.error(of: view, ofSheet: id) == nil)
+  }
+
   @Test func isSavedWithTheSheet() throws {
     var sheet = WorkbookSheet(name: "Data")
     var view = SheetView(name: "Everything")

@@ -53,6 +53,8 @@ struct SheetViewEditor: View {
     Form {
       Section {
         TextField("Name", text: Binding { self.name ?? view.name } set: { self.name = $0 })
+          .foregroundStyle(self.model.error(of: view.id, ofSheet: self.sheet.id) == nil ?
+                             .primary : Color.red)
           .focused(self.$isNaming)
           .onSubmit {
             self.rename()

@@ -68,6 +68,14 @@ nonisolated struct SheetView: Identifiable, Hashable, Sendable {
     return Set(self.filters.keys).union(self.activeInvariant?.columnIndices ?? [])
   }
 
+  /// What is wrong with the definition, even if there is no expression yet
+  var definitionError: String? {
+    guard let invariant = self.rowInvariant, invariant.isOn, let name = invariant.deletedColumn else {
+      return nil
+    }
+    return String(localized: "The column “\(name)” was deleted. Remove it from the arguments.")
+  }
+
   /// Does showing the view run code of the workbook?
   var runsCode: Bool {
     return self.activeInvariant != nil
