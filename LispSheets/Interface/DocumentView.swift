@@ -360,6 +360,8 @@ struct WorkbookView: View {
           ViewCapsule(model: self.model, sheet: sheet.id, isEditable: self.canChange) {
             self.editView()
           }
+          // Beside the numbers of the rows
+          .padding(.leading, 40)
         }
         #if os(macOS)
         .overlay(alignment: .bottomTrailing) {
