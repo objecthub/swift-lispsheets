@@ -185,7 +185,7 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
   var isPopulated = false
   var tables: [TableDefinition] = []
 
-  /// The filtered views (see `SheetView.swift`)
+  /// The views (see `SheetView.swift`)
   var views: [SheetView] = []
   var unknown = UnknownFields()
 

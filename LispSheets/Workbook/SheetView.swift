@@ -17,8 +17,8 @@ nonisolated struct ViewID: WorkbookIdentifier {
 }
 
 ///
-/// A filtered view of a sheet: it defines which rows are shown. This is only the definition; the
-/// engine finds the rows (see `EngineView`).
+/// A view of a sheet: it defines which rows and columns are shown. This is only the definition; the
+/// engine finds the rows that the filters leave over (see `EngineView`).
 ///
 nonisolated struct SheetView: Identifiable, Hashable, Sendable {
   let id: ViewID
@@ -35,6 +35,10 @@ nonisolated struct SheetView: Identifiable, Hashable, Sendable {
   /// The filters by column. These columns have a funnel in the sheet.
   var filters: [Int: ColumnFilter] = [:]
 
+  /// What the user has hidden in this view, instead of what is hidden in the sheet
+  var hiddenColumns = IndexRanges()
+  var hiddenRows = IndexRanges()
+
   var unknown = UnknownFields()
 
   init(id: ViewID = ViewID(), name: String) {
@@ -48,6 +52,8 @@ nonisolated struct SheetView: Identifiable, Hashable, Sendable {
     copy.rows = self.rows
     copy.rowInvariant = self.rowInvariant
     copy.filters = self.filters
+    copy.hiddenColumns = self.hiddenColumns
+    copy.hiddenRows = self.hiddenRows
     copy.unknown = self.unknown
     return copy
   }
@@ -342,8 +348,10 @@ nonisolated extension SheetView {
   mutating func apply(_ change: CSSheetChange, columnName name: (Int) -> String) {
     if change.affectsRows {
       self.rows = self.rows.flatMap { change.adjusted($0) }
+      self.hiddenRows = self.hiddenRows.moved(by: change)
       return
     }
+    self.hiddenColumns = self.hiddenColumns.moved(by: change)
     self.filters = change.moved(self.filters)
     if let columns = self.rowInvariant?.columns {
       self.rowInvariant?.columns = columns.map { argument in
@@ -359,8 +367,10 @@ nonisolated extension SheetView {
   mutating func apply(_ move: IndexMove) {
     if !move.isColumns {
       self.rows = self.rows.map { move.moved($0) }
+      self.hiddenRows = move.moved(self.hiddenRows)
       return
     }
+    self.hiddenColumns = move.moved(self.hiddenColumns)
     self.filters = move.moved(self.filters)
     if let columns = self.rowInvariant?.columns {
       self.rowInvariant?.columns = columns.map { argument in
@@ -377,6 +387,16 @@ nonisolated extension WorkbookSheet {
 
   func view(_ id: ViewID) -> SheetView? {
     return self.views.first { $0.id == id }
+  }
+
+  /// The layout with the columns and rows that are hidden in a view instead of those of the sheet
+  func layout(of view: SheetView) -> SheetLayout {
+    var layout = self.layout
+    layout.hiddenColumns = view.hiddenColumns
+    layout.hiddenRows = view.hiddenRows
+    // For example, the visible ones were deleted
+    layout.showSomething()
+    return layout
   }
 
   /// Returns what the user knows a column by: the header with the letter, e.g. "Product (C)", or

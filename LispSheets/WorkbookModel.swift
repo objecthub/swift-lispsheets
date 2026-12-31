@@ -338,13 +338,14 @@ final class WorkbookModel {
   /// The active views of the sheets. A sheet that has none shows all rows.
   private(set) var activeViews: [SheetID: ActiveView] = [:] {
     didSet {
-      if self.activeViews.mapValues(\.hiddenRows) != oldValue.mapValues(\.hiddenRows) {
+      if self.activeViews.mapValues(\.hiddenRows) != oldValue.mapValues(\.hiddenRows) ||
+          self.activeViews.mapValues(\.id) != oldValue.mapValues(\.id) {
         self.viewVersion += 1
       }
     }
   }
 
-  /// Counts the changes of the rows that the active views hide
+  /// Counts how often another view was activated or the filters have hidden other rows
   @ObservationIgnored private(set) var viewVersion = 0
 
   /// Sheets whose active view has rows that the engine does not know
@@ -648,17 +649,30 @@ final class WorkbookModel {
   /// Returns a sheet for views.
   func snapshot(ofSheet id: SheetID) -> SheetSnapshot? {
     return self.workbook[sheet: id].map {
-      SheetSnapshot(value: self.visible($0), ownHiddenRows: $0.layout.hiddenRows, model: self.id,
-                    version: self.version, viewVersion: self.viewVersion)
+      SheetSnapshot(value: self.visible($0),
+                    ownHiddenRows: self.withoutFilters($0).layout.hiddenRows,
+                    model: self.id, version: self.version, viewVersion: self.viewVersion)
     }
   }
 
-  /// Returns a sheet in which the rows are hidden that its active view leaves out.
-  private func visible(_ sheet: WorkbookSheet) -> WorkbookSheet {
-    guard let hidden = self.activeViews[sheet.id]?.hiddenRows, !hidden.isEmpty else {
+  /// Returns a sheet in which those columns and rows are hidden that the user has hidden in the
+  /// active view.
+  private func withoutFilters(_ sheet: WorkbookSheet) -> WorkbookSheet {
+    guard let view = self.activeViews[sheet.id].flatMap({ sheet.view($0.id) }) else {
       return sheet
     }
     var sheet = sheet
+    sheet.layout = sheet.layout(of: view)
+    return sheet
+  }
+
+  /// Returns a sheet as the user sees it: without what is hidden in the active view, and without
+  /// the rows that its filters leave out.
+  private func visible(_ sheet: WorkbookSheet) -> WorkbookSheet {
+    var sheet = self.withoutFilters(sheet)
+    guard let hidden = self.activeViews[sheet.id]?.hiddenRows, !hidden.isEmpty else {
+      return sheet
+    }
     sheet.layout.hiddenRows = hidden.union(sheet.layout.hiddenRows)
     if sheet.layout.hiddenRows.firstOutside(from: 0) >= sheet.layout.rowCount {
       // A sheet always has a visible row
@@ -1684,8 +1698,11 @@ final class WorkbookModel {
   /// Returns the empty visible cells below `source` that are next to cells with content (see
   /// `WorkbookSheet.fillPlan(below:)`).
   func fillPlan(below source: CellArea, ofSheet id: SheetID) -> FillPlan? {
-    guard let sheet = self.workbook[sheet: id], let rows = self.visibleRows(ofSheet: id) else {
-      return self.workbook[sheet: id]?.fillPlan(below: source)
+    guard let sheet = self.workbook[sheet: id].map({ self.withoutFilters($0) }) else {
+      return nil
+    }
+    guard let rows = self.visibleRows(ofSheet: id) else {
+      return sheet.fillPlan(below: source)
     }
     return rows.compacted(source).flatMap {
       rows.compacted(sheet).fillPlan(below: $0).map { rows.expanded($0) }
@@ -2060,13 +2077,23 @@ final class WorkbookModel {
     }
   }
 
-  /// Hides columns, or shows them again.
+  /// Hides columns, or shows them again: in the active view, or without one in the sheet.
   func setHidden(_ isHidden: Bool, columns: ClosedRange<Int>, ofSheet sheet: SheetID) throws {
-    let layout = self.workbook.sheets[try self.index(of: sheet)].layout
+    let layout = self.visible(self.workbook.sheets[try self.index(of: sheet)]).layout
     guard !isHidden || layout.canHide(columns: columns) else {
       throw ModelError.nothingVisible
     }
     let name = (isHidden ? "Hide Column" : "Unhide Column") + (columns.count == 1 ? "" : "s")
+    if var view = self.activeView(ofSheet: sheet) {
+      view.hiddenColumns = layout.hiddenColumns
+      if isHidden {
+        view.hiddenColumns.insert(columns)
+      } else {
+        view.hiddenColumns.remove(columns)
+      }
+      try self.setView(view, ofSheet: sheet, name)
+      return
+    }
     try self.changeFormat(ofSheet: sheet, name) { content, _ in
       if !isHidden {
         content.layout.hiddenColumns.remove(columns)
@@ -2078,21 +2105,32 @@ final class WorkbookModel {
     }
   }
 
-  /// Hides rows, or shows them again.
+  /// Hides rows, or shows them again: in the active view, or without one in the sheet.
   func setHidden(_ isHidden: Bool, rows: ClosedRange<Int>, ofSheet sheet: SheetID) throws {
-    let layout = self.visible(self.workbook.sheets[try self.index(of: sheet)]).layout
+    let index = try self.index(of: sheet)
+    let layout = self.visible(self.workbook.sheets[index]).layout
     guard !isHidden || layout.canHide(rows: rows) else {
       throw ModelError.nothingVisible
     }
     let name = (isHidden ? "Hide Row" : "Unhide Row") + (rows.count == 1 ? "" : "s")
+    if var view = self.activeView(ofSheet: sheet) {
+      view.hiddenRows = self.withoutFilters(self.workbook.sheets[index]).layout.hiddenRows
+      if isHidden {
+        // Not those that the filters hide
+        for row in (self.activeViews[sheet]?.hiddenRows ?? IndexRanges()).outside(in: rows) {
+          view.hiddenRows.insert(row...row)
+        }
+      } else {
+        view.hiddenRows.remove(rows)
+      }
+      try self.setView(view, ofSheet: sheet, name)
+      return
+    }
     try self.changeFormat(ofSheet: sheet, name) { content, _ in
       if !isHidden {
         content.layout.hiddenRows.remove(rows)
       } else if rows.upperBound < content.layout.rowCount && content.layout.canHide(rows: rows) {
-        // Not those that only the active view hides
-        for row in (self.activeViews[sheet]?.hiddenRows ?? IndexRanges()).outside(in: rows) {
-          content.layout.hiddenRows.insert(row...row)
-        }
+        content.layout.hiddenRows.insert(rows)
       }
     }
   }
@@ -2623,16 +2661,22 @@ final class WorkbookModel {
     guard let rows = active.state.rows else {
       return (0, 0)
     }
-    let hidden = active.hiddenRows.union(sheet.layout.hiddenRows)
+    let hidden = active.hiddenRows.union(self.withoutFilters(sheet).layout.hiddenRows)
     return (hidden.outside(in: rows).count, rows.count)
   }
 
-  /// Returns a name for a new view.
-  func newViewName(sheet id: SheetID) -> String {
-    let views = self.workbook[sheet: id]?.views ?? []
-    return "View".unusedName { name in
-      views.contains { $0.name == name }
+  /// Returns a view without filters that hides the same columns and rows as the sheet does now,
+  /// with all rows or through its active view.
+  func newView(ofSheet id: SheetID) -> SheetView {
+    let sheet = self.workbook[sheet: id]
+    var view = SheetView(name: "View".unusedName { name in
+      sheet?.views.contains { $0.name == name } ?? false
+    })
+    if let layout = sheet.map({ self.withoutFilters($0).layout }) {
+      view.hiddenColumns = layout.hiddenColumns
+      view.hiddenRows = layout.hiddenRows
     }
+    return view
   }
 
   func addView(_ view: SheetView, toSheet id: SheetID) throws {
@@ -2683,7 +2727,7 @@ final class WorkbookModel {
         try self.setFilter(.all, ofColumn: column, view: view.id, sheet: id)
       }
     } else {
-      var view = SheetView(name: self.newViewName(sheet: id))
+      var view = self.newView(ofSheet: id)
       view.filters[column] = .all
       try self.addView(view, toSheet: id)
       try self.showView(view.id, ofSheet: id)
@@ -2818,7 +2862,7 @@ final class WorkbookModel {
         throw SortError.notComputed(cell)
       }
       let active = self.activeView(ofSheet: id)
-      var view = active ?? SheetView(name: self.newViewName(sheet: id))
+      var view = active ?? self.newView(ofSheet: id)
       switch (hides, view.filters[pos.column]) {
         case (false, _):
           view.filters[pos.column] = .only([value])

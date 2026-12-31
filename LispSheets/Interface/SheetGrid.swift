@@ -834,13 +834,18 @@ struct SheetGrid: View {
   private func hiddenRanges(_ kind: GridSelection.Kind,
                             _ visible: ClosedRange<Int>,
                             _ viewport: GridViewport) -> [ClosedRange<Int>] {
-    if kind == .rows && self.model.activeViews[self.sheet.id] != nil {
-      // The markers are for rows that the user has hidden
-      return []
-    }
     let axis = kind == .columns ? viewport.geometry.columns : viewport.geometry.rows
     let frozen = kind == .columns ? viewport.frozenColumns : viewport.frozenRows
+    // The markers are not for rows that filters hide
+    let own = kind == .columns ? axis.hidden : self.sheet.ownHiddenRows
     return axis.hidden.ranges(touching: (visible.lowerBound - 1)...(visible.upperBound + 1))
+      .compactMap { hidden in
+        let ranges = own.ranges(touching: hidden)
+        guard let first = ranges.first, let last = ranges.last else {
+          return nil
+        }
+        return max(first.lowerBound, hidden.lowerBound)...min(last.upperBound, hidden.upperBound)
+      }
       .filter {
         self.hasFrozenMarker(kind, $0, viewport) == (visible.lowerBound < frozen)
       }

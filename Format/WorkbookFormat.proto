@@ -381,7 +381,7 @@ message Table {
   TableSource source = 5;
 }
 
-// A filtered view of a sheet
+// A view of a sheet
 message View {
   message Argument {
     oneof kind {
@@ -464,6 +464,9 @@ message View {
   RowInvariant row_invariant = 4;
   // In the order of the columns
   repeated Filter filters = 5;
+  // What is hidden in the view, instead of what is hidden in the sheet
+  repeated IndexRange hidden_columns = 6;
+  repeated IndexRange hidden_rows = 7;
 }
 
 message TableSource {

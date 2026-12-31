@@ -53,8 +53,8 @@ This one, written in Scheme, adds a command to the menu Commands:
   other apps.
 - **Filling** neighboring cells with copies, or with series of numbers, dates and names.
 - **Sorting** by one or several columns.
-- **Filtered views** show only some rows of a sheet. Each view has a name, and defines the rows by
-  filters on columns and by a function in CS or LispKit.
+- **Sheet views** show only some rows and columns of a sheet. Each view has a name, defines the rows
+  by filters on columns and by a function in CS or LispKit, and has its own hidden rows and columns.
 - **Finding and replacing** in a sheet, a selection or the whole workbook, also with regular
   expressions.
 - **Columns and rows** can be inserted, deleted, moved, hidden and frozen. Rows adapt their height
@@ -178,7 +178,7 @@ The next two sections explain how the app works inside.
   references to the moved cells.
 - **Filling, sorting and moving.** `FillPlan`, `SortPlan` and `MovePlan` hold which cells go where.
   The document and the engine then get the cells like after pasting.
-- **Filtered views.** `SheetView` is the definition of a view. `EngineView` finds the rows in the
+- **Sheet views.** `SheetView` is the definition of a view. `EngineView` finds the rows in the
   background, like the result of a formula, and `WorkbookModel.activeViews` holds them for the
   interface. A `SheetSnapshot` contains the sheet with these rows hidden. `VisibleRows` lets
   commands work with the visible rows as if they were next to each other.

@@ -23,8 +23,8 @@ enum WorkbookAction {
   case addTableFromCells(SheetID? = nil)
   case addTableFromProgram(SheetID? = nil)
   case deleteTable(TableID, SheetID, includingAsset: Bool)
-  /// Adds a view that shows all rows until the user has defined it.
-  case addView(SheetID)
+  /// Adds a view without filters. Without a sheet, it is the one that was visible last.
+  case addView(SheetID?)
   case deleteView(ViewID, SheetID)
   case addProgram
   case addLibrary
@@ -134,6 +134,11 @@ struct SidebarView: View {
             }
             Divider()
             Group {
+              Button("New Sheet View") {
+                self.perform(.addView(nil))
+              }
+              .disabled(sheets.isEmpty)
+              Divider()
               self.tableButtons(nil)
             }
             .disabled(self.isTypingFormula)
@@ -204,7 +209,8 @@ struct SidebarView: View {
     .contextMenu {
       Group {
         self.tableButtons(sheet.id)
-        Button("New Filtered View") {
+        Divider()
+        Button("New Sheet View") {
           self.perform(.addView(sheet.id))
         }
         Divider()

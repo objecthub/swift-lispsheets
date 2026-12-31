@@ -39,7 +39,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
-| [Filtered views](#filtered-views) | Implemented, except for formulas and programs |
+| [Sheet views](#sheet-views) | Implemented, except for formulas and programs |
 | [Finding and replacing](#finding-and-replacing) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
@@ -640,20 +640,22 @@ merged cells of the sheet. The document and the interpreter get the moved cells 
 `SortPlan` holds which row goes where. The document and the interpreter get the moved cells like after
 pasting, so only the formulas that depend on them are computed again.
 
-### Filtered views
+### Sheet views
 
 *This section is implemented, except for the part "Formulas and programs", which is a proposal.*
 
-A sheet can have any number of filtered views. A view has a name and defines which rows are shown:
-by a row invariant, which is an expression in CS or LispKit that evaluates to a procedure, as for
-[tables](#tables), by filters on columns, or by both. It does not move or change any cell. There is
-a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
+A sheet can have any number of views. A view has a name and defines which rows are shown: by a row
+invariant, which is an expression in CS or LispKit that evaluates to a procedure, as for
+[tables](#tables), by filters on columns, or by both. It also has its own hidden columns and rows.
+It does not move or change any cell. There is a
+[mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
 
 **Managing views**
 
 - **Sidebar.** On the Mac, views are subcomponents of their sheet, like the initializer and the
   tables, and are listed below them. There, they are created, renamed, duplicated, deleted and put
-  in order. Selecting a view shows the sheet through it, selecting the sheet shows all rows. A
+  in order. "New Sheet View" is in the menu of a sheet, and in the menu "+" beside "Sheets" for the
+  visible sheet. Selecting a view shows the sheet through it, selecting the sheet shows all rows. A
   symbol marks views with an error.
 - **Menu.** To the right of the button "+" for new sheets, a menu shows the name of the active view,
   or "All Rows", and lists the views of the sheet to switch between them. It also works when the
@@ -664,13 +666,17 @@ a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
   not an undo step.
 - **Changes** of views are saved with the sheet. Creating, changing and deleting a view is one undo
   step each. Deleting the active view shows all rows. Duplicating a sheet copies its views.
-- **Inspector.** While a view is active, the inspector has two tabs, chosen by a segmented control
-  in the toolbar above it: "Format" for the selected cells, as without a view, and "View" for the
-  definition of the view, with its name, the columns with filters and the row invariant, in this
-  order. Selecting a view in the sidebar and "Edit View…" show the tab "View". Otherwise, the
-  inspector keeps the tab that the user has chosen, also after a click into the cells. With "All
-  Rows", there is only the format, and no control.
-- **Editing.** The grid follows while the user types. A new view shows all rows. On iPhone and iPad,
+- **Inspector.** While a view is active, the inspector has two tabs with a button each in the
+  [toolbar](#window-on-macos) above it: "Format" for the selected cells, as without a view, and
+  "View" for the definition of the view, with its name, the columns with filters and the row
+  invariant, in this order. Selecting a view in the sidebar and "Edit View…" show the tab "View".
+  Otherwise, the inspector keeps the tab that the user has chosen, also after a click into the
+  cells. With "All Rows", there is only the button "Format".
+- **Hidden columns and rows** belong to the view. A new view starts with those that are hidden at
+  this time, in the sheet or in the active view. From then on, hiding and unhiding only affects the
+  active view, or without one the sheet. All of them follow when columns or rows are inserted, moved
+  or deleted. The procedures for programs, e.g. `rows-hide!`, are about the sheet.
+- **Editing.** The grid follows while the user types. A new view has no filters. On iPhone and iPad,
   the panel for the format has the same two tabs.
 - **Rows.** A view is about the rows below the header, found as for sorting: frozen rows stay, and
   the last row is the last one with content. Without frozen rows, the first row is also a header if
@@ -761,9 +767,9 @@ large-order?
 
 **While a view is active**
 
-- **Look.** The numbers of the rows are blue. There are no markers between them, since those are for
-  rows that the user has hidden. A capsule at the bottom of the grid shows "15 of 36 rows", errors,
-  and the button "Edit View…".
+- **Look.** The numbers of the rows are blue. The markers between them are only for rows that the
+  user has hidden, not for those that the filters leave out. A capsule at the bottom of the grid
+  shows "15 of 36 rows", errors, and the button "Edit View…".
 - **The view follows changes** of cells, formulas and definitions by itself, like tables do. The
   only exception are rows in which the user has edited a cell: they stay until the user clicks
   "Reapply" in the capsule or switches the view, so no row disappears while the user works on it.
@@ -775,8 +781,9 @@ large-order?
   and changes nothing.
 - **Sorting** changes only the order of the visible rows, as for hidden ones.
 - **Finding** leaves out the other rows, but the bar shows the number of matches in them.
-- **Hidden rows** and frozen ones belong to the sheet and are the same in all views. A row is
-  visible if neither the user nor the view hides it. Hiding a row in a view hides it in all of them.
+- **Hidden rows.** A row is visible if neither the user has hidden it in this view nor the filters
+  leave it out. Unhiding rows does not show those that the filters leave out.
+- **Frozen columns and rows** and all sizes belong to the sheet and are the same in all views.
 - **Inserted rows** count as edited ones, so they stay visible.
 - **Merged cells.** All rows of a merged cell have its value in this column.
 - **Change handlers** are not called when views change.
@@ -820,6 +827,8 @@ struct SheetView: Identifiable, Hashable, Sendable {
   var rows: ClosedRange<Int>?              // nil for all below the header
   var rowInvariant: RowInvariant?
   var filters: [Int: ColumnFilter]         // by column, which are the ones with a funnel
+  var hiddenColumns: IndexRanges           // instead of those of the sheet
+  var hiddenRows: IndexRanges
 }
 
 struct RowInvariant: Hashable, Sendable {
@@ -843,14 +852,13 @@ enum ColumnFilter: Hashable, Sendable {
 `WorkbookSheet` gets `views`, saved in a new field of `Sheet`. `EngineView` computes the rows in the
 background and records what they depend on. It applies the row invariant to all rows in one call, as
 `EngineTable` does, and both share this code. Which view is active and which rows were edited is
-state of the window. `GridGeometry` and the commands get the rows that the view hides from there,
-together with the hidden ones of the layout. `VisibleRows` maps the rows of a selection to those
-that a command may change.
+state of the window. `GridGeometry` and the commands get the rows that the filters leave out from
+there. A `SheetSnapshot` has them in its layout, together with the hidden ones of the view.
+`VisibleRows` maps the rows of a selection to those that a command may change.
 
 **Still to do**, in a second pull request: `filtered`, and the procedures for programs.
 
-Not part of this: views with their own order, hidden columns or styles, and views of tables in the
-inspector.
+Not part of this: views with their own order or styles, and views of tables in the inspector.
 
 ### Finding and replacing
 
@@ -1179,6 +1187,10 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
 - **Inspector.** It belongs to what is selected: the format of the selected cells of a sheet, the
   definition of a table, the settings of a program, or an asset. A click into the main view brings
   its inspector back.
+- **Buttons of the inspector.** The toolbar above it has a button for each thing that the inspector
+  can show, as in Pages: "Format" and "View" for a sheet with an active view, otherwise only one
+  with a symbol for the format, the table, the program or the asset. A click shows the inspector,
+  and a click on the highlighted button hides it. There is no separate button for the inspector.
 - **Tables in the inspector.** There is no button for saving. What the user types applies when the
   user leaves the field or presses Return, and other changes at once. Each one is an undo step. If
   something is not valid, it stays in its field with an error, and the table does not change. A
