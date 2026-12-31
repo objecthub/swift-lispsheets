@@ -97,39 +97,49 @@ struct ViewCapsule: View {
   var body: some View {
     if let active = self.model.activeViews[self.sheet],
        let rows = self.model.rowCounts(ofSheet: self.sheet) {
-      HStack(spacing: 12) {
-        Text("\(rows.shown) of \(rows.total) rows")
-          .monospacedDigit()
-        if let error = active.state.error {
-          self.warning("Error", error, .red)
-        } else if active.state.failedCount > 0 {
-          self.warning(active.state.failedCount == 1 ? "1 error" :
-                         "\(active.state.failedCount) errors",
-                       active.state.failure?.message ?? "", .orange)
-        }
-        if active.keptCount > 0 {
-          HStack(spacing: 6) {
-            Text("\(active.keptCount) edited")
-              .foregroundStyle(.secondary)
-            Button("Reapply") {
-              self.model.reapplyView(ofSheet: self.sheet)
-            }
-            .help("Hide the edited rows that do not belong to the view")
-          }
-        }
-        if self.isEditable {
-          Button("Edit View…", action: self.edit)
-        }
+      // On an iPhone, there may be no space for the button, which is in the menu for views, too
+      ViewThatFits(in: .horizontal) {
+        self.content(active, rows, hasButton: self.isEditable)
+        self.content(active, rows, hasButton: false)
       }
-      .font(.callout)
-      .lineLimit(1)
-      .fixedSize()
       .buttonStyle(.borderless)
       .padding(.horizontal, 14)
       .padding(.vertical, 7)
       .glassEffect(.regular, in: .capsule)
       .padding(18)
     }
+  }
+
+  private func content(_ active: WorkbookModel.ActiveView,
+                       _ rows: (shown: Int, total: Int),
+                       hasButton: Bool) -> some View {
+    HStack(spacing: 12) {
+      Text("\(rows.shown) of \(rows.total) rows")
+        .monospacedDigit()
+      if let error = active.state.error {
+        self.warning("Error", error, .red)
+      } else if active.state.failedCount > 0 {
+        self.warning(active.state.failedCount == 1 ? "1 error" :
+                       "\(active.state.failedCount) errors",
+                     active.state.failure?.message ?? "", .orange)
+      }
+      if active.keptCount > 0 {
+        HStack(spacing: 6) {
+          Text("\(active.keptCount) edited")
+            .foregroundStyle(.secondary)
+          Button("Reapply") {
+            self.model.reapplyView(ofSheet: self.sheet)
+          }
+          .help("Hide the edited rows that do not belong to the view")
+        }
+      }
+      if hasButton {
+        Button("Edit View…", action: self.edit)
+      }
+    }
+    .font(.callout)
+    .lineLimit(1)
+    .fixedSize()
   }
 
   private func warning(_ title: LocalizedStringKey, _ message: String,
