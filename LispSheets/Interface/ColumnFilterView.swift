@@ -106,6 +106,7 @@ struct ColumnFilterView: View {
       }
       .pickerStyle(.segmented)
       .labelsHidden()
+      .buttonSizing(.flexible)
       if self.usesCondition {
         self.condition
       } else {
@@ -236,6 +237,7 @@ struct ColumnFilterView: View {
         }
       }
       .labelsHidden()
+      .buttonSizing(.flexible)
       ForEach(0..<self.comparison.operandCount, id: \.self) { index in
         TextField(self.comparison.isAboutText ? "Text" : "Number or date",
                   text: Binding { self.inputs[index] } set: {
