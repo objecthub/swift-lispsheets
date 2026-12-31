@@ -675,8 +675,8 @@ a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
 - **Rows.** A view is about the rows below the header, found as for sorting: frozen rows stay, and
   the last row is the last one with content. Without frozen rows, the first row is also a header if
   it looks like one in a column that the view uses, so there can be something else beside it, e.g. a
-  limit in `G1`. If all columns only have text, the header has to be frozen. The definition can restrict it to certain rows, e.g. to
-  leave out a row with totals below.
+  limit in `G1`. If all columns only have text, the header has to be frozen. The definition can
+  restrict it to certain rows, e.g. to leave out a row with totals below.
 
 **Row invariant**
 
