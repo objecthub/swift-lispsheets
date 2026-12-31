@@ -532,6 +532,43 @@ nonisolated final class EngineSheet: CSSheet {
     return sources
   }
 
+  // MARK: - Filtering
+
+  /// Returns what a cell contains as far as column filters are concerned, or nil if its formula is
+  /// pending.
+  func filterValue(at pos: CellPosition) -> FilterValue? {
+    switch self.contents[pos] {
+      case .none:
+        return .blank
+      case .value(let value, _):
+        return value.withExpr { expr, _ in FilterValue(expr) }
+      case .formula(_, .some(let result)):
+        return result.error != nil ? .error : FilterValue(result.value ?? .void)
+      case .formula(_, .none):
+        return nil
+      case .unavailable:
+        return .error
+    }
+  }
+
+  /// Returns the value that code gets for a cell. The formula must not be pending. Throws the error
+  /// of the cell if it has one.
+  func value(at pos: CellPosition) throws -> Expr {
+    switch self.contents[pos] {
+      case .none, .formula(_, .none):
+        return .void
+      case .value(let value, _):
+        return self.expr(value)
+      case .formula(_, .some(let result)):
+        if let error = result.error {
+          throw error
+        }
+        return result.value ?? .void
+      case .unavailable(let error):
+        throw error
+    }
+  }
+
   // MARK: - State for the interface
 
   /// Returns the cells whose state may have changed since the last call.
@@ -664,6 +701,16 @@ nonisolated struct CellState: Hashable, Sendable {
   var isPending = false
 }
 
+nonisolated extension CellState {
+
+  /// What a cell with a value shows
+  init(_ value: CellValue) {
+    self.init(text: String(value.displayText().prefix(CellState.maxLength)),
+              value: PlainValue(value), boolean: value.boolean,
+              looksLikeValue: value.looksLikeValue)
+  }
+}
+
 ///
 /// Cells and tables that have changed
 ///
@@ -685,6 +732,11 @@ nonisolated struct EngineChanges {
     if !tables.isEmpty {
       self.tables[ObjectIdentifier(sheet), default: []].formUnion(tables)
     }
+  }
+
+  /// Returns the cells of a sheet that have changed.
+  func cells(of sheet: EngineSheet) -> Set<CellPosition> {
+    return self.cells[ObjectIdentifier(sheet)] ?? []
   }
 
   /// Did something change that code with this dependency has read?

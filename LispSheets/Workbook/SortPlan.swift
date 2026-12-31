@@ -204,32 +204,39 @@ nonisolated extension WorkbookSheet {
   func sortArea(in area: StyleArea,
                 hasHeader: Bool? = nil,
                 state: (CellPosition) -> CellState?) -> SortArea? {
-    let start = area.rows?.lowerBound ?? 0
-    let isBelowFrozenRows = start < self.layout.frozenRows
+    guard let (header, rows) = self.dataRows(in: area, hasHeader: hasHeader, state: state),
+          self.layout.hiddenRows.outside(in: rows).count > 1 else {
+      return nil
+    }
+    return SortArea(columns: area.columns, rows: rows, header: header,
+                    isBelowFrozenRows: (area.rows?.lowerBound ?? 0) < self.layout.frozenRows)
+  }
+
+  /// Returns the rows of `area` with content below the header, and the header if there is one, by
+  /// the same rules as `sortArea`. Nil if there is only a header, or no row at all.
+  func dataRows(in area: StyleArea,
+                hasHeader: Bool? = nil,
+                state: (CellPosition) -> CellState?) -> (header: Int?, rows: ClosedRange<Int>)? {
     var (first, last) = (Int.max, -1)
     for (pos, cell) in self.cells
         where cell.content != nil && pos.row >= self.layout.frozenRows && area.contains(pos) {
       first = min(first, pos.row)
       last = max(last, pos.row)
     }
-    guard first < last else {
+    // A single row can only be told from a header if there are frozen ones
+    guard first < last || first == last && self.layout.frozenRows > 0 && hasHeader != true else {
       return nil
     }
     let staysFirst = hasHeader ?? (self.layout.frozenRows == 0 &&
       self.isHeader(first, columns: area.columns, state: state))
-    let rows = (staysFirst ? first + 1 : first)...last
-    guard self.layout.hiddenRows.outside(in: rows).count > 1 else {
-      return nil
-    }
-    return SortArea(columns: area.columns, rows: rows, header: staysFirst ? first : nil,
-                    isBelowFrozenRows: isBelowFrozenRows)
+    return (staysFirst ? first : nil, (staysFirst ? first + 1 : first)...last)
   }
 
   /// Does a row look like the header of the ones below? It holds the names of the columns of a
   /// table, or only text, and there is something else than text directly below one of its cells.
-  private func isHeader(_ row: Int,
-                        columns: ClosedRange<Int>?,
-                        state: (CellPosition) -> CellState?) -> Bool {
+  func isHeader(_ row: Int,
+                columns: ClosedRange<Int>?,
+                state: (CellPosition) -> CellState?) -> Bool {
     let hasNames = self.tables.contains { table in
       guard case .region(let area) = table.source else {
         return false

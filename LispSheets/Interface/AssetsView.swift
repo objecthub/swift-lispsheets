@@ -1154,6 +1154,10 @@ extension Workbook {
         return String(localized: "Table \(table(sheet, id))")
       case .tableCode(let sheet, let id):
         return String(localized: "Code of the table \(table(sheet, id))")
+      case .viewCode(let sheet, let id):
+        let sheet = self[sheet: sheet]
+        let name = "\(sheet?.name ?? "").\(sheet?.views.first { $0.id == id }?.name ?? "")"
+        return String(localized: "Row invariant of the view \(name)")
       case .code(let part):
         return self.title(of: part)
     }

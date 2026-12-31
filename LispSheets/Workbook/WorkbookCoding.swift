@@ -537,18 +537,11 @@ nonisolated extension WorkbookSheet {
     }
     // All contents have to be visible, even if another program has written the file
     self.growToContent()
-    func ranges(_ ranges: [(first: UInt32, last: UInt32)], count: Int) -> IndexRanges {
-      return IndexRanges(ranges.compactMap { range in
-        range.first <= range.last && range.first < count ?
-          Int(range.first)...min(Int(range.last), count - 1) : nil
-      })
-    }
-    self.layout.hiddenColumns = ranges(message.hiddenColumns.map { ($0.first, $0.last) },
-                                       count: self.layout.columnCount)
-    self.layout.hiddenRows = ranges(message.hiddenRows.map { ($0.first, $0.last) },
-                                    count: self.layout.rowCount)
+    self.layout.hiddenColumns = IndexRanges(message.hiddenColumns, count: self.layout.columnCount)
+    self.layout.hiddenRows = IndexRanges(message.hiddenRows, count: self.layout.rowCount)
     self.layout.showSomething()
     self.tables = try message.tables.map { try TableDefinition($0) }
+    self.views = try message.views.map { try SheetView($0, layout: self.layout) }
     self.unknown = UnknownFields(message.withUnknownFields)
   }
 
@@ -573,18 +566,8 @@ nonisolated extension WorkbookSheet {
     message.frozenRows = UInt32(self.layout.frozenRows)
     message.columnCount = UInt32(self.layout.columnCount)
     message.rowCount = UInt32(self.layout.rowCount)
-    message.hiddenColumns = self.layout.hiddenColumns.ranges.map { range in
-      .with {
-        $0.first = UInt32(range.lowerBound)
-        $0.last = UInt32(range.upperBound)
-      }
-    }
-    message.hiddenRows = self.layout.hiddenRows.ranges.map { range in
-      .with {
-        $0.first = UInt32(range.lowerBound)
-        $0.last = UInt32(range.upperBound)
-      }
-    }
+    message.hiddenColumns = self.layout.hiddenColumns.message
+    message.hiddenRows = self.layout.hiddenRows.message
     message.mergedAreas = self.layout.mergedAreas.areas.map(\.description)
     if let style = self.styles.sheet.messageUnlessEmpty {
       message.style = style
@@ -603,6 +586,7 @@ nonisolated extension WorkbookSheet {
     }
     self.addCells(to: &message)
     message.tables = self.tables.map(\.message)
+    message.views = self.views.map(\.message)
     return message
   }
 
@@ -821,6 +805,230 @@ nonisolated extension TableSource {
         return .program(ProtoCode(source, syntax))
       case .other:
         return nil
+    }
+  }
+}
+
+// MARK: - Views
+
+nonisolated extension IndexRanges {
+
+  /// Leaves out what is not in a sheet with `count` columns or rows.
+  fileprivate init(_ message: [ProtoIndexRange], count: Int) {
+    self.init(message.compactMap { range in
+      range.first <= range.last && range.first < count ?
+        Int(range.first)...min(Int(range.last), count - 1) : nil
+    })
+  }
+
+  fileprivate var message: [ProtoIndexRange] {
+    return self.ranges.map { range in
+      .with {
+        $0.first = UInt32(range.lowerBound)
+        $0.last = UInt32(range.upperBound)
+      }
+    }
+  }
+}
+
+nonisolated extension SheetView {
+
+  /// `layout` is the one of the sheet.
+  init(_ message: ProtoView, layout: SheetLayout) throws {
+    self.init(id: try ViewID(checking: message.id), name: message.name)
+    if message.hasRows, message.rows.first <= message.rows.last {
+      self.rows = Int(message.rows.first)...Int(message.rows.last)
+    }
+    self.rowInvariant = message.hasRowInvariant ? try RowInvariant(message.rowInvariant) : nil
+    for filter in message.filters {
+      guard filter.column <= CellPosition.maxColumn else {
+        throw FormatError("a filter has an invalid column")
+      }
+      self.filters[Int(filter.column)] = ColumnFilter(filter)
+    }
+    self.hiddenColumns = IndexRanges(message.hiddenColumns, count: layout.columnCount)
+    self.hiddenRows = IndexRanges(message.hiddenRows, count: layout.rowCount)
+    self.unknown = UnknownFields(message.withUnknownFields)
+  }
+
+  var message: ProtoView {
+    var message = self.unknown.message(ProtoView.self)
+    message.id = self.id.name
+    message.name = self.name
+    if let rows = self.rows {
+      message.rows = .with {
+        $0.first = UInt32(rows.lowerBound)
+        $0.last = UInt32(rows.upperBound)
+      }
+    }
+    if let invariant = self.rowInvariant {
+      message.rowInvariant = invariant.message
+    }
+    message.filters = self.filters.sorted { $0.key < $1.key }.map { column, filter in
+      var message = filter.message
+      message.column = UInt32(column)
+      return message
+    }
+    message.hiddenColumns = self.hiddenColumns.message
+    message.hiddenRows = self.hiddenRows.message
+    return message
+  }
+}
+
+nonisolated extension RowInvariant {
+
+  fileprivate init(_ message: ProtoView.RowInvariant) throws {
+    self.isOn = message.on
+    self.columns = message.columns.map { argument in
+      if case .column(let column) = argument.kind, column <= CellPosition.maxColumn {
+        return .column(Int(column))
+      }
+      return .deleted(argument.deleted)
+    }
+    self.predicate = message.predicate.source
+    self.syntax = try CSSyntax(message.predicate.syntax)
+    self.unknown = UnknownFields(message.withUnknownFields)
+  }
+
+  fileprivate var message: ProtoView.RowInvariant {
+    var message = self.unknown.message(ProtoView.RowInvariant.self)
+    message.on = self.isOn
+    message.columns = self.columns.map { argument in
+      .with {
+        switch argument {
+          case .column(let column):
+            $0.column = UInt32(column)
+          case .deleted(let name):
+            $0.deleted = name
+        }
+      }
+    }
+    message.predicate = ProtoCode(self.predicate, self.syntax)
+    return message
+  }
+}
+
+nonisolated extension ColumnFilter {
+
+  /// A filter that this version of the app does not understand is kept as a whole.
+  fileprivate init(_ message: ProtoView.Filter) {
+    let hasValues = message.hasOnly || message.hasExcept
+    self.init()
+    if message.hasOnly {
+      self.values = .only(Set(message.only.values.compactMap { FilterValue($0) }))
+    } else {
+      self.values = .except(Set(message.except.values.compactMap { FilterValue($0) }))
+    }
+    if message.hasCondition {
+      self.condition = FilterCondition(message.condition)
+    }
+    // Before both were kept, there was only one of them
+    self.usesCondition = message.usesCondition || !hasValues
+    if message.hasCondition ? self.condition == nil : !hasValues {
+      var rest = message
+      rest.column = 0
+      self = ColumnFilter(unavailable: UnknownFields(rest))
+    }
+  }
+
+  /// The message without the column
+  fileprivate var message: ProtoView.Filter {
+    if let content = self.unavailable {
+      return content.message(ProtoView.Filter.self)
+    }
+    // Equal filters give the same bytes
+    func message(_ values: Set<FilterValue>) -> ProtoView.Values {
+      return .with {
+        $0.values = values.map(\.message).sorted { $0.data.lexicographicallyPrecedes($1.data) }
+      }
+    }
+    return .with {
+      switch self.values {
+        case .only(let values):
+          $0.only = message(values)
+        case .except(let values):
+          $0.except = message(values)
+      }
+      if let condition = self.condition {
+        $0.condition = condition.message
+      }
+      $0.usesCondition = self.usesCondition
+    }
+  }
+}
+
+nonisolated extension FilterCondition {
+
+  private static let messages: [(Comparison, ProtoView.Condition.Comparison)] = [
+    (.equal, .equal), (.notEqual, .notEqual), (.greater, .greater), (.less, .less),
+    (.between, .between), (.isText, .isText), (.isNotText, .isNotText), (.contains, .contains),
+    (.doesNotContain, .doesNotContain), (.startsWith, .startsWith), (.endsWith, .endsWith),
+    (.isBlank, .isBlank), (.isNotBlank, .isNotBlank)
+  ]
+
+  /// Returns nil for a condition that this version of the app does not know.
+  fileprivate init?(_ message: ProtoView.Condition) {
+    let operands = message.operands.compactMap { FilterValue($0) }
+    guard let entry = FilterCondition.messages.first(where: { $0.1 == message.comparison }),
+          operands.count == entry.0.operandCount else {
+      return nil
+    }
+    self.init(entry.0)
+    self.operands = operands
+  }
+
+  fileprivate var message: ProtoView.Condition {
+    return .with {
+      $0.comparison = FilterCondition.messages.first { $0.0 == self.comparison }?.1 ?? .unspecified
+      $0.operands = self.operands.map(\.message)
+    }
+  }
+}
+
+nonisolated extension FilterValue {
+
+  fileprivate init?(_ message: ProtoView.Value) {
+    switch message.content {
+      case .kind(.blank):
+        self = .blank
+      case .kind(.error):
+        self = .error
+      case .kind(.other):
+        self = .other
+      case .number(let number):
+        self = FilterValue(number: number)
+      case .date(let text):
+        guard let date = CellDate(text: text) else {
+          return nil
+        }
+        self = FilterValue(day: date)
+      case .text(let text):
+        self = FilterValue(text: text)
+      case .boolean(let value):
+        self = .boolean(value)
+      case .kind, nil:
+        return nil
+    }
+  }
+
+  fileprivate var message: ProtoView.Value {
+    return .with {
+      switch self {
+        case .number(let number):
+          $0.number = number
+        case .date(let date):
+          $0.date = date.text
+        case .text(let text):
+          $0.text = text
+        case .boolean(let value):
+          $0.boolean = value
+        case .other:
+          $0.kind = .other
+        case .error:
+          $0.kind = .error
+        case .blank:
+          $0.kind = .blank
+      }
     }
   }
 }

@@ -11,16 +11,33 @@ import Foundation
 nonisolated enum WorkbookItem: Hashable, Sendable {
   case sheet(SheetID)
   case table(TableID, SheetID)
+  /// A sheet as one of its views shows it
+  case view(ViewID, SheetID)
   /// An initializer, a program or a library
   case code(WorkbookBundle.Part)
   /// An asset with text, by its identity (see `AssetNode`)
   case asset(String)
 
   var isSheet: Bool {
-    if case .sheet = self {
-      return true
+    return self.shownSheet != nil
+  }
+
+  /// The sheet whose cells the item shows, with all rows or through a view
+  var shownSheet: SheetID? {
+    switch self {
+      case .sheet(let id), .view(_, let id):
+        return id
+      case .table, .code, .asset:
+        return nil
     }
-    return false
+  }
+
+  /// The view through which the item shows a sheet; nil if it shows all rows
+  var viewID: ViewID? {
+    if case .view(let id, _) = self {
+      return id
+    }
+    return nil
   }
 
   var assetID: String? {
@@ -33,7 +50,7 @@ nonisolated enum WorkbookItem: Hashable, Sendable {
   /// The sheet to which the item belongs, or nil if it belongs to the workbook
   var sheet: SheetID? {
     switch self {
-      case .sheet(let id), .table(_, let id), .code(.sheetInitializer(let id)):
+      case .sheet(let id), .table(_, let id), .view(_, let id), .code(.sheetInitializer(let id)):
         return id
       case .code, .asset:
         return nil
@@ -125,6 +142,8 @@ nonisolated extension Workbook {
         siblings = self.sheets.map { .sheet($0.id) }
       case .table(_, let sheet):
         siblings = self[sheet: sheet]?.tables.map { .table($0.id, sheet) } ?? []
+      case .view(_, let sheet):
+        siblings = self[sheet: sheet]?.views.map { .view($0.id, sheet) } ?? []
       case .code(.program):
         siblings = self.programs.map { .code(.program($0.id)) }
       case .code(.library):
@@ -148,7 +167,7 @@ nonisolated extension Workbook {
       index = isUpperHalf ? row : row + 1
     } else if case .sheet = item, let sheet = target.sheet,
               let row = siblings.firstIndex(of: .sheet(sheet)) {
-      // The initializer and the tables are below their sheet
+      // The initializer, the tables and the views are below their sheet
       index = row + 1
     } else if case .table(_, let sheet) = item, target == .code(.sheetInitializer(sheet)) {
       index = 0
@@ -185,7 +204,7 @@ nonisolated extension Workbook {
   /// source.
   func canRename(_ item: WorkbookItem) -> Bool {
     switch item {
-      case .sheet, .table:
+      case .sheet, .table, .view:
         return true
       case .code(.program(let id)):
         return id != self.initializer.id
@@ -200,6 +219,8 @@ nonisolated extension Workbook {
         return self[sheet: id] != nil
       case .table(let id, let sheet):
         return self[sheet: sheet]?.tables.contains { $0.id == id } ?? false
+      case .view(let id, let sheet):
+        return self[sheet: sheet]?.view(id) != nil
       case .code(.program(let id)):
         return self.initializer.id == id || self.programs.contains { $0.id == id }
       case .code(.library(let id)):

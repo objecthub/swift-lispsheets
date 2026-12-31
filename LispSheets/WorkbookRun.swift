@@ -229,6 +229,7 @@ nonisolated final class WorkbookRun {
         }
         try self.setContents(formulas, of: other)
       }
+      self.workbook.setPredicates(self.engine.predicates(in: self.workbook, after: moves))
       let cells = try self.content(of: sheet).cells
       var contents: [CellPosition: CellContent?] = [:]
       for (source, target) in plan.moved {
@@ -329,8 +330,10 @@ nonisolated final class WorkbookRun {
     self.flush()
     try self.change(sheet) { _ in }
     self.movedSheets.insert(sheet.id)
+    let predicates = self.engine.predicates(in: self.workbook, after: change, toSheet: sheet.id)
     let sources = self.engine.apply(change, toSheet: sheet.id)
     self.workbook.apply(change, toSheet: sheet.id, sources: sources)
+    self.workbook.setPredicates(predicates)
     self.engine.setTables(self.workbook[sheet: sheet.id]?.tables ?? [], ofSheet: sheet.id)
   }
 
@@ -358,6 +361,7 @@ nonisolated final class WorkbookRun {
     let old = self.workbook
     self.hasChanges = true
     self.hasMovedCells = true
+    self.workbook.setPredicates(self.engine.predicates(in: old, after: plan, ofSheet: sheet.id))
     self.workbook.move(plan, ofSheet: sheet.id,
                        sources: self.engine.sources(after: plan, ofSheet: sheet.id))
     for new in self.workbook.sheets {

@@ -26,6 +26,32 @@ nonisolated struct IndexRanges: Hashable, Sendable {
     return self.ranges.isEmpty
   }
 
+  /// The number of indices
+  var count: Int {
+    return self.ranges.reduce(0) { $0 + $1.count }
+  }
+
+  /// Returns the indices that are not in `other`.
+  func subtracting(_ other: IndexRanges) -> IndexRanges {
+    var result = self
+    for range in other.ranges {
+      result.remove(range)
+    }
+    return result
+  }
+
+  /// Returns the indices that are in one of both sets.
+  func union(_ other: IndexRanges) -> IndexRanges {
+    guard !self.isEmpty else {
+      return other
+    }
+    var result = self
+    for range in other.ranges {
+      result.insert(range)
+    }
+    return result
+  }
+
   /// Returns the position of the first range that ends at `index` or behind it.
   private func position(endingFrom index: Int) -> Int {
     var (low, high) = (0, self.ranges.count)

@@ -284,8 +284,8 @@ nonisolated extension CSFormula {
 
 nonisolated extension WorkbookSheet {
 
-  /// Moves the columns or rows with their cells, sizes and styles. Merged cells and tables adapt.
-  /// The formulas are not changed here.
+  /// Moves the columns or rows with their cells, sizes and styles. Merged cells, tables and views
+  /// adapt. The formulas are not changed here.
   mutating func move(_ plan: MovePlan, workbookStyle: CellStyle) {
     let (old, move) = (self, plan.move)
     self.cells = Dictionary(uniqueKeysWithValues: old.cells.map { (move.moved($0.key), $0.value) })
@@ -313,6 +313,9 @@ nonisolated extension WorkbookSheet {
         // A row that is inserted before the names of the columns is not a part of the table
         self.tables[index].source = .region(move.moved(area, joinsStart: move.isColumns))
       }
+    }
+    for index in self.views.indices {
+      self.views[index].apply(move)
     }
   }
 }

@@ -23,6 +23,9 @@ enum WorkbookAction {
   case addTableFromCells(SheetID? = nil)
   case addTableFromProgram(SheetID? = nil)
   case deleteTable(TableID, SheetID, includingAsset: Bool)
+  /// Adds a view without filters. Without a sheet, it is the one that was visible last.
+  case addView(SheetID?)
+  case deleteView(ViewID, SheetID)
   case addProgram
   case addLibrary
   case deleteCode(WorkbookBundle.Part)
@@ -35,8 +38,8 @@ enum WorkbookAction {
 }
 
 ///
-/// The sidebar with everything that a workbook contains: its sheets with their tables, the programs
-/// and libraries, and the assets
+/// The sidebar with everything that a workbook contains: its sheets with their tables and views,
+/// the programs and libraries, and the assets
 ///
 struct SidebarView: View {
   let model: WorkbookModel
@@ -58,7 +61,7 @@ struct SidebarView: View {
   /// Puts what the user has typed into the selected cell (see `AssetsView.commit`).
   let commit: () -> Void
 
-  /// The sheets whose initializer and tables are hidden
+  /// The sheets whose initializer, tables and views are hidden
   @State private var collapsedIDs: Set<SheetID> = []
   @State private var keys = SidebarKeys()
   /// The item whose name is a text field
@@ -70,12 +73,18 @@ struct SidebarView: View {
     let id: SheetID
     let name: String
     let tables: [Table]
+    let views: [FilteredView]
   }
 
   private struct Table: Identifiable, Equatable {
     let id: TableID
     let name: String
     let isOnlyUser: Bool
+  }
+
+  private struct FilteredView: Identifiable, Equatable {
+    let id: ViewID
+    let name: String
   }
 
   private struct Code: Identifiable, Equatable {
@@ -99,6 +108,8 @@ struct SidebarView: View {
     return self.model.workbook.sheets.map { sheet in
       Sheet(id: sheet.id, name: sheet.name, tables: sheet.tables.map {
         Table(id: $0.id, name: $0.name, isOnlyUser: self.model.isOnlyUser($0))
+      }, views: sheet.views.map {
+        FilteredView(id: $0.id, name: $0.name)
       })
     }
   }
@@ -123,6 +134,11 @@ struct SidebarView: View {
             }
             Divider()
             Group {
+              Button("New Sheet View") {
+                self.perform(.addView(nil))
+              }
+              .disabled(sheets.isEmpty)
+              Divider()
               self.tableButtons(nil)
             }
             .disabled(self.isTypingFormula)
@@ -194,6 +210,10 @@ struct SidebarView: View {
       Group {
         self.tableButtons(sheet.id)
         Divider()
+        Button("New Sheet View") {
+          self.perform(.addView(sheet.id))
+        }
+        Divider()
         Button("Rename Sheet") {
           self.rename(.sheet(sheet.id))
         }
@@ -233,6 +253,27 @@ struct SidebarView: View {
               Button("Delete Table and File", role: .destructive) {
                 self.perform(.deleteTable(table.id, sheet.id, includingAsset: true))
               }
+            }
+          }
+          .disabled(!self.canChange)
+        }
+      }
+      ForEach(sheet.views) { view in
+        self.row(.view(view.id, sheet.id), view.name,
+                 systemImage: "line.3.horizontal.decrease", depth: 1) {
+          ViewStatus(model: self.model, view: view.id, sheet: sheet.id)
+        }
+        .contextMenu {
+          Group {
+            Button("Rename View") {
+              self.rename(.view(view.id, sheet.id))
+            }
+            Button("Duplicate View") {
+              self.perform(.duplicate(.view(view.id, sheet.id)))
+            }
+            Divider()
+            Button("Delete View", role: .destructive) {
+              self.perform(.deleteView(view.id, sheet.id))
             }
           }
           .disabled(!self.canChange)
@@ -346,23 +387,26 @@ struct SidebarView: View {
     return sheets.flatMap { sheet -> [WorkbookItem] in
       self.collapsedIDs.contains(sheet.id) ? [.sheet(sheet.id)] :
         [.sheet(sheet.id), .code(.sheetInitializer(sheet.id))] +
-          sheet.tables.map { .table($0.id, sheet.id) }
+          sheet.tables.map { .table($0.id, sheet.id) } +
+          sheet.views.map { .view($0.id, sheet.id) }
     } + programs.map { .code($0.id) }
   }
 
-  /// The last visible row that belongs to an item: for a sheet, its last table or its initializer
+  /// The last visible row that belongs to an item: for a sheet, its last view or
+  /// table, or its initializer
   private func lastRow(of item: WorkbookItem) -> WorkbookItem {
     guard case .sheet(let id) = item, !self.collapsedIDs.contains(id) else {
       return item
     }
-    return self.model.workbook[sheet: id]?.tables.last.map { .table($0.id, id) } ??
-      .code(.sheetInitializer(id))
+    let sheet = self.model.workbook[sheet: id]
+    return sheet?.views.last.map { .view($0.id, id) } ??
+      sheet?.tables.last.map { .table($0.id, id) } ?? .code(.sheetInitializer(id))
   }
 
-  /// The sheet to which an initializer or a table belongs
+  /// The sheet to which an initializer, a table or a view belongs
   private func parent(of item: WorkbookItem) -> SheetID? {
     switch item {
-      case .table(_, let sheet), .code(.sheetInitializer(let sheet)):
+      case .table(_, let sheet), .view(_, let sheet), .code(.sheetInitializer(let sheet)):
         return sheet
       default:
         return nil
@@ -779,6 +823,32 @@ private struct TableStatus: View {
         .foregroundStyle(.orange)
         .help("Some rows are not valid")
         .accessibilityLabel("Some rows are not valid")
+    }
+  }
+}
+
+///
+/// A symbol for a view that does not work as defined, or if some of its rows have errors
+///
+private struct ViewStatus: View {
+  let model: WorkbookModel
+  let view: ViewID
+  let sheet: SheetID
+
+  var body: some View {
+    if let error = self.model.error(of: self.view, ofSheet: self.sheet) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.caption)
+        .foregroundStyle(.red)
+        .help(Text(verbatim: error))
+        .accessibilityLabel("Error")
+    } else if let active = self.model.activeViews[self.sheet], active.id == self.view,
+              active.state.failedCount > 0 {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.caption)
+        .foregroundStyle(.orange)
+        .help("The row invariant has failed for some rows")
+        .accessibilityLabel("The row invariant has failed for some rows")
     }
   }
 }

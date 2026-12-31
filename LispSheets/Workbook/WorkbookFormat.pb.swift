@@ -320,6 +320,11 @@ nonisolated struct ProtoSheet: @unchecked Sendable {
     set {_uniqueStorage()._hiddenRows = newValue}
   }
 
+  var views: [ProtoView] {
+    get {_storage._views}
+    set {_uniqueStorage()._views = newValue}
+  }
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -1795,6 +1800,378 @@ nonisolated struct ProtoTable: Sendable {
   fileprivate var _source: ProtoTableSource? = nil
 }
 
+/// A view of a sheet
+nonisolated struct ProtoView: Sendable {
+  // SwiftProtobuf.Message conformance is added in an extension below. See the
+  // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+  // methods supported on all messages.
+
+  var id: String = String()
+
+  var name: String = String()
+
+  /// The rows that the view is about; all below the header if they are missing
+  var rows: ProtoIndexRange {
+    get {_rows ?? ProtoIndexRange()}
+    set {_rows = newValue}
+  }
+  /// Returns true if `rows` has been explicitly set.
+  var hasRows: Bool {self._rows != nil}
+  /// Clears the value of `rows`. Subsequent reads from it will return its default value.
+  mutating func clearRows() {self._rows = nil}
+
+  var rowInvariant: ProtoView.RowInvariant {
+    get {_rowInvariant ?? ProtoView.RowInvariant()}
+    set {_rowInvariant = newValue}
+  }
+  /// Returns true if `rowInvariant` has been explicitly set.
+  var hasRowInvariant: Bool {self._rowInvariant != nil}
+  /// Clears the value of `rowInvariant`. Subsequent reads from it will return its default value.
+  mutating func clearRowInvariant() {self._rowInvariant = nil}
+
+  /// In the order of the columns
+  var filters: [ProtoView.Filter] = []
+
+  /// What is hidden in the view, instead of what is hidden in the sheet
+  var hiddenColumns: [ProtoIndexRange] = []
+
+  var hiddenRows: [ProtoIndexRange] = []
+
+  var unknownFields = SwiftProtobuf.UnknownStorage()
+
+  nonisolated struct Argument: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    var kind: ProtoView.Argument.OneOf_Kind? = nil
+
+    var column: UInt32 {
+      get {
+        if case .column(let v)? = kind {return v}
+        return 0
+      }
+      set {kind = .column(newValue)}
+    }
+
+    /// What a deleted column was called
+    var deleted: String {
+      get {
+        if case .deleted(let v)? = kind {return v}
+        return String()
+      }
+      set {kind = .deleted(newValue)}
+    }
+
+    var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    nonisolated enum OneOf_Kind: Equatable, Sendable {
+      case column(UInt32)
+      /// What a deleted column was called
+      case deleted(String)
+
+    }
+
+    init() {}
+  }
+
+  nonisolated struct RowInvariant: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    /// Is it applied?
+    var on: Bool = false
+
+    /// The columns whose values the predicate receives
+    var columns: [ProtoView.Argument] = []
+
+    var predicate: ProtoCode {
+      get {_predicate ?? ProtoCode()}
+      set {_predicate = newValue}
+    }
+    /// Returns true if `predicate` has been explicitly set.
+    var hasPredicate: Bool {self._predicate != nil}
+    /// Clears the value of `predicate`. Subsequent reads from it will return its default value.
+    mutating func clearPredicate() {self._predicate = nil}
+
+    var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    init() {}
+
+    fileprivate var _predicate: ProtoCode? = nil
+  }
+
+  /// What a cell contains as far as filters are concerned
+  nonisolated struct Value: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    var content: ProtoView.Value.OneOf_Content? = nil
+
+    var kind: ProtoView.Value.Kind {
+      get {
+        if case .kind(let v)? = content {return v}
+        return .blank
+      }
+      set {content = .kind(newValue)}
+    }
+
+    var number: Double {
+      get {
+        if case .number(let v)? = content {return v}
+        return 0
+      }
+      set {content = .number(newValue)}
+    }
+
+    /// ISO 8601, without a time
+    var date: String {
+      get {
+        if case .date(let v)? = content {return v}
+        return String()
+      }
+      set {content = .date(newValue)}
+    }
+
+    /// Without differences between upper and lower case
+    var text: String {
+      get {
+        if case .text(let v)? = content {return v}
+        return String()
+      }
+      set {content = .text(newValue)}
+    }
+
+    var boolean: Bool {
+      get {
+        if case .boolean(let v)? = content {return v}
+        return false
+      }
+      set {content = .boolean(newValue)}
+    }
+
+    var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    nonisolated enum OneOf_Content: Equatable, Sendable {
+      case kind(ProtoView.Value.Kind)
+      case number(Double)
+      /// ISO 8601, without a time
+      case date(String)
+      /// Without differences between upper and lower case
+      case text(String)
+      case boolean(Bool)
+
+    }
+
+    nonisolated enum Kind: SwiftProtobuf.Enum, Swift.CaseIterable {
+      typealias RawValue = Int
+      case blank // = 0
+      case error // = 1
+
+      /// A value without an order, e.g. a list
+      case other // = 2
+      case UNRECOGNIZED(Int)
+
+      init() {
+        self = .blank
+      }
+
+      init?(rawValue: Int) {
+        switch rawValue {
+        case 0: self = .blank
+        case 1: self = .error
+        case 2: self = .other
+        default: self = .UNRECOGNIZED(rawValue)
+        }
+      }
+
+      var rawValue: Int {
+        switch self {
+        case .blank: return 0
+        case .error: return 1
+        case .other: return 2
+        case .UNRECOGNIZED(let i): return i
+        }
+      }
+
+      // The compiler won't synthesize support with the UNRECOGNIZED case.
+      static let allCases: [ProtoView.Value.Kind] = [
+        .blank,
+        .error,
+        .other,
+      ]
+
+    }
+
+    init() {}
+  }
+
+  nonisolated struct Values: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    var values: [ProtoView.Value] = []
+
+    var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    init() {}
+  }
+
+  nonisolated struct Condition: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    var comparison: ProtoView.Condition.Comparison = .unspecified
+
+    var operands: [ProtoView.Value] = []
+
+    var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    nonisolated enum Comparison: SwiftProtobuf.Enum, Swift.CaseIterable {
+      typealias RawValue = Int
+      case unspecified // = 0
+      case equal // = 1
+      case notEqual // = 2
+      case greater // = 3
+      case less // = 4
+      case between // = 5
+      case isText // = 6
+      case isNotText // = 7
+      case contains // = 8
+      case doesNotContain // = 9
+      case startsWith // = 10
+      case endsWith // = 11
+      case isBlank // = 12
+      case isNotBlank // = 13
+      case UNRECOGNIZED(Int)
+
+      init() {
+        self = .unspecified
+      }
+
+      init?(rawValue: Int) {
+        switch rawValue {
+        case 0: self = .unspecified
+        case 1: self = .equal
+        case 2: self = .notEqual
+        case 3: self = .greater
+        case 4: self = .less
+        case 5: self = .between
+        case 6: self = .isText
+        case 7: self = .isNotText
+        case 8: self = .contains
+        case 9: self = .doesNotContain
+        case 10: self = .startsWith
+        case 11: self = .endsWith
+        case 12: self = .isBlank
+        case 13: self = .isNotBlank
+        default: self = .UNRECOGNIZED(rawValue)
+        }
+      }
+
+      var rawValue: Int {
+        switch self {
+        case .unspecified: return 0
+        case .equal: return 1
+        case .notEqual: return 2
+        case .greater: return 3
+        case .less: return 4
+        case .between: return 5
+        case .isText: return 6
+        case .isNotText: return 7
+        case .contains: return 8
+        case .doesNotContain: return 9
+        case .startsWith: return 10
+        case .endsWith: return 11
+        case .isBlank: return 12
+        case .isNotBlank: return 13
+        case .UNRECOGNIZED(let i): return i
+        }
+      }
+
+      // The compiler won't synthesize support with the UNRECOGNIZED case.
+      static let allCases: [ProtoView.Condition.Comparison] = [
+        .unspecified,
+        .equal,
+        .notEqual,
+        .greater,
+        .less,
+        .between,
+        .isText,
+        .isNotText,
+        .contains,
+        .doesNotContain,
+        .startsWith,
+        .endsWith,
+        .isBlank,
+        .isNotBlank,
+      ]
+
+    }
+
+    init() {}
+  }
+
+  /// A column with a filter: either `only` or `except`, and a condition. Only one of both is
+  /// applied, and the other is kept.
+  nonisolated struct Filter: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    var column: UInt32 = 0
+
+    /// Only these values are shown
+    var only: ProtoView.Values {
+      get {_only ?? ProtoView.Values()}
+      set {_only = newValue}
+    }
+    /// Returns true if `only` has been explicitly set.
+    var hasOnly: Bool {self._only != nil}
+    /// Clears the value of `only`. Subsequent reads from it will return its default value.
+    mutating func clearOnly() {self._only = nil}
+
+    /// All values except for these are shown
+    var except: ProtoView.Values {
+      get {_except ?? ProtoView.Values()}
+      set {_except = newValue}
+    }
+    /// Returns true if `except` has been explicitly set.
+    var hasExcept: Bool {self._except != nil}
+    /// Clears the value of `except`. Subsequent reads from it will return its default value.
+    mutating func clearExcept() {self._except = nil}
+
+    var condition: ProtoView.Condition {
+      get {_condition ?? ProtoView.Condition()}
+      set {_condition = newValue}
+    }
+    /// Returns true if `condition` has been explicitly set.
+    var hasCondition: Bool {self._condition != nil}
+    /// Clears the value of `condition`. Subsequent reads from it will return its default value.
+    mutating func clearCondition() {self._condition = nil}
+
+    /// Is the condition applied? It also is if there is neither `only` nor `except`.
+    var usesCondition: Bool = false
+
+    var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    init() {}
+
+    fileprivate var _only: ProtoView.Values? = nil
+    fileprivate var _except: ProtoView.Values? = nil
+    fileprivate var _condition: ProtoView.Condition? = nil
+  }
+
+  init() {}
+
+  fileprivate var _rows: ProtoIndexRange? = nil
+  fileprivate var _rowInvariant: ProtoView.RowInvariant? = nil
+}
+
 nonisolated struct ProtoTableSource: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -2157,7 +2534,7 @@ nonisolated extension ProtoSettings.TableRefresh: SwiftProtobuf._ProtoNameProvid
 
 nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Sheet"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0\u{3}merged_areas\0\u{3}column_count\0\u{3}row_count\0\u{3}hidden_columns\0\u{3}hidden_rows\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{3}is_populated\0\u{1}initializer\0\u{3}column_widths\0\u{3}row_heights\0\u{3}frozen_columns\0\u{3}frozen_rows\0\u{1}style\0\u{3}column_styles\0\u{3}row_styles\0\u{3}cell_styles\0\u{1}rows\0\u{1}tables\0\u{3}merged_areas\0\u{3}column_count\0\u{3}row_count\0\u{3}hidden_columns\0\u{3}hidden_rows\0\u{1}views\0")
 
   fileprivate class _StorageClass {
     var _name: String = String()
@@ -2178,6 +2555,7 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     var _rowCount: UInt32 = 0
     var _hiddenColumns: [ProtoIndexRange] = []
     var _hiddenRows: [ProtoIndexRange] = []
+    var _views: [ProtoView] = []
 
       // This property is used as the initial default value for new instances of the type.
       // The type itself is protecting the reference to its storage via CoW semantics.
@@ -2206,6 +2584,7 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       _rowCount = source._rowCount
       _hiddenColumns = source._hiddenColumns
       _hiddenRows = source._hiddenRows
+      _views = source._views
     }
   }
 
@@ -2242,6 +2621,7 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         case 16: try { try decoder.decodeSingularUInt32Field(value: &_storage._rowCount) }()
         case 17: try { try decoder.decodeRepeatedMessageField(value: &_storage._hiddenColumns) }()
         case 18: try { try decoder.decodeRepeatedMessageField(value: &_storage._hiddenRows) }()
+        case 19: try { try decoder.decodeRepeatedMessageField(value: &_storage._views) }()
         default: break
         }
       }
@@ -2308,6 +2688,9 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       if !_storage._hiddenRows.isEmpty {
         try visitor.visitRepeatedMessageField(value: _storage._hiddenRows, fieldNumber: 18)
       }
+      if !_storage._views.isEmpty {
+        try visitor.visitRepeatedMessageField(value: _storage._views, fieldNumber: 19)
+      }
     }
     try unknownFields.traverse(visitor: &visitor)
   }
@@ -2335,6 +2718,7 @@ nonisolated extension ProtoSheet: SwiftProtobuf.Message, SwiftProtobuf._MessageI
         if _storage._rowCount != rhs_storage._rowCount {return false}
         if _storage._hiddenColumns != rhs_storage._hiddenColumns {return false}
         if _storage._hiddenRows != rhs_storage._hiddenRows {return false}
+        if _storage._views != rhs_storage._views {return false}
         return true
       }
       if !storagesAreEqual {return false}
@@ -4217,6 +4601,391 @@ nonisolated extension ProtoTable.Invariant: SwiftProtobuf.Message, SwiftProtobuf
   static func ==(lhs: ProtoTable.Invariant, rhs: ProtoTable.Invariant) -> Bool {
     if lhs.columns != rhs.columns {return false}
     if lhs._predicate != rhs._predicate {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoView: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = _protobuf_package + ".View"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}rows\0\u{3}row_invariant\0\u{1}filters\0\u{3}hidden_columns\0\u{3}hidden_rows\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.id) }()
+      case 2: try { try decoder.decodeSingularStringField(value: &self.name) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._rows) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._rowInvariant) }()
+      case 5: try { try decoder.decodeRepeatedMessageField(value: &self.filters) }()
+      case 6: try { try decoder.decodeRepeatedMessageField(value: &self.hiddenColumns) }()
+      case 7: try { try decoder.decodeRepeatedMessageField(value: &self.hiddenRows) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if !self.id.isEmpty {
+      try visitor.visitSingularStringField(value: self.id, fieldNumber: 1)
+    }
+    if !self.name.isEmpty {
+      try visitor.visitSingularStringField(value: self.name, fieldNumber: 2)
+    }
+    try { if let v = self._rows {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._rowInvariant {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    if !self.filters.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.filters, fieldNumber: 5)
+    }
+    if !self.hiddenColumns.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.hiddenColumns, fieldNumber: 6)
+    }
+    if !self.hiddenRows.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.hiddenRows, fieldNumber: 7)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoView, rhs: ProtoView) -> Bool {
+    if lhs.id != rhs.id {return false}
+    if lhs.name != rhs.name {return false}
+    if lhs._rows != rhs._rows {return false}
+    if lhs._rowInvariant != rhs._rowInvariant {return false}
+    if lhs.filters != rhs.filters {return false}
+    if lhs.hiddenColumns != rhs.hiddenColumns {return false}
+    if lhs.hiddenRows != rhs.hiddenRows {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoView.Argument: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = ProtoView.protoMessageName + ".Argument"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}column\0\u{1}deleted\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: UInt32?
+        try decoder.decodeSingularUInt32Field(value: &v)
+        if let v = v {
+          if self.kind != nil {try decoder.handleConflictingOneOf()}
+          self.kind = .column(v)
+        }
+      }()
+      case 2: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.kind != nil {try decoder.handleConflictingOneOf()}
+          self.kind = .deleted(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.kind {
+    case .column?: try {
+      guard case .column(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularUInt32Field(value: v, fieldNumber: 1)
+    }()
+    case .deleted?: try {
+      guard case .deleted(let v)? = self.kind else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 2)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoView.Argument, rhs: ProtoView.Argument) -> Bool {
+    if lhs.kind != rhs.kind {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoView.RowInvariant: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = ProtoView.protoMessageName + ".RowInvariant"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}on\0\u{1}columns\0\u{1}predicate\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularBoolField(value: &self.on) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.columns) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._predicate) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.on != false {
+      try visitor.visitSingularBoolField(value: self.on, fieldNumber: 1)
+    }
+    if !self.columns.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.columns, fieldNumber: 2)
+    }
+    try { if let v = self._predicate {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoView.RowInvariant, rhs: ProtoView.RowInvariant) -> Bool {
+    if lhs.on != rhs.on {return false}
+    if lhs.columns != rhs.columns {return false}
+    if lhs._predicate != rhs._predicate {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoView.Value: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = ProtoView.protoMessageName + ".Value"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}kind\0\u{1}number\0\u{1}date\0\u{1}text\0\u{1}boolean\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try {
+        var v: ProtoView.Value.Kind?
+        try decoder.decodeSingularEnumField(value: &v)
+        if let v = v {
+          if self.content != nil {try decoder.handleConflictingOneOf()}
+          self.content = .kind(v)
+        }
+      }()
+      case 2: try {
+        var v: Double?
+        try decoder.decodeSingularDoubleField(value: &v)
+        if let v = v {
+          if self.content != nil {try decoder.handleConflictingOneOf()}
+          self.content = .number(v)
+        }
+      }()
+      case 3: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.content != nil {try decoder.handleConflictingOneOf()}
+          self.content = .date(v)
+        }
+      }()
+      case 4: try {
+        var v: String?
+        try decoder.decodeSingularStringField(value: &v)
+        if let v = v {
+          if self.content != nil {try decoder.handleConflictingOneOf()}
+          self.content = .text(v)
+        }
+      }()
+      case 5: try {
+        var v: Bool?
+        try decoder.decodeSingularBoolField(value: &v)
+        if let v = v {
+          if self.content != nil {try decoder.handleConflictingOneOf()}
+          self.content = .boolean(v)
+        }
+      }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    switch self.content {
+    case .kind?: try {
+      guard case .kind(let v)? = self.content else { preconditionFailure() }
+      try visitor.visitSingularEnumField(value: v, fieldNumber: 1)
+    }()
+    case .number?: try {
+      guard case .number(let v)? = self.content else { preconditionFailure() }
+      try visitor.visitSingularDoubleField(value: v, fieldNumber: 2)
+    }()
+    case .date?: try {
+      guard case .date(let v)? = self.content else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 3)
+    }()
+    case .text?: try {
+      guard case .text(let v)? = self.content else { preconditionFailure() }
+      try visitor.visitSingularStringField(value: v, fieldNumber: 4)
+    }()
+    case .boolean?: try {
+      guard case .boolean(let v)? = self.content else { preconditionFailure() }
+      try visitor.visitSingularBoolField(value: v, fieldNumber: 5)
+    }()
+    case nil: break
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoView.Value, rhs: ProtoView.Value) -> Bool {
+    if lhs.content != rhs.content {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoView.Value.Kind: SwiftProtobuf._ProtoNameProviding {
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0KIND_BLANK\0\u{1}KIND_ERROR\0\u{1}KIND_OTHER\0")
+}
+
+nonisolated extension ProtoView.Values: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = ProtoView.protoMessageName + ".Values"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}values\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeRepeatedMessageField(value: &self.values) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.values.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.values, fieldNumber: 1)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoView.Values, rhs: ProtoView.Values) -> Bool {
+    if lhs.values != rhs.values {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoView.Condition: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = ProtoView.protoMessageName + ".Condition"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}comparison\0\u{1}operands\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularEnumField(value: &self.comparison) }()
+      case 2: try { try decoder.decodeRepeatedMessageField(value: &self.operands) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if self.comparison != .unspecified {
+      try visitor.visitSingularEnumField(value: self.comparison, fieldNumber: 1)
+    }
+    if !self.operands.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.operands, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoView.Condition, rhs: ProtoView.Condition) -> Bool {
+    if lhs.comparison != rhs.comparison {return false}
+    if lhs.operands != rhs.operands {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoView.Condition.Comparison: SwiftProtobuf._ProtoNameProviding {
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{2}\0COMPARISON_UNSPECIFIED\0\u{1}COMPARISON_EQUAL\0\u{1}COMPARISON_NOT_EQUAL\0\u{1}COMPARISON_GREATER\0\u{1}COMPARISON_LESS\0\u{1}COMPARISON_BETWEEN\0\u{1}COMPARISON_IS_TEXT\0\u{1}COMPARISON_IS_NOT_TEXT\0\u{1}COMPARISON_CONTAINS\0\u{1}COMPARISON_DOES_NOT_CONTAIN\0\u{1}COMPARISON_STARTS_WITH\0\u{1}COMPARISON_ENDS_WITH\0\u{1}COMPARISON_IS_BLANK\0\u{1}COMPARISON_IS_NOT_BLANK\0")
+}
+
+nonisolated extension ProtoView.Filter: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = ProtoView.protoMessageName + ".Filter"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}column\0\u{1}only\0\u{1}except\0\u{1}condition\0\u{3}uses_condition\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularUInt32Field(value: &self.column) }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._only) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._except) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._condition) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.usesCondition) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    if self.column != 0 {
+      try visitor.visitSingularUInt32Field(value: self.column, fieldNumber: 1)
+    }
+    try { if let v = self._only {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
+    } }()
+    try { if let v = self._except {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
+    } }()
+    try { if let v = self._condition {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
+    } }()
+    if self.usesCondition != false {
+      try visitor.visitSingularBoolField(value: self.usesCondition, fieldNumber: 5)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoView.Filter, rhs: ProtoView.Filter) -> Bool {
+    if lhs.column != rhs.column {return false}
+    if lhs._only != rhs._only {return false}
+    if lhs._except != rhs._except {return false}
+    if lhs._condition != rhs._condition {return false}
+    if lhs.usesCondition != rhs.usesCondition {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -87,6 +87,7 @@ message Sheet {
   // The ranges do not overlap
   repeated IndexRange hidden_columns = 17;
   repeated IndexRange hidden_rows = 18;
+  repeated View views = 19;
 }
 
 // Consecutive columns or rows
@@ -378,6 +379,95 @@ message Table {
   repeated Column columns = 3;
   Invariant invariant = 4;
   TableSource source = 5;
+}
+
+// A view of a sheet
+message View {
+  message Argument {
+    oneof kind {
+      uint32 column = 1;
+      // What a deleted column was called
+      string deleted = 2;
+    }
+  }
+
+  message RowInvariant {
+    // Is it applied?
+    bool on = 1;
+    // The columns whose values the predicate receives
+    repeated Argument columns = 2;
+    Code predicate = 3;
+  }
+
+  // What a cell contains as far as filters are concerned
+  message Value {
+    enum Kind {
+      KIND_BLANK = 0;
+      KIND_ERROR = 1;
+      // A value without an order, e.g. a list
+      KIND_OTHER = 2;
+    }
+
+    oneof content {
+      Kind kind = 1;
+      double number = 2;
+      // ISO 8601, without a time
+      string date = 3;
+      // Without differences between upper and lower case
+      string text = 4;
+      bool boolean = 5;
+    }
+  }
+
+  message Values {
+    repeated Value values = 1;
+  }
+
+  message Condition {
+    enum Comparison {
+      COMPARISON_UNSPECIFIED = 0;
+      COMPARISON_EQUAL = 1;
+      COMPARISON_NOT_EQUAL = 2;
+      COMPARISON_GREATER = 3;
+      COMPARISON_LESS = 4;
+      COMPARISON_BETWEEN = 5;
+      COMPARISON_IS_TEXT = 6;
+      COMPARISON_IS_NOT_TEXT = 7;
+      COMPARISON_CONTAINS = 8;
+      COMPARISON_DOES_NOT_CONTAIN = 9;
+      COMPARISON_STARTS_WITH = 10;
+      COMPARISON_ENDS_WITH = 11;
+      COMPARISON_IS_BLANK = 12;
+      COMPARISON_IS_NOT_BLANK = 13;
+    }
+
+    Comparison comparison = 1;
+    repeated Value operands = 2;
+  }
+
+  // A column with a filter: either `only` or `except`, and a condition. Only one of both is
+  // applied, and the other is kept.
+  message Filter {
+    uint32 column = 1;
+    // Only these values are shown
+    Values only = 2;
+    // All values except for these are shown
+    Values except = 3;
+    Condition condition = 4;
+    // Is the condition applied? It also is if there is neither `only` nor `except`.
+    bool uses_condition = 5;
+  }
+
+  string id = 1;
+  string name = 2;
+  // The rows that the view is about; all below the header if they are missing
+  IndexRange rows = 3;
+  RowInvariant row_invariant = 4;
+  // In the order of the columns
+  repeated Filter filters = 5;
+  // What is hidden in the view, instead of what is hidden in the sheet
+  repeated IndexRange hidden_columns = 6;
+  repeated IndexRange hidden_rows = 7;
 }
 
 message TableSource {

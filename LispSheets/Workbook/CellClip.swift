@@ -60,6 +60,10 @@ nonisolated struct CellClip: Hashable, Sendable {
   /// The formulas without a result that can be pasted
   private(set) var withoutResult: Set<CellPosition> = []
 
+  /// The original rows of the cells with content if a view had hidden rows between them, by the
+  /// rows in the clip, which are without gaps. Nil if both are the same.
+  var sourceRows: [Int: Int]? = nil
+
   /// The data of the assets to which the formulas refer (see `AssetReference`), by their names.
   /// Another workbook may not have them.
   var assets: [String: Data] = [:]
@@ -121,6 +125,11 @@ nonisolated struct CellClip: Hashable, Sendable {
     if area.columns == nil && area.rows == nil {
       self.sheet.styles.sheet = sheet.styles.sheet
     }
+  }
+
+  /// Returns where a cell of the clip was in its sheet.
+  func source(of pos: CellPosition) -> CellPosition {
+    return CellPosition(column: pos.column, row: self.sourceRows?[pos.row] ?? pos.row)
   }
 
   /// Returns the content that a cell gets from the one at `pos`.
@@ -228,12 +237,15 @@ nonisolated extension CellClip {
 
 nonisolated extension WorkbookSheet {
 
-  /// Pastes copied cells. The sheet grows if they do not fit. `relocate` returns the content of a cell that is copied by a number of
-  /// columns and rows. Throws a `MergedCellError` if a merged cell is in the way.
+  /// Pastes copied cells. The sheet grows if they do not fit. `relocate` returns the content of a
+  /// cell that is copied by a number of columns and rows. `row` returns the real number of a row if
+  /// this sheet only has the visible ones. Throws a `MergedCellError` if a merged cell is in the
+  /// way.
   mutating func paste(_ clip: CellClip,
                       _ part: CellClip.Part,
                       to target: CellClip.Target,
                       workbookStyle: CellStyle,
+                      row realRow: (Int) -> Int = { $0 },
                       relocate: (CellContent, _ columns: Int, _ rows: Int) -> CellContent) throws {
     try self.pasteMergedAreas(clip, part, to: target)
     self.layout.grow(toContain: target.area)
@@ -246,7 +258,8 @@ nonisolated extension WorkbookSheet {
               let new = CellPosition(column: column + columnOffset, row: row + rowOffset)
               if part.includesContents {
                 let content = clip.content(at: pos, part)
-                self.setContent(content.map { relocate($0, columnOffset, rowOffset) }, at: new)
+                let distance = realRow(new.row) - clip.source(of: pos).row
+                self.setContent(content.map { relocate($0, columnOffset, distance) }, at: new)
               }
               if part.includesStyles {
                 self.setLook(clip.look(at: pos, copiedTo: new, target),
@@ -278,7 +291,8 @@ nonisolated extension WorkbookSheet {
         for columnOffset in target.columnOffsets {
           let new = CellPosition(column: pos.column + columnOffset, row: pos.row + rowOffset)
           if part.includesContents, let content = clip.content(at: pos, part) {
-            self.setContent(relocate(content, columnOffset, rowOffset), at: new)
+            let distance = realRow(new.row) - clip.source(of: pos).row
+            self.setContent(relocate(content, columnOffset, distance), at: new)
           }
           if part.includesStyles, let style = cell.style {
             self.changeStyle(at: new) { $0 = style }
@@ -557,6 +571,7 @@ nonisolated extension CellClip {
     let withoutResult: [String]
     /// Older versions of the app do not know the assets
     let assets: [String: Data]?
+    let sourceRows: [Int: Int]?
   }
 
   func encoded() throws -> Data {
@@ -574,7 +589,8 @@ nonisolated extension CellClip {
       looks: looks.message.serializedData(),
       results: results.message.serializedData(),
       withoutResult: self.withoutResult.map(\.description),
-      assets: self.assets))
+      assets: self.assets,
+      sourceRows: self.sourceRows))
   }
 
   /// Throws an error for a clip of a newer version of the app or if the data is damaged.
@@ -606,5 +622,6 @@ nonisolated extension CellClip {
     }
     self.withoutResult = Set(message.withoutResult.compactMap { CellPosition($0) })
     self.assets = message.assets ?? [:]
+    self.sourceRows = message.sourceRows
   }
 }
