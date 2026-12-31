@@ -681,6 +681,9 @@ a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
 - **Expression.** The invariant is any expression whose value is a procedure. It can be the name of
   a procedure that is defined elsewhere, e.g. in the initializer of the sheet, a call that returns a
   procedure, or a function written in place.
+- **Switch.** A switch next to the heading "Invariant" in the inspector turns it on and off. While
+  it is off, all rows that meet the column filters are shown, and the inspector hides the settings
+  of the invariant, but keeps them. In a new view, it is off. An empty expression has no effect.
 - **Arguments.** The inspector has a list of columns. The procedure is called for each row with the
   values of these columns, by position. The names of its parameters do not matter, and the app
   neither shows nor needs them. "Add Argument" is a menu of the columns that are not in the list
@@ -779,9 +782,9 @@ large-order?
 
 - **`filtered`** returns the values of a range in the rows that a view shows: `sum(filtered(E2:E36,
   "Large orders"))`. It names the view, so the result does not depend on which one is active, and
-  edited rows count as they are. It is always up to date. It fails if a column of the invariant was
-  deleted. If the view needs the formula itself, this is a circular reference. Renaming a view
-  changes its name in formulas, as for assets.
+  edited rows count as they are. It is always up to date. It fails if the invariant is on and one of
+  its columns was deleted. If the view needs the formula itself, this is a circular reference.
+  Renaming a view changes its name in formulas, as for assets.
 - **Views of programs.** Like commands, views can be added by code, with a procedure as invariant:
 
 ```scheme
@@ -820,6 +823,7 @@ struct RowInvariant: Hashable, Sendable {
     case column(Int)
     case deleted(String)                   // with its last header, for the inspector
   }
+  var isOn: Bool                           // the rest is kept while it is off
   var columns: [Argument]                  // by position
   var predicate: String                    // an expression whose value is a procedure
   var syntax: CSSyntax
