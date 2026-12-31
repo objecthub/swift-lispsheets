@@ -52,7 +52,10 @@ struct SheetViewEditor: View {
     let view = self.current
     Form {
       Section {
-        TextField("Name", text: Binding { self.name ?? view.name } set: { self.name = $0 })
+        TextField(text: Binding { self.name ?? view.name } set: { self.name = $0 }) {
+          Text("Name")
+            .foregroundStyle(Color.primary)
+        }
           .foregroundStyle(self.model.error(of: view.id, ofSheet: self.sheet.id) == nil ?
                              .primary : Color.red)
           .focused(self.$isNaming)

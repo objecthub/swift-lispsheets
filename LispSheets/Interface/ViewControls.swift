@@ -36,11 +36,14 @@ struct ViewMenu: View {
   private func title(_ view: Item) -> some View {
     if view.hasError {
       Label {
+        // A menu ignores the color of the label
         Text(verbatim: view.name)
+          .foregroundStyle(.red)
       } icon: {
         Image(systemName: "exclamationmark.triangle.fill")
+          .symbolRenderingMode(.palette)
+          .foregroundStyle(.white, .red)
       }
-      .foregroundStyle(.red)
     } else {
       Text(verbatim: view.name)
     }
