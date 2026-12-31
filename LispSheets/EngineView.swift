@@ -145,15 +145,7 @@ nonisolated final class EngineView {
       }
       return self.sheet.state(at: pos, previous: nil)
     }
-    let found = content.dataRows(in: StyleArea(columns: nil, rows: definition.rows), state: state)
-    if let rows = found?.rows, found?.header == nil, content.layout.frozenRows == 0,
-       rows.count > 1, definition.usedColumns.contains(where: {
-         content.isHeader(rows.lowerBound, columns: $0...$0, state: state)
-       }) {
-      // Beside the header, there can be something else, e.g. a limit for the row invariant
-      return (rows.lowerBound, (rows.lowerBound + 1)...rows.upperBound)
-    }
-    return found
+    return content.dataRows(in: definition.rows, usedColumns: definition.usedColumns, state: state)
   }
 
   /// Returns the ranges whose cells matter, like in `isAffected`. Nil stands for whole columns or

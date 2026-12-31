@@ -67,7 +67,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The files that programs change directly
   let live: LiveAssets
 
-  /// The commands and change handlers that programs have added
+  /// The commands, change handlers and views that programs have added
   let hooks = ProgramHooks()
 
   /// The environment of the formulas that find the rows of views for code
@@ -77,7 +77,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   private let hooksEnvironment: Environment
 
   /// Does the running program belong to the workbook or to a sheet? Nil if no program is running
-  /// that can add commands and change handlers, i.e. an initializer or a program that may write.
+  /// that can add commands, change handlers and views, i.e. an initializer or a program that may write.
   private var scope: ProgramScope? = nil
 
   nonisolated enum ProgramScope {
@@ -455,13 +455,14 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     return populate
   }
 
-  /// Throws if the running code must not add or remove commands and change handlers.
+  /// Throws if the running code must not add or remove commands, change handlers and views.
   func checkHooks() throws {
     if let run = self.writingRun {
       try run.checkWriting()
     } else if self.scope == nil {
       throw RuntimeError.custom("error", "only initializers, and programs that can change the " +
-                                  "workbook, can add or remove commands and change handlers", [])
+                                  "workbook, can add or remove commands, change handlers and " +
+                                  "views", [])
     }
   }
 

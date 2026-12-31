@@ -301,7 +301,7 @@ nonisolated final class EngineSheet: CSSheet {
     guard message != error.message else {
       return result
     }
-    return CSFormulaResult(value: nil, error: .custom("error", "$0", [.makeString(message)]),
+    return CSFormulaResult(value: nil, error: .custom("error", "$,0", [.makeString(message)]),
                            dependencies: result.dependencies)
   }
 

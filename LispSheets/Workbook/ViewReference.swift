@@ -107,7 +107,7 @@ nonisolated enum ViewReference {
     guard name.count > 1, name.first == quote, name.last == quote else {
       return name
     }
-    return name.dropFirst().dropLast().replacing("\\\(quote)", with: String(quote))
+    return String(name.dropFirst().dropLast()).replacing("\\\(quote)", with: String(quote))
       .replacing("\\\\", with: "\\")
   }
 

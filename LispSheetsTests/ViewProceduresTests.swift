@@ -120,7 +120,7 @@ struct ViewProceduresTests {
   @Test func readsTheRowsOfAView() async throws {
     let model = try await self.makeModel([
       "E1": "=sum(filtered(C2:C6, \"Large\"))",
-      "E3": "#=(sum (filtered C* \"Large\"))",
+      "E3": "@=(sum (filtered C* \"Large\"))",
       "E4": "=length(view-rows(\"Large\"))",
       "E5": "=sum-if(filtered(A2:A6, \"Large\"), \"South\", filtered(C2:C6, \"Large\"))",
       "E6": "=join-text(\"-\", filtered(*3:*3, \"Large\"))"
@@ -178,6 +178,8 @@ struct ViewProceduresTests {
     await model.waitUntilIdle()
     try await self.set("=length(view-rows(\"Large\"))", at: "F2", model)
     #expect(try self.error("F2", model).contains("Amount"))
+    // The message has no quotes of its own
+    #expect(try !self.error("F2", model).contains("\\\""))
   }
 
   @Test func reportsMissingViews() async throws {
@@ -246,14 +248,14 @@ struct ViewProceduresTests {
   @Test func renamesViewsInFormulas() async throws {
     let model = try await self.makeModel([
       "E1": "=sum(filtered(C2:C6, \"Large\"))",
-      "E3": "=if(A2 == \"Large\", 1, 2)"
+      "E3": "=if A2 == \"Large\" then 1 else 2"
     ], other: ["A1": "=sum(filtered(Data.C2:C6, \"Large\"))"],
        initializer: "(define name \"Large\")")
     let id = self.sheet(model).id
     try model.rename(.view(self.sheet(model).views[0].id, id), to: "Big \"ones\"")
     await model.waitUntilIdle()
     #expect(try self.input("E1", model) == "=sum(filtered(C2:C6, \"Big \\\"ones\\\"\"))")
-    #expect(try self.input("E3", model) == "=if(A2 == \"Large\", 1, 2)")
+    #expect(try self.input("E3", model) == "=if A2 == \"Large\" then 1 else 2")
     #expect(try self.text("E1", model) == "500")
     #expect(try self.text("A1", model, sheet: 1) == "500")
     #expect(model.leftUses == [.code(.sheetInitializer(id))])
@@ -348,7 +350,7 @@ struct ViewProceduresTests {
       #expect(model.programViews.isEmpty)
     }
     // Formulas cannot add views
-    let model = try await self.makeModel(["E1": "#=(add-view! \"Test\" '(1) list)"])
+    let model = try await self.makeModel(["E1": "@=(add-view! \"Test\" '(1) list)"])
     #expect(try !self.error("E1", model).isEmpty)
   }
 

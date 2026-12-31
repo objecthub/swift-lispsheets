@@ -1225,7 +1225,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     try self.checkCircularView()
     let definition = view.input.definition
     if let error = definition.definitionError {
-      throw self.failure("$0", .makeString(error))
+      throw self.failure("$,0", .makeString(error))
     }
     if let rows, let invariant = definition.activeInvariant {
       return try self.engine().loader.call(of: invariant, rows, view,
@@ -1259,7 +1259,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     } catch let error as RuntimeError {
       message = error.message
     }
-    throw self.failure("the view $0 is not available: $1", .makeString(name),
+    throw self.failure("the view $0 is not available: $,1", .makeString(name),
                        .makeString(message))
   }
 

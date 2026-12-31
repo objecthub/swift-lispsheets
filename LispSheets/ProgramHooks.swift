@@ -5,6 +5,7 @@
 
 import Foundation
 import LispKit
+import LispKitCS
 
 ///
 /// A procedure that may write and that the app calls after the user has edited cells, defined with
