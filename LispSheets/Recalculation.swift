@@ -6,9 +6,9 @@
 import Foundation
 
 ///
-/// Loads pending tables and computes pending formulas, one after the other. `run` is the work
-/// of an `EvaluationJob`; meanwhile, the main thread collects the results with `takeResults` and
-/// `takeTables`.
+/// Loads pending tables, finds the rows of pending views and computes pending formulas, one after
+/// the other. `run` is the work of an `EvaluationJob`; meanwhile, the main thread collects the
+/// results with `takeResults`, `takeTables` and `takeViews`.
 ///
 nonisolated final class Recalculation: @unchecked Sendable {
 
@@ -20,6 +20,7 @@ nonisolated final class Recalculation: @unchecked Sendable {
 
   private let targets: [Target]
   private let tables: [EngineTable]
+  private let views: [EngineView]
   private let loader: TableLoader
 
   /// False in a workbook that is not trusted. Then only tables from assets are loaded.
@@ -28,6 +29,7 @@ nonisolated final class Recalculation: @unchecked Sendable {
   private let lock = NSLock()
   private var results: [(target: Target, state: CellState)] = []
   private var tableResults: [(table: EngineTable, state: TableState)] = []
+  private var viewResults: [(view: EngineView, state: ViewState)] = []
 
   /// The formula that was being computed when the job was cancelled; read it only after the
   /// job has ended
@@ -36,9 +38,17 @@ nonisolated final class Recalculation: @unchecked Sendable {
   /// The table that was being loaded when the job was cancelled
   private(set) var interruptedTable: EngineTable? = nil
 
-  init(targets: [Target], tables: [EngineTable], loader: TableLoader, runsCode: Bool) {
+  /// The view whose rows were being found when the job was cancelled
+  private(set) var interruptedView: EngineView? = nil
+
+  init(targets: [Target],
+       tables: [EngineTable],
+       views: [EngineView],
+       loader: TableLoader,
+       runsCode: Bool) {
     self.targets = targets
     self.tables = tables
+    self.views = views
     self.loader = loader
     self.runsCode = runsCode
   }
@@ -61,6 +71,15 @@ nonisolated final class Recalculation: @unchecked Sendable {
     }
   }
 
+  /// Returns the views whose rows were found since the last call.
+  func takeViews() -> [(view: EngineView, state: ViewState)] {
+    return self.lock.withLock {
+      let results = self.viewResults
+      self.viewResults = []
+      return results
+    }
+  }
+
   func run(_ job: EvaluationJob) {
     defer {
       self.interruptedTable = self.loader.takeInterrupted()
@@ -77,6 +96,16 @@ nonisolated final class Recalculation: @unchecked Sendable {
         self.lock.withLock {
           self.tableResults.append((table, state))
         }
+      }
+    }
+    for view in self.views where !job.isCancelled {
+      self.loader.load(view, runsCode: self.runsCode, job)
+      if let state = view.state {
+        self.lock.withLock {
+          self.viewResults.append((view, state))
+        }
+      } else {
+        self.interruptedView = view
       }
     }
     guard self.runsCode else {

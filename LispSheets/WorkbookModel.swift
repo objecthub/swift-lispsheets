@@ -73,6 +73,10 @@ final class WorkbookModel {
     case invalidSheetSize
     case nothingVisible
     case damaged(WorkbookBundle.Part)
+    case unknownView
+    case invalidViewName(String)
+    case duplicateViewName(String)
+    case viewNeedsTrust
     case unknownTable
     case invalidTableName(String)
     case duplicateTableName(String)
@@ -118,6 +122,14 @@ final class WorkbookModel {
           return "At least one column and one row have to stay visible."
         case .damaged(let part):
           return "The \(part.title) is damaged and cannot be changed."
+        case .unknownView:
+          return "The view does not exist any more."
+        case .invalidViewName(let name):
+          return "“\(name)” cannot be the name of a view."
+        case .duplicateViewName(let name):
+          return "The sheet already has a view “\(name)”."
+        case .viewNeedsTrust:
+          return "The row invariant of this view does not run until you trust the workbook."
         case .unknownTable:
           return "The table does not exist any more."
         case .invalidTableName(let name):
@@ -227,6 +239,21 @@ final class WorkbookModel {
     }
   }
 
+  /// Changes of a view that are a single undo step, e.g. while the user types an expression. The
+  /// action for undoing them has this object as its target.
+  private final class ViewStep {
+    let id: AnyHashable
+    /// The document before the first change
+    let previous: Revision
+    /// The version of the document after the last change
+    var version = 0
+
+    init(_ id: AnyHashable, previous: Revision) {
+      self.id = id
+      self.previous = previous
+    }
+  }
+
   /// What the user has entered while a change handler was running
   private struct WaitingEdit {
     let contents: [CellPosition: CellContent?]
@@ -241,6 +268,33 @@ final class WorkbookModel {
     let clip: UUID
     let sheet: SheetID
     let area: StyleArea
+  }
+
+  /// The view through which the user sees a sheet. It is not part of the document.
+  nonisolated struct ActiveView: Hashable, Sendable {
+    let id: ViewID
+
+    /// What was found last
+    var state = ViewState(isPending: true)
+
+    /// The rows that stay visible since the user has edited or inserted them
+    var kept = IndexRanges()
+
+    /// The rows that the view hides
+    var hiddenRows: IndexRanges {
+      return self.kept.isEmpty ? self.state.hidden : self.state.hidden.subtracting(self.kept)
+    }
+
+    /// The number of rows that are only visible because the user has edited them
+    var keptCount: Int {
+      return self.kept.isEmpty ? 0 : self.state.hidden.count - self.hiddenRows.count
+    }
+
+    /// Moves what is known about the rows with the rows.
+    mutating func moveRows(_ moved: (IndexRanges) -> IndexRanges) {
+      self.state.hidden = moved(self.state.hidden)
+      self.kept = moved(self.kept)
+    }
   }
 
   /// The cells that Paste moves; nil after they were pasted or something else was copied
@@ -280,6 +334,21 @@ final class WorkbookModel {
 
   /// Counts the changes of `states`
   @ObservationIgnored private(set) var stateVersion = 0
+
+  /// The active views of the sheets. A sheet that has none shows all rows.
+  private(set) var activeViews: [SheetID: ActiveView] = [:] {
+    didSet {
+      if self.activeViews.mapValues(\.hiddenRows) != oldValue.mapValues(\.hiddenRows) {
+        self.viewVersion += 1
+      }
+    }
+  }
+
+  /// Counts the changes of the rows that the active views hide
+  @ObservationIgnored private(set) var viewVersion = 0
+
+  /// Sheets whose active view has rows that the engine does not know
+  @ObservationIgnored private var outdatedViews: Set<SheetID> = []
 
   /// What the interface shows of the tables
   private(set) var tableStates: [TableID: TableState] = [:]
@@ -409,6 +478,9 @@ final class WorkbookModel {
   /// The last change of the format
   @ObservationIgnored private var formatStep: FormatStep? = nil
 
+  /// The last change of a view
+  @ObservationIgnored private var viewStep: ViewStep? = nil
+
   /// Actions waiting for the engine, in the order in which they were requested
   @ObservationIgnored private var waiting: [() -> Void] = []
   @ObservationIgnored private var isRunningActions = false
@@ -458,12 +530,17 @@ final class WorkbookModel {
       self.undoManager?.removeAllActions(withTarget: target)
     }
     self.formatStep = nil
+    self.viewStep = nil
     self.edits = []
     self.waitingEdits = []
     self.assets.reset()
     self.workbook = workbook
     self.showWorkbook(results: results)
+    for id in self.activeViews.keys {
+      self.activeViews[id]?.kept = IndexRanges()
+    }
     self.isTrusted = self.isTrusted && self.code == code || self.hasTrustedCode
+    self.closeMissingViews()
     self.forgetEdits()
     self.waiting.append {
       // The job that ends now may have shown results of the old content, and used live files
@@ -496,9 +573,8 @@ final class WorkbookModel {
   // MARK: - Trust
 
   /// The code of the workbook for a review by the user and for recognizing the code again:
-  /// programs, libraries, assets with programs, the programs and invariants of tables, and the
-  /// formulas with their positions. Empty
-  /// if there is no code.
+  /// programs, libraries, assets with programs, the programs and invariants of tables, the row
+  /// invariants of views, and the formulas with their positions. Empty if there is no code.
   var code: [String] {
     var code: [String] = []
     func add(_ title: String, _ source: String) {
@@ -527,6 +603,10 @@ final class WorkbookModel {
         if let invariant = table.invariant {
           add("Invariant of \(sheet.name).\(table.name)", invariant.predicate)
         }
+      }
+      for view in sheet.views {
+        // Also if it is off, since the user can turn it on
+        add("Row invariant of \(sheet.name).\(view.name)", view.rowInvariant?.predicate ?? "")
       }
     }
     for sheet in self.workbook.sheets {
@@ -568,8 +648,23 @@ final class WorkbookModel {
   /// Returns a sheet for views.
   func snapshot(ofSheet id: SheetID) -> SheetSnapshot? {
     return self.workbook[sheet: id].map {
-      SheetSnapshot(value: $0, model: self.id, version: self.version)
+      SheetSnapshot(value: self.visible($0), ownHiddenRows: $0.layout.hiddenRows, model: self.id,
+                    version: self.version, viewVersion: self.viewVersion)
     }
+  }
+
+  /// Returns a sheet in which the rows are hidden that its active view leaves out.
+  private func visible(_ sheet: WorkbookSheet) -> WorkbookSheet {
+    guard let hidden = self.activeViews[sheet.id]?.hiddenRows, !hidden.isEmpty else {
+      return sheet
+    }
+    var sheet = sheet
+    sheet.layout.hiddenRows = hidden.union(sheet.layout.hiddenRows)
+    if sheet.layout.hiddenRows.firstOutside(from: 0) >= sheet.layout.rowCount {
+      // A sheet always has a visible row
+      sheet.layout.hiddenRows.remove((sheet.layout.rowCount - 1)...(sheet.layout.rowCount - 1))
+    }
+    return sheet
   }
 
   // MARK: - Undo
@@ -579,10 +674,17 @@ final class WorkbookModel {
   private struct Revision {
     var workbook: Workbook
     var states: [SheetID: [CellPosition: CellState]]
+    /// For the rows that the user has edited, and those that were hidden
+    var views: [SheetID: ActiveView]
   }
 
   private var revision: Revision {
-    return Revision(workbook: self.workbook, states: self.states)
+    return self.revision(of: self.workbook)
+  }
+
+  /// Returns the revision for a changed document.
+  private func revision(of workbook: Workbook) -> Revision {
+    return Revision(workbook: workbook, states: self.states, views: self.activeViews)
   }
 
   private func registerUndo(_ actionName: String, _ undo: @escaping (WorkbookModel) -> Void) {
@@ -613,16 +715,22 @@ final class WorkbookModel {
   private func change(_ actionName: String, _ change: (inout Workbook) throws -> Void) rethrows {
     var workbook = self.workbook
     try change(&workbook)
-    self.change(actionName, to: Revision(workbook: workbook, states: self.states))
+    self.change(actionName, to: self.revision(of: workbook))
   }
 
-  /// `edit` is given if this is an edit of the user that can call change handlers.
-  private func change(_ actionName: String, to revision: Revision, edit: Edit? = nil) {
+  /// `edit` is given if this is an edit of the user that can call change handlers. If `step` is
+  /// given and the last change of the document had the same one, both are a single undo step.
+  private func change(_ actionName: String,
+                      to revision: Revision,
+                      edit: Edit? = nil,
+                      step: AnyHashable? = nil) {
     let previous = self.revision
     if let edit {
       self.registerUndo(of: edit) { model in
         model.change(actionName, to: previous)
       }
+    } else if let step {
+      self.registerUndo(of: step, previous, actionName)
     } else {
       self.registerRestoring(previous, actionName)
     }
@@ -632,6 +740,11 @@ final class WorkbookModel {
       new.assets = self.withLiveAssets(new.assets)
     }
     self.workbook = new
+    if step != nil {
+      self.viewStep?.version = self.version
+    }
+    self.restoreRows(ofViews: revision.views)
+    self.closeMissingViews()
     if let edit {
       edit.version = self.version
       self.edits.append(edit)
@@ -695,6 +808,24 @@ final class WorkbookModel {
     self.runWaitingActions()
   }
 
+  /// Registers an action that can be replaced by the next change of the same step. A new action,
+  /// rather than the old one, also tells the system to save the document again.
+  private func registerUndo(of step: AnyHashable, _ previous: Revision, _ actionName: String) {
+    var previous = previous
+    if let last = self.viewStep, last.id == step, last.version == self.version {
+      previous = last.previous
+      self.undoManager?.removeAllActions(withTarget: last)
+    }
+    let new = ViewStep(step, previous: previous)
+    self.viewStep = new
+    self.undoTargets.add(new)
+    self.undoManager?.registerUndo(withTarget: new) { [weak self] _ in
+      // The undo manager does not retain its target, so this closure has to refer to it
+      self?.change(actionName, to: new.previous)
+    }
+    self.undoManager?.setActionName(actionName)
+  }
+
   /// Changes the states of cells in place, since a copy of all states takes long for a large sheet.
   /// The views are only notified once. `update` must not use `self.states`.
   private func updateStates(ofSheet id: SheetID,
@@ -734,12 +865,13 @@ final class WorkbookModel {
     return self.states[id]?[pos]
   }
 
-  /// Returns what the selected cells contain.
+  /// Returns what the selected cells contain, without the rows that the active view hides.
   func summary(of selection: GridSelection, sheet id: SheetID) -> CellSummary {
     var summary = CellSummary()
     let states = self.states[id] ?? [:]
+    let hidden = self.activeViews[id]?.hiddenRows ?? IndexRanges()
     if let area = selection.area, let count = selection.styleArea.count, count < states.count {
-      for row in area.rows {
+      for row in hidden.outside(in: area.rows) {
         for column in area.columns {
           if let state = states[CellPosition(column: column, row: row)] {
             summary.add(state)
@@ -747,7 +879,7 @@ final class WorkbookModel {
         }
       }
     } else {
-      for (pos, state) in states where selection.contains(pos) {
+      for (pos, state) in states where selection.contains(pos) && !hidden.contains(pos.row) {
         summary.add(state)
       }
     }
@@ -799,8 +931,10 @@ final class WorkbookModel {
     try self.setContents([pos: content], sheet: id)
   }
 
-  /// Makes the cells empty for which `isIncluded` holds. Their styles stay.
-  func clearCells(ofSheet id: SheetID, where isIncluded: (CellPosition) -> Bool) throws {
+  /// Makes the visible cells empty for which `isIncluded` holds. Their styles stay.
+  func clearCells(ofSheet id: SheetID, where isSelected: (CellPosition) -> Bool) throws {
+    let hidden = self.activeViews[id]?.hiddenRows ?? IndexRanges()
+    let isIncluded = { isSelected($0) && !hidden.contains($0.row) }
     var contents: [CellPosition: CellContent?] = [:]
     for (pos, cell) in self.workbook[sheet: id]?.cells ?? [:]
     where cell.content != nil && isIncluded(pos) {
@@ -823,16 +957,19 @@ final class WorkbookModel {
     return self.workbook[sheet: id]?.cells[pos]?.content
   }
 
-  /// Returns the contents of the cells in `selection` that are not empty, also of those that the
-  /// user has entered while a change handler is running.
+  /// Returns the contents of the visible cells in `selection` that are not empty, also of those
+  /// that the user has entered while a change handler is running.
   private func contents(of selection: GridSelection,
                         sheet id: SheetID) -> [CellPosition: CellContent] {
+    let hidden = self.activeViews[id]?.hiddenRows ?? IndexRanges()
     var contents: [CellPosition: CellContent] = [:]
-    for (pos, cell) in self.workbook[sheet: id]?.cells ?? [:] where selection.contains(pos) {
+    for (pos, cell) in self.workbook[sheet: id]?.cells ?? [:]
+        where selection.contains(pos) && !hidden.contains(pos.row) {
       contents[pos] = cell.content
     }
     for edit in self.waitingEdits where edit.sheet == id {
-      for (pos, content) in edit.contents where selection.contains(pos) {
+      for (pos, content) in edit.contents
+          where selection.contains(pos) && !hidden.contains(pos.row) {
         contents[pos] = content
       }
     }
@@ -915,7 +1052,8 @@ final class WorkbookModel {
       let merged = sheet.layout.mergedAreas
       var cells: [CellPosition: Cell] = [:]
       var contents: [CellPosition: CellContent?] = [:]
-      for row in rows {
+      let hidden = self.activeViews[id]?.hiddenRows ?? IndexRanges()
+      for row in hidden.outside(in: rows) {
         for column in columns {
           let pos = CellPosition(column: column, row: row)
           guard !merged.isCovered(pos) else {
@@ -939,6 +1077,7 @@ final class WorkbookModel {
         return
       }
       let actionName = "Insert Checkboxes"
+      self.keepRows(of: contents.keys, ofSheet: id)
       let callsHandlers = contents.keys.contains { self.canCallHandlers($0, sheet: id) }
       self.replaceCells([id: cells], actionName,
                         edit: callsHandlers ? Edit([id: contents], actionName: actionName,
@@ -973,7 +1112,7 @@ final class WorkbookModel {
   /// Returns what `CellSearch` needs to know about a sheet, or about all sheets.
   func searchSources(sheet id: SheetID?, area: StyleArea? = nil) -> [CellSearch.Source] {
     return self.workbook.sheets.filter { id == nil || $0.id == id }.map {
-      CellSearch.Source(sheet: $0, states: self.states[$0.id] ?? [:], area: area)
+      CellSearch.Source(sheet: self.visible($0), states: self.states[$0.id] ?? [:], area: area)
     }
   }
 
@@ -1031,6 +1170,9 @@ final class WorkbookModel {
         return
       }
       let actionName = "Replace"
+      for (id, cells) in cells {
+        self.keepRows(of: cells.keys, ofSheet: id)
+      }
       self.replaceCells(cells, actionName,
                         edit: edited.isEmpty ? nil : Edit(edited, actionName: actionName,
                                                           previous: self.revision))
@@ -1054,6 +1196,7 @@ final class WorkbookModel {
     guard !contents.isEmpty else {
       return
     }
+    self.keepRows(of: contents.keys, ofSheet: id)
     if self.isRunningHandler {
       self.waitingEdits.append(WaitingEdit(contents: contents, sheet: id, name: name))
       for (pos, content) in contents {
@@ -1150,6 +1293,7 @@ final class WorkbookModel {
   // MARK: - Copying and pasting
 
   /// Copies cells, including what the user has entered while a change handler is running.
+  /// The rows that the active view hides are left out.
   func copyCells(in area: StyleArea, ofSheet id: SheetID) throws -> CellClip {
     try self.checkSize(of: area)
     var sheet = self.workbook.sheets[try self.index(of: id)]
@@ -1159,7 +1303,7 @@ final class WorkbookModel {
       }
     }
     self.cut = nil
-    var clip = self.clip(of: sheet, area)
+    var clip = self.visibleClip(of: sheet, area)
     for name in Set(clip.sheet.cells.values.flatMap { AssetReference.names(in: $0.content) }) {
       if self.workbook.assets[name] != nil {
         clip.assets[name] = try? self.assets.data(ofAsset: name)
@@ -1168,9 +1312,29 @@ final class WorkbookModel {
     return clip
   }
 
-  private func clip(of sheet: WorkbookSheet, _ area: StyleArea) -> CellClip {
+  /// Returns a clip without the rows that the active view hides.
+  private func visibleClip(of sheet: WorkbookSheet, _ area: StyleArea) -> CellClip {
+    guard let rows = self.visibleRows(ofSheet: sheet.id),
+          self.hidesRows(in: area, ofSheet: sheet.id),
+          let indices = rows.compacted(area, rowCount: sheet.layout.rowCount) else {
+      return self.clip(of: sheet, area)
+    }
+    // Whole columns are still whole ones
+    var clip = self.clip(of: rows.compacted(sheet), area.rows == nil ? area : indices) {
+      CellPosition(column: $0.column, row: rows.row(at: $0.row))
+    }
+    clip.sourceRows = Dictionary(clip.sheet.cells.keys.map { ($0.row, rows.row(at: $0.row)) }) {
+      first, _ in first
+    }
+    return clip
+  }
+
+  /// `source` returns the position in the document of a cell of `sheet`.
+  private func clip(of sheet: WorkbookSheet,
+                    _ area: StyleArea,
+                    source: (CellPosition) -> CellPosition = { $0 }) -> CellClip {
     return CellClip(sheet, area: area, workbookStyle: self.workbook.settings.style) { pos in
-      guard let state = self.state(of: pos, sheet: sheet.id), !state.isPending,
+      guard let state = self.state(of: source(pos), sheet: sheet.id), !state.isPending,
             state.error == nil, state.image == nil else {
         return .none
       }
@@ -1181,6 +1345,9 @@ final class WorkbookModel {
   /// Copies cells that `paste` moves later. Until then, they stay as they are.
   func cutCells(in area: StyleArea, ofSheet id: SheetID) throws -> CellClip {
     try self.checkUndamaged(.sheet(id))
+    guard !self.hidesRows(in: area, ofSheet: id) else {
+      throw HiddenRowsError.selection
+    }
     let clip = try self.copyCells(in: area, ofSheet: id)
     self.cut = Cut(clip: clip.id, sheet: id, area: area)
     return clip
@@ -1202,18 +1369,18 @@ final class WorkbookModel {
       // Something else was copied, perhaps in another app
       self.cut = nil
       if part == .values, let pos = clip.withoutResult.min() {
-        throw ModelError.noResult(pos)
+        throw ModelError.noResult(clip.source(of: pos))
       }
-      let target = try self.target(of: clip, in: selection, ofSheet: id)
-      try await self.whenFree {
-        try self.paste(clip, part, to: target, ofSheet: id)
-      }
-      return target.area
+      return try await self.pasteVisible(clip, part, into: selection, ofSheet: id)
     }
     guard part == .all else {
       throw ModelError.cutNeedsPaste
     }
-    let target = try self.target(of: clip, in: selection, ofSheet: id, repeats: false)
+    let target = try self.target(of: clip, in: selection, sheet: self.workbook[sheet: id],
+                                 repeats: false)
+    guard !self.hidesRows(in: target.area, ofSheet: id) else {
+      throw HiddenRowsError.target
+    }
     try await self.whenFree {
       // Meanwhile, the cells can have been moved or pasted
       if self.cut == cut {
@@ -1223,12 +1390,43 @@ final class WorkbookModel {
     return target.area
   }
 
+  /// Pastes a clip into the visible rows, one after the other. Returns the cells that have changed,
+  /// including hidden ones between them.
+  private func pasteVisible(_ clip: CellClip,
+                            _ part: CellClip.Part,
+                            into selection: StyleArea,
+                            ofSheet id: SheetID,
+                            relocates: Bool = true) async throws -> StyleArea {
+    var area = selection
+    try await self.whenFree {
+      let sheet = self.workbook.sheets[try self.index(of: id)]
+      guard let rows = self.visibleRows(ofSheet: id) else {
+        let target = try self.target(of: clip, in: selection, sheet: sheet)
+        try self.paste(clip, part, to: target, ofSheet: id, relocates: relocates)
+        area = target.area
+        return
+      }
+      guard clip.area.rows != nil else {
+        throw HiddenRowsError.columns
+      }
+      // Whole columns only tell where to start
+      guard let indices = selection.rows == nil ? selection :
+              rows.compacted(selection, rowCount: sheet.layout.rowCount) else {
+        return
+      }
+      let target = try self.target(of: clip, in: indices, sheet: rows.compacted(sheet))
+      try self.paste(clip, part, to: target, ofSheet: id, visible: rows, relocates: relocates)
+      area = rows.expanded(target.area)
+    }
+    return area
+  }
+
   /// Returns where to paste a clip. A single cell fills a merged one instead of replacing it.
   private func target(of clip: CellClip,
                       in selection: StyleArea,
-                      ofSheet id: SheetID,
+                      sheet: WorkbookSheet?,
                       repeats: Bool = true) throws -> CellClip.Target {
-    if clip.area.count == 1, let area = self.workbook[sheet: id]?.layout.mergedAreas
+    if clip.area.count == 1, let area = sheet?.layout.mergedAreas
       .inside(selection).areas.first, StyleArea(area) == selection {
       return try clip.target(in: StyleArea(area.first), repeats: repeats)
     }
@@ -1240,7 +1438,8 @@ final class WorkbookModel {
   func text(of clip: CellClip, sheet id: SheetID) -> String {
     let settings = self.workbook.settings
     return clip.text { pos in
-      let state = self.state(of: pos, sheet: id)
+      let source = clip.source(of: pos)
+      let state = self.state(of: source, sheet: id)
       if state?.error != nil {
         return CellText.error
       }
@@ -1255,7 +1454,8 @@ final class WorkbookModel {
             break
         }
       }
-      let style = self.workbook[sheet: id]?.effectiveStyle(at: pos, workbookStyle: settings.style)
+      let style = self.workbook[sheet: id]?.effectiveStyle(at: source,
+                                                           workbookStyle: settings.style)
       return CellText(state, style: style ?? CellStyle(), locale: settings.locale).text
     }
   }
@@ -1273,11 +1473,8 @@ final class WorkbookModel {
     guard let clip = CellClip(text: text) else {
       return selection
     }
-    let target = try self.target(of: clip, in: selection, ofSheet: id)
-    try await self.whenFree {
-      try self.paste(clip, .formulas, to: target, ofSheet: id, relocates: false)
-    }
-    return target.area
+    return try await self.pasteVisible(clip, .formulas, into: selection, ofSheet: id,
+                                       relocates: false)
   }
 
   /// Pastes images from another app into cells below each other. The assets get the images, and the
@@ -1297,18 +1494,17 @@ final class WorkbookModel {
     guard let clip = CellClip(images: images) else {
       return selection
     }
-    let target = try self.target(of: clip, in: selection, ofSheet: id)
-    try await self.whenFree {
-      try self.paste(clip, .formulas, to: target, ofSheet: id, relocates: false)
-    }
-    return target.area
+    return try await self.pasteVisible(clip, .formulas, into: selection, ofSheet: id,
+                                       relocates: false)
   }
 
+  /// If `visible` is given, `target` counts only these rows.
   private func paste(_ clip: CellClip,
                      _ part: CellClip.Part,
                      to target: CellClip.Target,
                      ofSheet id: SheetID,
-                     relocates: Bool = true) throws {
+                     visible: VisibleRows? = nil,
+                     relocates: Bool) throws {
     let index = try self.index(of: id)
     try self.checkUndamaged(.sheet(id))
     try self.checkSize(of: target.area)
@@ -1316,14 +1512,17 @@ final class WorkbookModel {
     var workbook = self.workbook
     let names = part == .all || part == .formulas ? self.add(clip.assets, to: &workbook) : [:]
     let style = workbook.settings.style
-    try workbook.sheets[index].paste(clip, part, to: target,
-                                     workbookStyle: style) { content, columns, rows in
+    let old = workbook.sheets[index]
+    var sheet = visible?.compacted(old) ?? old
+    try sheet.paste(clip, part, to: target, workbookStyle: style,
+                    row: { visible?.row(at: $0) ?? $0 }) { content, columns, rows in
       let content = AssetReference.renaming(names, in: content)
       return relocates ? engine?.relocated(content, columns: columns, rows: rows) ?? content :
         content
     }
+    workbook.sheets[index] = try visible?.expanded(sheet, into: old) ?? sheet
     self.commitPaste(workbook, part == .formatting ? "Paste Formatting" : "Paste",
-                     edited: [(id, target.area)])
+                     edited: [(id, visible?.expanded(target.area) ?? target.area)])
   }
 
   /// Adds the assets of a clip to `workbook`, except for those that it already has. Returns the new
@@ -1395,6 +1594,7 @@ final class WorkbookModel {
     }
     var workbook = self.workbook
     WorkbookModel.setSources(engine.sources(after: [move]), in: &workbook)
+    workbook.setPredicates(engine.predicates(in: self.workbook, after: [move]))
     let clip = self.clip(of: workbook.sheets[from], cut.area)
     workbook.sheets[from].removeCells(in: cut.area)
     let style = workbook.settings.style
@@ -1441,7 +1641,14 @@ final class WorkbookModel {
     }
     let revision = self.revision
     let edit = contents.isEmpty ? nil : Edit(contents, actionName: actionName, previous: revision)
-    self.change(actionName, to: Revision(workbook: workbook, states: self.states), edit: edit)
+    for (id, area) in edited {
+      let old = self.workbook[sheet: id]?.cells ?? [:]
+      let new = workbook[sheet: id]?.cells ?? [:]
+      self.keepRows(of: Set(old.keys).union(new.keys).filter {
+        area.contains($0) && old[$0]?.content != new[$0]?.content
+      }, ofSheet: id)
+    }
+    self.change(actionName, to: self.revision(of: workbook), edit: edit)
   }
 
   // MARK: - Filling cells
@@ -1457,10 +1664,29 @@ final class WorkbookModel {
   /// Fills the rest of the selected cells. If there is nothing to copy, this does nothing.
   func fill(_ command: FillCommand, in area: StyleArea, ofSheet id: SheetID) async throws {
     try await self.whenFree {
-      let index = try self.index(of: id)
-      if let plan = try self.workbook.sheets[index].fillPlan(for: command, in: area) {
-        try self.fill(plan, command.mode, command.actionName, ofSheet: id)
+      let sheet = self.workbook.sheets[try self.index(of: id)]
+      let rows = self.visibleRows(ofSheet: id)
+      guard let rows else {
+        if let plan = try sheet.fillPlan(for: command, in: area) {
+          try self.fill(plan, command.mode, command.actionName, ofSheet: id)
+        }
+        return
       }
+      if let area = rows.compacted(area, rowCount: sheet.layout.rowCount),
+         let plan = try rows.compacted(sheet).fillPlan(for: command, in: area) {
+        try self.fill(rows.expanded(plan), command.mode, command.actionName, ofSheet: id)
+      }
+    }
+  }
+
+  /// Returns the empty visible cells below `source` that are next to cells with content (see
+  /// `WorkbookSheet.fillPlan(below:)`).
+  func fillPlan(below source: CellArea, ofSheet id: SheetID) -> FillPlan? {
+    guard let sheet = self.workbook[sheet: id], let rows = self.visibleRows(ofSheet: id) else {
+      return self.workbook[sheet: id]?.fillPlan(below: source)
+    }
+    return rows.compacted(source).flatMap {
+      rows.compacted(sheet).fillPlan(below: $0).map { rows.expanded($0) }
     }
   }
 
@@ -1474,22 +1700,32 @@ final class WorkbookModel {
     let engine = self.engine?.sheet(id)
     var workbook = self.workbook
     let settings = workbook.settings
-    try workbook.sheets[index].fill(plan, mode, locale: settings.fillLocale,
-                                    workbookStyle: settings.style) { content, columns, rows in
+    let old = workbook.sheets[index]
+    let visible = self.visibleRows(ofSheet: id)
+    var sheet = visible?.compacted(old) ?? old
+    guard let compact = visible.map({ $0.compacted(plan) }) ?? plan else {
+      return
+    }
+    try sheet.fill(compact, mode, locale: settings.fillLocale, workbookStyle: settings.style,
+                   row: { visible?.row(at: $0) ?? $0 }) { content, columns, rows in
       engine?.relocated(content, columns: columns, rows: rows) ?? content
     }
+    workbook.sheets[index] = try visible?.expanded(sheet, into: old) ?? sheet
     self.commitPaste(workbook, actionName, edited: [(id, StyleArea(plan.target))])
   }
 
   /// Returns what the last cell will show if cells are filled. It is nil if the cell will be empty,
   /// or if its formula cannot be found since the engine is not free.
   func preview(of plan: FillPlan, _ mode: FillMode, ofSheet id: SheetID) -> String? {
-    guard let sheet = self.workbook[sheet: id] else {
+    let visible = self.visibleRows(ofSheet: id)
+    guard let sheet = self.workbook[sheet: id].map({ visible?.compacted($0) ?? $0 }),
+          let plan = visible.map({ $0.compacted(plan) }) ?? plan else {
       return nil
     }
     let settings = self.workbook.settings
     let engine = self.activity == .idle ? self.engine?.sheet(id) : nil
-    let (content, pos) = sheet.lastFilled(plan, mode, locale: settings.fillLocale) {
+    let (content, pos) = sheet.lastFilled(plan, mode, locale: settings.fillLocale,
+                                          row: { visible?.row(at: $0) ?? $0 }) {
       engine?.relocated($0, columns: $1, rows: $2) ?? $0
     }
     switch content {
@@ -1545,6 +1781,9 @@ final class WorkbookModel {
       guard let columns = area.columns, let rows = area.rows else {
         throw ModelError.cannotMerge
       }
+      guard !self.hidesRows(in: area, ofSheet: id) else {
+        throw HiddenRowsError.selection
+      }
       var workbook = self.workbook
       let style = workbook.settings.style
       let plan = MergePlan(CellArea(columns: columns, rows: rows), direction,
@@ -1558,7 +1797,9 @@ final class WorkbookModel {
         guard let engine = self.engine else {
           throw ModelError.notLoaded
         }
-        WorkbookModel.setSources(engine.sources(after: plan.moves(ofSheet: id)), in: &workbook)
+        let moves = plan.moves(ofSheet: id)
+        WorkbookModel.setSources(engine.sources(after: moves), in: &workbook)
+        workbook.setPredicates(engine.predicates(in: workbook, after: moves))
         for (source, target) in plan.moved {
           let content = workbook.sheets[index].cells[source]?.content
           workbook.sheets[index].copyLook(from: source, to: target, workbookStyle: style)
@@ -1586,7 +1827,8 @@ final class WorkbookModel {
   /// are not at least two rows.
   func sortArea(in area: StyleArea, ofSheet id: SheetID, hasHeader: Bool? = nil) -> SortArea? {
     let states = self.states[id] ?? [:]
-    return self.workbook[sheet: id]?.sortArea(in: area, hasHeader: hasHeader) { states[$0] }
+    return self.workbook[sheet: id].map { self.visible($0) }?
+      .sortArea(in: area, hasHeader: hasHeader) { states[$0] }
   }
 
   /// Sorts rows by the values in `columns`, of which the first one is the most important, as one
@@ -1619,7 +1861,7 @@ final class WorkbookModel {
       throw ModelError.unknownSheet
     }
     let index = try self.index(of: id)
-    return sheet.pendingCells(for: area, by: columns, in: self.workbook.sheets[index])
+    return sheet.pendingCells(for: area, by: columns, in: self.visible(self.workbook.sheets[index]))
   }
 
   /// Returns a formula if some have to be computed first, which then starts. The engine has to be
@@ -1645,7 +1887,8 @@ final class WorkbookModel {
     }
     var workbook = self.workbook
     let locale = workbook.settings.locale.map { Locale(identifier: $0) } ?? .current
-    let plan = try SortPlan(area, by: columns, in: workbook.sheets[index], locale: locale) {
+    let plan = try SortPlan(area, by: columns, in: self.visible(workbook.sheets[index]),
+                            locale: locale) {
       sheet.sortKey(at: $0)
     }
     guard !plan.isEmpty else {
@@ -1658,7 +1901,15 @@ final class WorkbookModel {
     var states = self.states
     states[id] = plan.moved(states[id] ?? [:])
     let stopped = self.stopped[id].map { Set($0.map { plan.target(of: $0) }) }
-    self.change("Sort", to: Revision(workbook: workbook, states: states))
+    var revision = self.revision(of: workbook)
+    revision.states = states
+    if let kept = revision.views[id]?.kept, !kept.isEmpty, plan.columns == nil {
+      revision.views[id]?.kept = IndexRanges(kept.ranges.flatMap { $0 }.map {
+        let row = plan.target(of: CellPosition(column: 0, row: $0)).row
+        return row...row
+      })
+    }
+    self.change("Sort", to: revision)
     self.stopped[id] = stopped
     return nil
   }
@@ -1672,8 +1923,7 @@ final class WorkbookModel {
                     ofSheet sheet: SheetID,
                     id: AnyHashable? = nil,
                     _ change: @escaping (inout CellStyle) -> Void) throws {
-    try self.checkSize(of: area)
-    try self.changeFormat(ofSheet: sheet, "Format Cells", id: id) { content, _ in
+    try self.changeVisibleStyles(in: area, ofSheet: sheet, id: id) { content, area, _ in
       content.changeStyles(in: area, change)
     }
   }
@@ -1682,16 +1932,14 @@ final class WorkbookModel {
   func resetStyles(_ properties: StyleProperties,
                    in area: StyleArea,
                    ofSheet sheet: SheetID) throws {
-    try self.checkSize(of: area)
-    try self.changeFormat(ofSheet: sheet, "Format Cells") { content, workbookStyle in
+    try self.changeVisibleStyles(in: area, ofSheet: sheet) { content, area, workbookStyle in
       content.resetStyles(properties, in: area, workbookStyle: workbookStyle)
     }
   }
 
   /// Makes the cells in `area` look as if they never had a style.
   func clearStyles(in area: StyleArea, ofSheet sheet: SheetID) throws {
-    try self.checkSize(of: area)
-    try self.changeFormat(ofSheet: sheet, "Format Cells") { content, workbookStyle in
+    try self.changeVisibleStyles(in: area, ofSheet: sheet) { content, area, workbookStyle in
       content.clearStyles(in: area, workbookStyle: workbookStyle)
     }
   }
@@ -1701,19 +1949,62 @@ final class WorkbookModel {
                   _ edge: CellBorders.Edge?,
                   in area: StyleArea,
                   ofSheet sheet: SheetID) throws {
-    try self.checkSize(of: area)
-    try self.changeFormat(ofSheet: sheet, "Format Cells") { content, workbookStyle in
+    try self.changeVisibleStyles(in: area, ofSheet: sheet) { content, area, workbookStyle in
       content.setBorders(edges, edge, in: area, workbookStyle: workbookStyle)
     }
+  }
+
+  /// Changes the styles of the visible cells in `area`. If the active view hides rows, `change`
+  /// gets a sheet that does not have them, and the area in it.
+  private func changeVisibleStyles(
+    in area: StyleArea,
+    ofSheet sheet: SheetID,
+    id: AnyHashable? = nil,
+    change: @escaping (inout WorkbookSheet, StyleArea, CellStyle) -> Void
+  ) throws {
+    try self.checkSize(of: self.visibleArea(area, ofSheet: sheet) ?? area)
+    try self.changeFormat(ofSheet: sheet, "Format Cells", id: id) { content, workbookStyle in
+      // This can happen later, so the visible rows are not known before
+      guard let rows = self.visibleRows(ofSheet: sheet) else {
+        change(&content, area, workbookStyle)
+        return
+      }
+      if let area = rows.compacted(area, rowCount: content.layout.rowCount) {
+        var compact = rows.compacted(content)
+        change(&compact, area, workbookStyle)
+        // Styles have no effect on merged cells, so this does not fail
+        content = (try? rows.expanded(compact, into: content)) ?? content
+      }
+    }
+  }
+
+  /// Returns the visible cells of `area`, with the rows counted without the hidden ones. Nil if the
+  /// active view hides nothing.
+  private func visibleArea(_ area: StyleArea, ofSheet id: SheetID) -> StyleArea? {
+    guard let rows = self.visibleRows(ofSheet: id), let sheet = self.workbook[sheet: id] else {
+      return nil
+    }
+    return rows.compacted(area, rowCount: sheet.layout.rowCount)
+  }
+
+  /// Returns the different styles of the visible cells in `area`.
+  func styles(in area: StyleArea, ofSheet id: SheetID) -> Set<CellStyle> {
+    guard let sheet = self.workbook[sheet: id] else {
+      return []
+    }
+    let style = self.workbook.settings.style
+    guard let rows = self.visibleRows(ofSheet: id),
+          let visible = rows.compacted(area, rowCount: sheet.layout.rowCount) else {
+      return sheet.effectiveStyles(in: area, workbookStyle: style)
+    }
+    return rows.compacted(sheet).effectiveStyles(in: visible, workbookStyle: style)
   }
 
   /// Turns a property such as bold on, or off if all cells in `area` have it.
   func toggleStyle(_ property: WritableKeyPath<CellStyle, Bool?>,
                    in area: StyleArea,
                    ofSheet sheet: SheetID) throws {
-    let styles = self.workbook[sheet: sheet]?
-      .effectiveStyles(in: area, workbookStyle: self.workbook.settings.style) ?? []
-    let isOn = styles.allSatisfy { $0[keyPath: property] ?? false }
+    let isOn = self.styles(in: area, ofSheet: sheet).allSatisfy { $0[keyPath: property] ?? false }
     try self.changeStyles(in: area, ofSheet: sheet) { $0[keyPath: property] = !isOn }
   }
 
@@ -1787,7 +2078,7 @@ final class WorkbookModel {
 
   /// Hides rows, or shows them again.
   func setHidden(_ isHidden: Bool, rows: ClosedRange<Int>, ofSheet sheet: SheetID) throws {
-    let layout = self.workbook.sheets[try self.index(of: sheet)].layout
+    let layout = self.visible(self.workbook.sheets[try self.index(of: sheet)]).layout
     guard !isHidden || layout.canHide(rows: rows) else {
       throw ModelError.nothingVisible
     }
@@ -1796,7 +2087,10 @@ final class WorkbookModel {
       if !isHidden {
         content.layout.hiddenRows.remove(rows)
       } else if rows.upperBound < content.layout.rowCount && content.layout.canHide(rows: rows) {
-        content.layout.hiddenRows.insert(rows)
+        // Not those that only the active view hides
+        for row in (self.activeViews[sheet]?.hiddenRows ?? IndexRanges()).outside(in: rows) {
+          content.layout.hiddenRows.insert(row...row)
+        }
       }
     }
   }
@@ -1877,6 +2171,7 @@ final class WorkbookModel {
       self.undoManager?.removeAllActions(withTarget: step)
     }
     self.workbook.sheets[index] = new
+    self.layoutChanged(from: old, to: new)
     let step = FormatStep(id, previous: previous, version: self.version)
     self.formatStep = step
     self.undoTargets.add(step)
@@ -1901,17 +2196,28 @@ final class WorkbookModel {
     }
     sheet.styles = format.styles
     sheet.layout = format.layout
+    let old = self.workbook.sheets[index]
     self.workbook.sheets[index] = sheet
+    self.layoutChanged(from: old, to: sheet)
     self.registerUndo(actionName) { model in
       model.restore(previous, actionName)
+    }
+  }
+
+  /// Merged cells and frozen rows have an effect on the rows of a view.
+  private func layoutChanged(from old: WorkbookSheet, to new: WorkbookSheet) {
+    if self.activeViews[new.id] != nil,
+       old.layout.mergedAreas != new.layout.mergedAreas ||
+         old.layout.frozenRows != new.layout.frozenRows {
+      self.viewsChanged()
     }
   }
 
   // MARK: - Rows and columns
 
   /// Inserts or deletes rows or columns. Formulas follow the moved cells. If `source` is not nil,
-  /// inserted ones get the format and size of this row or column. Returns when the document has
-  /// changed.
+  /// inserted ones get the format and size of this row or column. Rows that the active view hides
+  /// are not deleted. Returns when the document has changed.
   func apply(_ change: CSSheetChange,
              likeIndex source: Int? = nil,
              toSheet id: SheetID) async throws {
@@ -1929,16 +2235,53 @@ final class WorkbookModel {
       guard let engine = self.engine else {
         throw ModelError.notLoaded
       }
+      let changes = self.visibleChanges(of: change, ofSheet: id)
+      guard !changes.isEmpty else {
+        return
+      }
       self.cut = nil
       self.registerRestoring(self.revision, change.actionName)
-      let sources = engine.apply(change, toSheet: id)
-      self.workbook.apply(change, likeIndex: source, toSheet: id, sources: sources)
-      engine.setTables(self.workbook.sheets[index].tables, ofSheet: id)
-      self.states[id] = change.moved(self.states[id] ?? [:])
+      for change in changes {
+        self.apply(change, likeIndex: source, toSheetAt: index, engine)
+      }
       self.rowHeights.changedAll(ofSheet: id)
-      self.stopped[id] = Set((self.stopped[id] ?? []).compactMap { change.adjusted($0) })
       self.refresh()
       self.needsRecalculation = true
+    }
+  }
+
+  /// If the active view hides some of the rows that are deleted, returns the changes that delete
+  /// the others, from bottom to top.
+  private func visibleChanges(of change: CSSheetChange, ofSheet id: SheetID) -> [CSSheetChange] {
+    guard change.affectsRows, !change.isInsertion,
+          let hidden = self.activeViews[id]?.hiddenRows else {
+      return [change]
+    }
+    let rows = IndexRanges([change.index...(change.index + change.count - 1)])
+    return rows.subtracting(hidden).ranges.reversed().map {
+      .deleteRows(at: $0.lowerBound, count: $0.count)
+    }
+  }
+
+  private func apply(_ change: CSSheetChange,
+                     likeIndex source: Int?,
+                     toSheetAt index: Int,
+                     _ engine: EngineWorkbook) {
+    let id = self.workbook.sheets[index].id
+    let predicates = engine.predicates(in: self.workbook, after: change, toSheet: id)
+    let sources = engine.apply(change, toSheet: id)
+    var workbook = self.workbook
+    workbook.apply(change, likeIndex: source, toSheet: id, sources: sources)
+    workbook.setPredicates(predicates)
+    self.workbook = workbook
+    engine.setTables(self.workbook.sheets[index].tables, ofSheet: id)
+    self.states[id] = change.moved(self.states[id] ?? [:])
+    self.stopped[id] = Set((self.stopped[id] ?? []).compactMap { change.adjusted($0) })
+    if change.affectsRows {
+      self.activeViews[id]?.moveRows { $0.moved(by: change) }
+      if change.isInsertion {
+        self.activeViews[id]?.kept.insert(change.index...(change.index + change.count - 1))
+      }
     }
   }
 
@@ -1950,6 +2293,10 @@ final class WorkbookModel {
       let index = try self.index(of: id)
       guard self.workbook.sheets[index].layout.permits(move) else {
         throw ModelError.invalidChange
+      }
+      guard move.isColumns || !self.hidesRows(in: StyleArea(columns: nil, rows: move.indices),
+                                              ofSheet: id) else {
+        throw HiddenRowsError.selection
       }
       for sheet in self.workbook.sheets {
         try self.checkUndamaged(.sheet(sheet.id))
@@ -1963,12 +2310,18 @@ final class WorkbookModel {
       let plan = try MovePlan(move, in: self.workbook.sheets[index])
       var workbook = self.workbook
       workbook.move(plan, ofSheet: id, sources: engine.sources(after: plan, ofSheet: id))
+      workbook.setPredicates(engine.predicates(in: self.workbook, after: plan, ofSheet: id))
       self.cut = nil
       // The results move with their formulas, and stopped formulas stay stopped
       var states = self.states
       states[id] = plan.moved(states[id] ?? [:])
       let stopped = self.stopped[id].map { Set($0.map { plan.target(of: $0) }) }
-      self.change(move.actionName, to: Revision(workbook: workbook, states: states))
+      var revision = self.revision(of: workbook)
+      revision.states = states
+      if !move.isColumns {
+        revision.views[id]?.moveRows { move.moved($0) }
+      }
+      self.change(move.actionName, to: revision)
       self.stopped[id] = stopped
     }
   }
@@ -1991,9 +2344,7 @@ final class WorkbookModel {
                                        result: SheetResults.Result? = nil) -> CellState {
     switch content {
       case .value(let value, _):
-        return CellState(text: String(value.displayText().prefix(CellState.maxLength)),
-                         value: PlainValue(value), boolean: value.boolean,
-                         looksLikeValue: value.looksLikeValue)
+        return CellState(value)
       case .unavailable:
         return CellState(error: CellContent.unavailableMessage)
       case .formula:
@@ -2056,8 +2407,8 @@ final class WorkbookModel {
     return copy.id
   }
 
-  /// Adds a copy of a sheet, a table, a program or a library after it. Returns the copy, or nil if
-  /// the user cannot duplicate the item.
+  /// Adds a copy of a sheet, a table, a view, a program or a library after it. Returns the copy,
+  /// or nil if the user cannot duplicate the item.
   @discardableResult
   func duplicate(_ item: WorkbookItem) throws -> WorkbookItem? {
     switch item {
@@ -2065,6 +2416,8 @@ final class WorkbookModel {
         return .sheet(try self.duplicateSheet(id))
       case .table(let id, let sheet):
         return .table(try self.duplicateTable(id, ofSheet: sheet), sheet)
+      case .view(let id, let sheet):
+        return .view(try self.duplicateView(id, ofSheet: sheet), sheet)
       case .code(.program(let id)):
         guard let index = self.workbook.programs.firstIndex(where: { $0.id == id }) else {
           return nil
@@ -2109,8 +2462,8 @@ final class WorkbookModel {
     return copy.id
   }
 
-  /// Renames a sheet, a table or a program. Formulas follow, but the text of programs stays as it
-  /// is (see `leftUses`).
+  /// Renames a sheet, a table, a view or a program. Formulas follow, but the text of programs
+  /// stays as it is (see `leftUses`).
   func rename(_ item: WorkbookItem, to name: String) throws {
     switch item {
       case .sheet(let id):
@@ -2121,6 +2474,12 @@ final class WorkbookModel {
         }
         table.name = name
         try self.setTable(table, ofSheet: sheet)
+      case .view(let id, let sheet):
+        guard var view = self.workbook[sheet: sheet]?.view(id) else {
+          throw ModelError.unknownView
+        }
+        view.name = name
+        try self.setView(view, ofSheet: sheet, "Rename View")
       case .code(.program(let id)):
         try self.renameProgram(id, to: name)
       case .code, .asset:
@@ -2172,8 +2531,8 @@ final class WorkbookModel {
     self.leftUses = self.workbook.uses(after: change) { try? self.assets.data(ofAsset: $0) }
   }
 
-  /// Moves a sheet, a table, a program or a library before the one that is now at position `index`
-  /// among its siblings, or to the end.
+  /// Moves a sheet, a table, a view, a program or a library before the one that is now at position
+  /// `index` among its siblings, or to the end.
   func move(_ item: WorkbookItem, to index: Int) {
     guard let siblings = self.workbook.siblings(of: item),
           let position = siblings.firstIndex(of: item), 0...siblings.count ~= index,
@@ -2193,6 +2552,12 @@ final class WorkbookModel {
             move(&workbook.sheets[sheet].tables)
           }
         }
+      case .view(_, let sheet):
+        self.change("Move View") { workbook in
+          if let sheet = workbook.sheets.firstIndex(where: { $0.id == sheet }) {
+            move(&workbook.sheets[sheet].views)
+          }
+        }
       case .code(.program):
         self.change("Move Program") { move(&$0.programs) }
       case .code(.library):
@@ -2208,6 +2573,326 @@ final class WorkbookModel {
     self.change("Delete Sheet") { workbook in
       workbook.sheets.remove(at: index)
       workbook.damagedParts.subtract(WorkbookBundle.Part.all(ofSheet: id))
+    }
+  }
+
+  // MARK: - Views
+
+  /// The definition of the active view of a sheet; nil if all rows are shown
+  func activeView(ofSheet id: SheetID) -> SheetView? {
+    return self.activeViews[id].flatMap { self.workbook[sheet: id]?.view($0.id) }
+  }
+
+  /// Shows a sheet through one of its views, or all rows if `view` is nil. This is not a change of
+  /// the document. The rows of the last view stay until the new ones are found.
+  func showView(_ view: ViewID?, ofSheet id: SheetID) throws {
+    let old = self.activeViews[id]
+    guard let view else {
+      if old != nil {
+        self.activeViews[id] = nil
+        self.viewsChanged()
+      }
+      return
+    }
+    guard let definition = self.workbook[sheet: id]?.view(view) else {
+      throw ModelError.unknownView
+    }
+    guard self.isTrusted || !definition.runsCode else {
+      throw ModelError.viewNeedsTrust
+    }
+    if old?.id != view {
+      var state = ViewState(isPending: true)
+      state.hidden = old?.hiddenRows ?? IndexRanges()
+      self.activeViews[id] = ActiveView(id: view, state: state)
+      self.viewsChanged()
+    }
+  }
+
+  /// Hides the edited rows that do not belong to the active view.
+  func reapplyView(ofSheet id: SheetID) {
+    self.activeViews[id]?.kept = IndexRanges()
+  }
+
+  /// How many rows with content the active view shows, and how many there are
+  func rowCounts(ofSheet id: SheetID) -> (shown: Int, total: Int)? {
+    guard let active = self.activeViews[id], let sheet = self.workbook[sheet: id] else {
+      return nil
+    }
+    guard let rows = active.state.rows else {
+      return (0, 0)
+    }
+    let hidden = active.hiddenRows.union(sheet.layout.hiddenRows)
+    return (hidden.outside(in: rows).count, rows.count)
+  }
+
+  /// Returns a name for a new view.
+  func newViewName(sheet id: SheetID) -> String {
+    let views = self.workbook[sheet: id]?.views ?? []
+    return "View".unusedName { name in
+      views.contains { $0.name == name }
+    }
+  }
+
+  func addView(_ view: SheetView, toSheet id: SheetID) throws {
+    let index = try self.checkView(view, sheet: id)
+    self.change("Add View") { workbook in
+      workbook.sheets[index].views.append(view)
+    }
+  }
+
+  /// Replaces the definition of the view that has the identifier of `view`. If the last change of
+  /// the document had the same `step`, both are a single undo step.
+  func setView(_ view: SheetView,
+               ofSheet id: SheetID,
+               _ actionName: String = "Edit View",
+               step: AnyHashable? = nil) throws {
+    let index = try self.checkView(view, sheet: id)
+    guard let position = self.workbook.sheets[index].views.firstIndex(where: {
+      $0.id == view.id
+    }) else {
+      throw ModelError.unknownView
+    }
+    guard self.workbook.sheets[index].views[position] != view else {
+      return
+    }
+    var workbook = self.workbook
+    workbook.sheets[index].views[position] = view
+    self.change(actionName, to: self.revision(of: workbook), step: step)
+  }
+
+  /// Sets the filter of a column. The column is added to those with filters if needed.
+  func setFilter(_ filter: ColumnFilter,
+                 ofColumn column: Int,
+                 view id: ViewID,
+                 sheet: SheetID) throws {
+    guard var view = self.workbook[sheet: sheet]?.view(id) else {
+      throw ModelError.unknownView
+    }
+    view.filters[column] = filter
+    try self.setView(view, ofSheet: sheet, "Filter")
+  }
+
+  private func duplicateView(_ id: ViewID, ofSheet sheet: SheetID) throws -> ViewID {
+    let views = self.workbook[sheet: sheet]?.views ?? []
+    guard let position = views.firstIndex(where: { $0.id == id }) else {
+      throw ModelError.unknownView
+    }
+    let copy = views[position].copy(named: views[position].name.copyName { name in
+      views.contains { $0.name == name }
+    })
+    let index = try self.checkView(copy, sheet: sheet)
+    self.change("Duplicate View") { workbook in
+      workbook.sheets[index].views.insert(copy, at: position + 1)
+    }
+    return copy.id
+  }
+
+  /// Removes a view. If it is active, all rows are shown.
+  func removeView(_ id: ViewID, ofSheet sheet: SheetID) throws {
+    let index = try self.index(of: sheet)
+    try self.checkUndamaged(.sheet(sheet))
+    guard self.workbook.sheets[index].view(id) != nil else {
+      throw ModelError.unknownView
+    }
+    self.change("Delete View") { workbook in
+      workbook.sheets[index].views.removeAll { $0.id == id }
+    }
+  }
+
+  /// Can `view` be in the sheet? Returns the position of the sheet.
+  private func checkView(_ view: SheetView, sheet id: SheetID) throws -> Int {
+    let index = try self.index(of: id)
+    try self.checkUndamaged(.sheet(id))
+    guard !view.name.allSatisfy(\.isWhitespace) else {
+      throw ModelError.invalidViewName(view.name)
+    }
+    guard !self.workbook.sheets[index].views.contains(where: {
+      $0.id != view.id && $0.name == view.name
+    }) else {
+      throw ModelError.duplicateViewName(view.name)
+    }
+    return index
+  }
+
+  /// A value in the list for filtering a column
+  nonisolated struct FilterEntry: Identifiable, Hashable, Sendable {
+    let value: FilterValue
+    /// What the cell shows
+    let label: String
+    /// The number of rows with the value that the rest of the view shows
+    let count: Int
+
+    var id: FilterValue {
+      return self.value
+    }
+  }
+
+  /// The longest list of values for filtering a column
+  nonisolated static let maxFilterEntries = 1000
+
+  /// Returns the values of a column in the rows that the rest of the active view shows, in the
+  /// order of sorting. If there are too many, the last ones are missing. This waits until all
+  /// formulas are computed.
+  func filterEntries(ofColumn column: Int, sheet id: SheetID) async throws -> [FilterEntry] {
+    var found: [EngineView.Entry]? = nil
+    // Edits can make the view pending again meanwhile, but not forever
+    for _ in 0..<5 where found == nil {
+      await self.waitUntilIdle()
+      try await self.whenFree {
+        if let view = self.engine?.views[id], !view.isPending {
+          found = view.entries(ofColumn: column)
+        }
+      }
+    }
+    let locale = self.workbook.settings.locale.map { Locale(identifier: $0) } ?? .current
+    let entries = (found ?? []).sorted {
+      $0.key.compare(to: $1.key, isDescending: false, locale: locale) == .orderedAscending
+    }
+    return entries.prefix(WorkbookModel.maxFilterEntries).map {
+      FilterEntry(value: $0.value, label: self.label(of: $0, sheet: id), count: $0.count)
+    }
+  }
+
+  private func label(of entry: EngineView.Entry, sheet id: SheetID) -> String {
+    switch entry.value {
+      case .blank:
+        return String(localized: "(Blank)")
+      case .error:
+        return String(localized: "(Errors)")
+      case .other:
+        return String(localized: "(Other Values)")
+      case .date(let day):
+        let format = ValueFormat(.date)
+        let locale = self.workbook.settings.locale
+        return ValueFormatter.shared.text(.date(day), format, locale: locale) ??
+          "\(day.year)-\(day.month)-\(day.day)"
+      case .number, .text, .boolean:
+        let settings = self.workbook.settings
+        let style = self.workbook[sheet: id]?.effectiveStyle(at: entry.position,
+                                                             workbookStyle: settings.style)
+        return CellText(self.state(of: entry.position, sheet: id), style: style ?? CellStyle(),
+                        locale: settings.locale).text
+    }
+  }
+
+  /// Shows only the rows with the value of a cell in its column, or hides them. Without an active
+  /// view, this adds one and shows it.
+  func filterRows(byValueAt pos: CellPosition, hides: Bool, ofSheet id: SheetID) async throws {
+    try await self.whenFree {
+      guard let sheet = self.workbook[sheet: id] else {
+        throw ModelError.unknownSheet
+      }
+      let cell = sheet.layout.mergedAreas[pos]?.first ?? pos
+      guard let value = self.engine?.sheet(id)?.filterValue(at: cell) else {
+        throw SortError.notComputed(cell)
+      }
+      let active = self.activeView(ofSheet: id)
+      var view = active ?? SheetView(name: self.newViewName(sheet: id))
+      switch (hides, view.filters[pos.column]) {
+        case (false, _):
+          view.filters[pos.column] = .only([value])
+        case (true, .some(.only(let values))):
+          view.filters[pos.column] = .only(values.subtracting([value]))
+        case (true, .some(.except(let values))):
+          view.filters[pos.column] = .except(values.union([value]))
+        case (true, _):
+          view.filters[pos.column] = .except([value])
+      }
+      if active == nil {
+        try self.addView(view, toSheet: id)
+        try self.showView(view.id, ofSheet: id)
+      } else {
+        try self.setView(view, ofSheet: id, "Filter")
+      }
+    }
+  }
+
+  /// Does the active view hide some of the rows of `area`?
+  private func hidesRows(in area: StyleArea, ofSheet id: SheetID) -> Bool {
+    guard let hidden = self.activeViews[id]?.hiddenRows else {
+      return false
+    }
+    return area.rows.map { !hidden.ranges(touching: $0).isEmpty } ?? !hidden.isEmpty
+  }
+
+  /// The visible rows for commands, or nil if the active view hides none
+  private func visibleRows(ofSheet id: SheetID) -> VisibleRows? {
+    return self.activeViews[id].flatMap {
+      let hidden = $0.hiddenRows
+      return hidden.isEmpty ? nil : VisibleRows(hiding: hidden)
+    }
+  }
+
+  /// Keeps rows visible in which the user has edited cells, so that they do not disappear while the
+  /// user works on them.
+  private func keepRows(of positions: some Sequence<CellPosition>, ofSheet id: SheetID) {
+    guard let active = self.activeViews[id] else {
+      return
+    }
+    let hidden = active.hiddenRows
+    var kept = active.kept
+    for row in Set(positions.map(\.row)) where !hidden.contains(row) {
+      kept.insert(row...row)
+    }
+    if kept != active.kept {
+      self.activeViews[id]?.kept = kept
+    }
+  }
+
+  /// Takes over which rows an earlier version of the document had kept visible or hidden, since the
+  /// rows can have moved. The engine then finds the rows again.
+  private func restoreRows(ofViews views: [SheetID: ActiveView]) {
+    for (id, active) in self.activeViews {
+      guard let old = views[id], old.id == active.id else {
+        continue
+      }
+      if old.kept != active.kept {
+        self.activeViews[id]?.kept = old.kept
+      }
+      if old.state.hidden != active.state.hidden {
+        self.activeViews[id]?.state.hidden = old.state.hidden
+        self.outdatedViews.insert(id)
+      }
+    }
+  }
+
+  /// Shows all rows of sheets whose active view was deleted.
+  private func closeMissingViews() {
+    for (id, active) in self.activeViews where self.workbook[sheet: id]?.view(active.id) == nil {
+      self.activeViews[id] = nil
+    }
+  }
+
+  /// Has to be called when another view is active or if the layout of a sheet with an active view
+  /// has changed.
+  private func viewsChanged() {
+    self.interruptRecalculation()
+    self.runWaitingActions()
+  }
+
+  /// Transfers the active views to the engine, which must be free.
+  private func updateViews(of engine: EngineWorkbook) {
+    for sheet in self.workbook.sheets {
+      let input = self.activeView(ofSheet: sheet.id).map {
+        EngineView.Input($0, in: sheet, stopped: self.stopped[sheet.id] ?? [])
+      }
+      if engine.setView(input, ofSheet: sheet.id) {
+        self.needsRecalculation = true
+      } else if self.outdatedViews.contains(sheet.id), let view = engine.views[sheet.id] {
+        view.invalidate()
+        self.needsRecalculation = true
+      }
+    }
+    self.outdatedViews = []
+    self.refreshViewStates()
+  }
+
+  private func refreshViewStates() {
+    for (id, view) in self.engine?.views ?? [:] {
+      if let active = self.activeViews[id], active.id == view.input.definition.id,
+         let state = view.takeChange(previous: active.state), state != active.state {
+        self.activeViews[id]?.state = state
+      }
     }
   }
 
@@ -2970,6 +3655,9 @@ final class WorkbookModel {
     while self.activity == .idle && self.runNextAction() {
       self.updateEngine()
     }
+    if self.activity == .idle, let engine = self.engine {
+      self.updateViews(of: engine)
+    }
     self.isRunningActions = false
     if self.activity == .idle && self.needsRecalculation {
       self.needsRecalculation = false
@@ -3074,9 +3762,10 @@ final class WorkbookModel {
     }
   }
 
-  /// Updates the states of changed cells and tables from the engine, which must be free.
+  /// Updates the states of changed cells, tables and views from the engine, which must be free.
   private func refresh() {
     self.refreshTableStates()
+    self.refreshViewStates()
     if let hooks = self.engine?.hooks {
       if hooks.commands != self.commands {
         self.commands = hooks.commands
@@ -3337,6 +4026,7 @@ final class WorkbookModel {
     workbook.assets = self.takeOverAssets(of: run)
     let old = self.workbook
     self.workbook = workbook
+    self.closeMissingViews()
     if !run.movedSheets.isEmpty || run.hasMovedCells {
       self.cut = nil
     }
@@ -3346,6 +4036,7 @@ final class WorkbookModel {
         self.states[sheet.id] = [:]
         self.rowHeights.changedAll(ofSheet: sheet.id)
         self.stopped[sheet.id] = nil
+        self.activeViews[sheet.id]?.kept = IndexRanges()
       } else if let stopped = self.stopped[sheet.id] {
         let oldCells = old[sheet: sheet.id]?.cells ?? [:]
         self.stopped[sheet.id] = stopped.filter {
@@ -3414,11 +4105,12 @@ final class WorkbookModel {
         .filter { !(self.stopped[sheet.id]?.contains($0) ?? false) }
         .map { Recalculation.Target(sheet: sheet, position: $0) }
     }
-    guard !targets.isEmpty || !tables.isEmpty else {
+    let views = engine.views.values.filter(\.isPending)
+    guard !targets.isEmpty || !tables.isEmpty || !views.isEmpty else {
       return
     }
-    let recalculation = Recalculation(targets: targets, tables: tables, loader: engine.loader,
-                                      runsCode: runsCode)
+    let recalculation = Recalculation(targets: targets, tables: tables, views: views,
+                                      loader: engine.loader, runsCode: runsCode)
     self.start(.calculating, work: { recalculation.run($0) }, update: { model in
       let results = Dictionary(grouping: recalculation.takeResults()) { $0.0.sheet.id }
       for (id, results) in results where model.states[id] != nil {
@@ -3435,9 +4127,15 @@ final class WorkbookModel {
           where model.workbook[sheet: table.sheet.id]?.tables.contains(table.definition) ?? false {
         model.tableStates[table.definition.id] = state
       }
+      for (view, state) in recalculation.takeViews()
+          where model.activeViews[view.sheet.id]?.id == view.input.definition.id &&
+            !model.outdatedViews.contains(view.sheet.id) {
+        model.activeViews[view.sheet.id]?.state = state
+      }
     }, completion: { model in
       if model.isStopping {
         recalculation.interruptedTable?.stop()
+        recalculation.interruptedView?.stop()
         if let target = recalculation.interrupted {
           model.stopped[target.sheet.id, default: []].insert(target.position)
         }
@@ -3445,6 +4143,7 @@ final class WorkbookModel {
         model.needsRecalculation = true
       }
       model.refreshTableStates()
+      model.refreshViewStates()
     })
   }
 

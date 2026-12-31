@@ -253,12 +253,14 @@ nonisolated extension WorkbookSheet {
 nonisolated extension WorkbookSheet {
 
   /// Fills cells. Their styles are copied, as when pasting. `relocate` returns the content of a
-  /// cell that is copied by a number of columns and rows. Throws a `FillError`, and changes nothing,
-  /// if a merged cell is in the way.
+  /// cell that is copied by a number of columns and rows, and `row` the real number of a row if
+  /// this sheet only has the visible ones. Throws a `FillError`, and changes nothing, if a merged
+  /// cell is in the way.
   mutating func fill(_ plan: FillPlan,
                      _ mode: FillMode,
                      locale: Locale,
                      workbookStyle: CellStyle,
+                     row: (Int) -> Int = { $0 },
                      relocate: (CellContent, _ columns: Int, _ rows: Int) -> CellContent) throws {
     let merged = try self.mergedAreas(filledBy: plan)
     let clip = CellClip(self, area: StyleArea(plan.source), workbookStyle: workbookStyle) { _ in
@@ -282,7 +284,7 @@ nonisolated extension WorkbookSheet {
         let repeated = plan.repeated(index)
         let (pos, new) = (plan.position(line, repeated), plan.position(line, index))
         self.setContent(series?[index] ?? contents[repeated].map {
-          relocate($0, new.column - pos.column, new.row - pos.row)
+          relocate($0, new.column - pos.column, row(new.row) - row(pos.row))
         }, at: new)
         self.setLook(clip.look(at: pos, copiedTo: new, copies),
                      own: clip.sheet.cells[pos]?.style, at: new, workbookStyle)
@@ -295,6 +297,7 @@ nonisolated extension WorkbookSheet {
   func lastFilled(_ plan: FillPlan,
                   _ mode: FillMode,
                   locale: Locale,
+                  row: (Int) -> Int = { $0 },
                   relocate: (CellContent, _ columns: Int, _ rows: Int) -> CellContent)
       -> (content: CellContent?, styled: CellPosition) {
     let line = plan.lines.upperBound
@@ -303,7 +306,9 @@ nonisolated extension WorkbookSheet {
     let repeated = plan.repeated(index)
     let (pos, new) = (plan.position(line, repeated), plan.position(line, index))
     let content = FillSeries(contents, mode, names: FillNames(locale))?[index] ??
-      contents[repeated].map { relocate($0, new.column - pos.column, new.row - pos.row) }
+      contents[repeated].map {
+        relocate($0, new.column - pos.column, row(new.row) - row(pos.row))
+      }
     return (content, pos)
   }
 

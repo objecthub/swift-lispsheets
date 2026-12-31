@@ -57,7 +57,7 @@ nonisolated struct Workbook: Hashable, Sendable {
 // MARK: - Identifiers
 
 ///
-/// Identifies a sheet, program, library or table for its whole life. Identifiers are part of
+/// Identifies a sheet, program, library, table or view for its whole life. Identifiers are part of
 /// file names, so renaming a sheet changes no paths.
 ///
 nonisolated protocol WorkbookIdentifier: Hashable, Sendable, CustomStringConvertible {
@@ -184,6 +184,9 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
   /// Has the procedure `populate` of the initializer run successfully?
   var isPopulated = false
   var tables: [TableDefinition] = []
+
+  /// The filtered views (see `SheetView.swift`)
+  var views: [SheetView] = []
   var unknown = UnknownFields()
 
   init(id: SheetID = SheetID(), name: String) {
@@ -200,6 +203,7 @@ nonisolated struct WorkbookSheet: Identifiable, Hashable, Sendable {
     copy.initializer = self.initializer.copy(named: self.initializer.name)
     copy.isPopulated = self.isPopulated
     copy.tables = self.tables.map { $0.copy(named: $0.name) }
+    copy.views = self.views.map { $0.copy(named: $0.name) }
     copy.unknown = self.unknown
     return copy
   }

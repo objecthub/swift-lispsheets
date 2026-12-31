@@ -14,7 +14,11 @@ import Foundation
 ///
 @dynamicMemberLookup
 nonisolated struct SheetSnapshot: Identifiable, Equatable {
+  /// The sheet, in which the rows are hidden that the active view leaves out
   let value: WorkbookSheet
+
+  /// The rows that the user has hidden
+  let ownHiddenRows: IndexRanges
 
   /// Identifies the model. The model of a file that was read again has other content, although it
   /// counts the versions from the start and the sheets have the same identifiers.
@@ -22,6 +26,21 @@ nonisolated struct SheetSnapshot: Identifiable, Equatable {
 
   /// The version of the workbook (see `WorkbookModel.version`)
   let version: Int
+
+  /// The version of the active views (see `WorkbookModel.viewVersion`)
+  let viewVersion: Int
+
+  init(value: WorkbookSheet,
+       ownHiddenRows: IndexRanges? = nil,
+       model: UUID,
+       version: Int,
+       viewVersion: Int = 0) {
+    self.value = value
+    self.ownHiddenRows = ownHiddenRows ?? value.layout.hiddenRows
+    self.model = model
+    self.version = version
+    self.viewVersion = viewVersion
+  }
 
   var id: SheetID {
     return self.value.id
@@ -32,7 +51,8 @@ nonisolated struct SheetSnapshot: Identifiable, Equatable {
   }
 
   static func ==(left: SheetSnapshot, right: SheetSnapshot) -> Bool {
-    return left.version == right.version && left.id == right.id && left.model == right.model
+    return left.version == right.version && left.viewVersion == right.viewVersion &&
+      left.id == right.id && left.model == right.model
   }
 }
 

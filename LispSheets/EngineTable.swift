@@ -154,12 +154,15 @@ nonisolated struct TableState: Hashable, Sendable {
 ///
 nonisolated final class TableLoader {
 
-  private unowned let workbook: EngineWorkbook
+  unowned let workbook: EngineWorkbook
 
   private let procedureCall: ProcedureCall
 
   /// A LispKit procedure that applies an invariant to all rows (see `invariantSource`)
   private let checker: Expr
+
+  /// A LispKit procedure that applies a row invariant (see `EngineView`)
+  let viewChecker: Expr
 
   /// The tables that are being loaded; each one is needed by the one before
   private var loading: [EngineTable] = []
@@ -193,8 +196,11 @@ nonisolated final class TableLoader {
     let env = try engine.makeEnvironment()
     self.checker = try engine.cs.eval(program: TableLoader.invariantSource,
                                       options: SchemeEngine.options(.lispkit), in: env)
-    // The garbage collector must see it
+    self.viewChecker = try engine.cs.eval(program: EngineView.checkerSource,
+                                          options: SchemeEngine.options(.lispkit), in: env)
+    // The garbage collector must see them
     env.environment?.define(engine.context.symbols.intern("check-invariant"), as: self.checker)
+    env.environment?.define(engine.context.symbols.intern("check-rows"), as: self.viewChecker)
   }
 
   // MARK: - Requests of code
@@ -332,7 +338,7 @@ nonisolated final class TableLoader {
     return self.interrupted
   }
 
-  private func checkCancelled(_ job: EvaluationJob?) throws {
+  func checkCancelled(_ job: EvaluationJob?) throws {
     if job?.isCancelled ?? false {
       throw CancellationError()
     }
@@ -387,7 +393,7 @@ nonisolated final class TableLoader {
 
   /// Calls the procedure that `body` returns, with `sheet` as the current sheet, and adds what the
   /// code reads to `dependencies`. The interpreter must not evaluate anything else.
-  private func call(in sheet: EngineSheet,
+  func call(in sheet: EngineSheet,
                     _ dependencies: inout [CSDependency],
                     _ job: EvaluationJob?,
                     _ body: @escaping () throws -> (Procedure, Exprs)) throws -> Expr {

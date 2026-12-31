@@ -770,7 +770,7 @@ struct SheetGrid: View {
     let layout = self.sheet.layout
     return selection.kind == .columns ?
       selection.unhideItems(layout.hiddenColumns, count: layout.columnCount) :
-      selection.unhideItems(layout.hiddenRows, count: layout.rowCount)
+      selection.unhideItems(self.sheet.ownHiddenRows, count: layout.rowCount)
   }
 
   /// Is the marker of hidden columns or rows among the frozen names? If all frozen ones are hidden,
@@ -787,6 +787,10 @@ struct SheetGrid: View {
   private func hiddenRanges(_ kind: GridSelection.Kind,
                             _ visible: ClosedRange<Int>,
                             _ viewport: GridViewport) -> [ClosedRange<Int>] {
+    if kind == .rows && self.model.activeViews[self.sheet.id] != nil {
+      // The markers are for rows that the user has hidden
+      return []
+    }
     let axis = kind == .columns ? viewport.geometry.columns : viewport.geometry.rows
     let frozen = kind == .columns ? viewport.frozenColumns : viewport.frozenRows
     return axis.hidden.ranges(touching: (visible.lowerBound - 1)...(visible.upperBound + 1))
@@ -1422,7 +1426,7 @@ struct SheetGrid: View {
       // A gesture for two clicks would let the grid select a cell while it waits for the second one
       let click = TapGesture().onEnded {
         if NSApp.currentEvent?.clickCount == 2,
-           let plan = self.sheet.value.fillPlan(below: area) {
+           let plan = self.model.fillPlan(below: area, ofSheet: self.sheet.id) {
           self.fill(plan, SheetGrid.fillMode)
         }
       }

@@ -32,6 +32,15 @@ final class CellFinder {
     let query: Query
     let version: Int
     let stateVersion: Int
+    /// Another view can hide other cells.
+    let viewVersion: Int
+
+    init(_ query: Query, _ model: WorkbookModel) {
+      self.query = query
+      self.version = model.version
+      self.stateVersion = model.stateVersion
+      self.viewVersion = model.viewVersion
+    }
   }
 
   /// What the user has chosen
@@ -116,7 +125,7 @@ final class CellFinder {
   /// a search that is running ends first, since there would never be a result while many formulas
   /// are being computed.
   func update(_ query: Query, _ model: WorkbookModel, found: @escaping () -> Void) {
-    let request = Request(query: query, version: model.version, stateVersion: model.stateVersion)
+    let request = Request(query, model)
     guard self.isActive, request != self.lastRequest else {
       return
     }
@@ -173,8 +182,7 @@ final class CellFinder {
       found?()
       if self.nextRequest != nil {
         // The workbook has changed meanwhile, perhaps more than once
-        self.start(Request(query: request.query, version: model.version,
-                           stateVersion: model.stateVersion), model)
+        self.start(Request(request.query, model), model)
       }
     }
   }

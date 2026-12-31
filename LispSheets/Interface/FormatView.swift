@@ -66,8 +66,7 @@ struct FormatView: View {
   var body: some View {
     let area = self.selection.styleArea
     let styles = self.selection.isSingleCell ? [self.activeStyle] :
-      self.sheet.value.effectiveStyles(in: area,
-                                       workbookStyle: self.model.workbook.settings.style)
+      self.model.styles(in: area, ofSheet: self.sheet.id)
     ScrollViewReader { proxy in
       Form {
         self.textSection(styles)

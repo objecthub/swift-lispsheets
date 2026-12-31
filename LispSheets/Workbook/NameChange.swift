@@ -290,7 +290,8 @@ nonisolated enum CodeName {
 
 nonisolated extension Workbook {
 
-  /// Changes the name in all formulas. The sheet or table itself must have its new name already.
+  /// Changes the name in all formulas and row invariants. The sheet or table itself must have its
+  /// new name already.
   mutating func renameUses(_ change: NameChange) {
     for index in self.sheets.indices {
       let isOwnSheet = change.kind == .table(sheet: self.sheets[index].name)
@@ -305,6 +306,12 @@ nonisolated extension Workbook {
       }
       for (pos, content) in sources {
         self.sheets[index].setContent(content, at: pos)
+      }
+      for position in self.sheets[index].views.indices {
+        if let invariant = self.sheets[index].views[position].rowInvariant {
+          self.sheets[index].views[position].rowInvariant?.predicate = change.source(
+            from: invariant.predicate, syntax: invariant.syntax, isOwnSheet: isOwnSheet)
+        }
       }
     }
   }
@@ -325,6 +332,9 @@ nonisolated extension Workbook {
       for table in sheet.tables where change.isMentioned(in: table.source.code) ||
           change.isMentioned(in: table.invariant?.predicate) {
         uses.append(.tableCode(sheet.id, table.id))
+      }
+      for view in sheet.views where view.rowInvariant?.predicate.contains(quoted) ?? false {
+        uses.append(.viewCode(sheet.id, view.id))
       }
     }
     return uses + self.programs(where: { change.isMentioned(in: $0) }, data: data)

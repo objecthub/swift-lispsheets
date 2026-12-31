@@ -11,7 +11,7 @@ import LispKitCS
 ///
 nonisolated extension WorkbookSheet {
 
-  /// Moves the cells, sizes, styles and tables of the sheet. The formulas are not changed
+  /// Moves the cells, sizes, styles, tables and views of the sheet. The formulas are not changed
   /// here, since finding their references needs the interpreter. A table disappears together
   /// with the row of its column names. Cells that are inserted into a merged one belong to it. If
   /// `source` is not nil, inserted rows or columns look like this one, which is counted before the
@@ -19,6 +19,12 @@ nonisolated extension WorkbookSheet {
   mutating func apply(_ change: CSSheetChange,
                       likeIndex source: Int? = nil,
                       workbookStyle: CellStyle = CellStyle()) {
+    if !self.views.isEmpty {
+      let name = change.affectsRows ? { _ in "" } : self.namesForDeletion()
+      for index in self.views.indices {
+        self.views[index].apply(change, columnName: name)
+      }
+    }
     self.cells = change.moved(self.cells)
     if change.affectsRows {
       self.layout.rowCount = self.layout.count(after: change)

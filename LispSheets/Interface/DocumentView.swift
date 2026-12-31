@@ -250,7 +250,7 @@ struct WorkbookView: View {
           let name = self.sheetName.isEmpty ? self.newSheetName : self.sheetName
           let id = try self.model.addSheet(named: name)
           if self.cellInput.draft != nil {
-            self.showForInserting(id)
+            self.showForInserting(.sheet(id))
           } else {
             self.show(.sheet(id))
             #if os(macOS)
@@ -486,7 +486,7 @@ struct WorkbookView: View {
           .padding()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-      case .sheet, nil:
+      case .sheet, .view, nil:
         self.sheetView
     }
   }
@@ -517,7 +517,7 @@ struct WorkbookView: View {
           ProgramInspector(model: self.model, draft: self.programDraft, part: part,
                            isEditable: self.isEditable)
             .id(part)
-        case .sheet, .asset, nil:
+        case .sheet, .view, .asset, nil:
           if let sheet = self.sheet {
             FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
                        focus: self.$focus, isEditable: self.canChange, commit: {
@@ -597,8 +597,10 @@ struct WorkbookView: View {
 
   /// Shows cells and selects them.
   private func select(_ selection: GridSelection, ofSheet id: SheetID) {
-    if self.item != .sheet(id) {
-      self.show(.sheet(id))
+    let isHidden = self.model.activeViews[id]?.hiddenRows.contains(selection.active.row) ?? false
+    let item = isHidden ? .sheet(id) : self.sheetItem(id)
+    if self.item != item {
+      self.show(item)
     }
     // The grid scrolls to a new selection only if it is visible already
     Task {
@@ -707,6 +709,12 @@ struct WorkbookView: View {
         self.perform {
           try self.model.removeTable(id, ofSheet: sheet, includingAsset: includingAsset)
         }
+      case .addView(let id):
+        self.addView(toSheet: id)
+      case .deleteView(let id, let sheet):
+        self.attempt {
+          try self.model.removeView(id, ofSheet: sheet)
+        }
       case .addProgram:
         self.programName = ""
         self.namesProgram = true
@@ -780,23 +788,43 @@ struct WorkbookView: View {
   /// What the main view shows. If it was deleted, this is the last sheet.
   private var item: WorkbookItem? {
     if let item = self.navigation.item, self.model.workbook.contains(item) {
-      return item
+      return item.shownSheet.map { self.sheetItem($0) } ?? item
     }
-    return self.sheet.map { .sheet($0.id) }
+    return self.sheet.map { self.sheetItem($0.id) }
+  }
+
+  /// A sheet as the user sees it now: with all rows or through its active view
+  private func sheetItem(_ id: SheetID) -> WorkbookItem {
+    return self.model.activeView(ofSheet: id).map { .view($0.id, id) } ?? .sheet(id)
+  }
+
+  /// Adds a view to a sheet and shows it, so that the user can define it.
+  private func addView(toSheet id: SheetID) {
+    self.attempt {
+      let view = SheetView(name: self.model.newViewName(sheet: id))
+      try self.model.addView(view, toSheet: id)
+      self.show(.view(view.id, id))
+    }
   }
 
   private var showsSheet: Bool {
-    if case .sheet = self.item {
-      return true
-    }
-    return false
+    return self.item?.isSheet ?? false
   }
 
   private func show(_ item: WorkbookItem) {
+    let current = self.item
+    if let sheet = item.shownSheet {
+      do {
+        try self.model.showView(item.viewID, ofSheet: sheet)
+      } catch {
+        self.error = error.localizedDescription
+        return
+      }
+    }
     #if os(macOS)
     self.assetID = item.assetID
     #endif
-    self.navigation.open(item, from: self.item)
+    self.navigation.open(item, from: current)
     #if os(macOS)
     self.consoleFollows(item)
     #endif
@@ -827,15 +855,15 @@ struct WorkbookView: View {
 
   /// Shows what the user has selected in the sidebar. With the arrow keys, the focus stays there.
   private func open(_ item: WorkbookItem, isClick: Bool) {
-    if case .sheet(let id) = item, isClick, self.isInserting {
-      self.showForInserting(id)
+    if item.isSheet, isClick, self.isInserting {
+      self.showForInserting(item)
       return
     }
     guard self.commit() else {
       return
     }
     self.show(item)
-    if case .sheet = item, isClick {
+    if item.isSheet && isClick {
       self.requestFocus(.grid)
     } else {
       self.requestFocus(.sidebar)
@@ -853,6 +881,7 @@ struct WorkbookView: View {
   private func goBack() {
     if self.commit() {
       self.navigation.goBack(from: self.item, in: self.model.workbook)
+      self.showNavigationView()
       self.assetID = self.item?.assetID
       self.consoleFollows(self.item)
     }
@@ -861,8 +890,16 @@ struct WorkbookView: View {
   private func goForward() {
     if self.commit() {
       self.navigation.goForward(from: self.item, in: self.model.workbook)
+      self.showNavigationView()
       self.assetID = self.item?.assetID
       self.consoleFollows(self.item)
+    }
+  }
+
+  /// Shows a sheet as it was visible then, with the same view or all rows.
+  private func showNavigationView() {
+    if let item = self.navigation.item, let sheet = item.shownSheet {
+      try? self.model.showView(item.viewID, ofSheet: sheet)
     }
   }
   #endif
@@ -1047,7 +1084,7 @@ struct WorkbookView: View {
         AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
                    select: { sheet, pos in
           if self.commit() {
-            self.show(.sheet(sheet))
+            self.show(self.sheetItem(sheet))
             self.cellInput.selections[sheet] = GridSelection(pos)
             if self.isCompact {
               self.panel = nil
@@ -1383,11 +1420,11 @@ struct WorkbookView: View {
   }
 
   /// Shows another sheet, so that the user can choose its cells for the formula.
-  private func showForInserting(_ sheet: SheetID) {
+  private func showForInserting(_ item: WorkbookItem) {
     self.keepFormula()
     // The field in the cell disappears with its sheet
     self.cellInput.place = .bar
-    self.show(.sheet(sheet))
+    self.show(item)
     self.requestFocus(.formula)
     // The sidebar can get the focus when the grid of the other sheet disappears
     self.focusRequest = (.formula, .now)
@@ -1418,7 +1455,7 @@ struct WorkbookView: View {
           self.model.workbook[sheet: target.sheet] != nil else {
       return
     }
-    self.show(.sheet(target.sheet))
+    self.show(self.sheetItem(target.sheet))
     // The grid does not exist yet
     Task {
       self.requestFocus(.grid)
@@ -2234,19 +2271,23 @@ struct WorkbookView: View {
     }
   }
 
-  /// When to search again: also if the workbook or the results of formulas change
+  /// When to search again: also if the workbook, the results of formulas or the active views
+  /// change
   private struct FindTrigger: Equatable {
     let query: CellFinder.Query
     let version: Int
     let stateVersion: Int
+    let viewVersion: Int
 
     init(_ query: CellFinder.Query, _ model: WorkbookModel) {
       self.query = query
       // The versions are not observed, but what they count
       _ = model.workbook
       _ = model.states
+      _ = model.activeViews
       self.version = model.version
       self.stateVersion = model.stateVersion
+      self.viewVersion = model.viewVersion
     }
   }
 
@@ -2355,7 +2396,7 @@ struct WorkbookView: View {
       return
     }
     let selection = GridSelection(match.position)
-    if self.item == .sheet(match.sheet) {
+    if self.item == self.sheetItem(match.sheet) {
       self.cellInput.selections[match.sheet] = selection
       self.jumps += 1
       return
@@ -2365,7 +2406,7 @@ struct WorkbookView: View {
       // The sidebar can get the focus when the grid of the other sheet disappears
       self.focusRequest = (field, .now)
     }
-    self.show(.sheet(match.sheet))
+    self.show(self.sheetItem(match.sheet))
     // The grid scrolls to a new selection only if it is visible already
     Task {
       self.cellInput.selections[match.sheet] = selection
@@ -2435,9 +2476,9 @@ struct WorkbookView: View {
             let isSelected = sheet.id == self.sheet?.id
             Button {
               if self.isInserting {
-                self.showForInserting(sheet.id)
+                self.showForInserting(self.sheetItem(sheet.id))
               } else if self.commit() {
-                self.show(.sheet(sheet.id))
+                self.show(self.sheetItem(sheet.id))
                 #if os(macOS)
                 // Otherwise, the sidebar gets the keys. The grid of the sheet does not exist yet.
                 Task {

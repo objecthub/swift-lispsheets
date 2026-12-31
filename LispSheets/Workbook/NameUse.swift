@@ -16,6 +16,8 @@ nonisolated enum NameUse: Hashable, Sendable {
   case table(SheetID, TableID)
   /// The program, the query or the invariant of a table contains the name
   case tableCode(SheetID, TableID)
+  /// The row invariant of a view contains the name
+  case viewCode(SheetID, ViewID)
   /// A program, a library, or an asset with a program contains the name
   case code(WorkbookBundle.Part)
 }
@@ -47,6 +49,10 @@ nonisolated extension Workbook {
             AssetReference.isMentioned(keys, in: table.invariant?.predicate) {
           uses.append(.tableCode(sheet.id, table.id))
         }
+      }
+      for view in sheet.views
+          where AssetReference.isMentioned(keys, in: view.rowInvariant?.predicate) {
+        uses.append(.viewCode(sheet.id, view.id))
       }
     }
     return uses + self.programs(usingAssets: keys, data: data).map { .code($0) }

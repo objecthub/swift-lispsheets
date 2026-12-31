@@ -39,6 +39,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   let engine: SchemeEngine
   private(set) var sheets: [EngineSheet] = []
 
+  /// The active views of the sheets that have one
+  private(set) var views: [SheetID: EngineView] = [:]
+
   /// Set when the workbook is created
   private(set) var loader: TableLoader! = nil
 
@@ -270,6 +273,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
     let name = self.symbol(self.sheets.remove(at: index).name)
     self.sheetInitializers[id] = nil
+    self.views[id] = nil
     self.hooks.removeAll(ofSheet: id)
     for env in self.environments {
       self.bind(name, to: .uninit(name), in: env)
@@ -680,6 +684,10 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
           }
         }
       }
+      // Nothing depends on them
+      for view in self.views.values where view.isAffected(by: changes) {
+        view.invalidate()
+      }
       changes = next
     }
   }
@@ -739,11 +747,89 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
   }
 
+  // MARK: - Views
+
+  /// Sets the active view of a sheet, or removes it. Returns true if its rows have to be found.
+  func setView(_ input: EngineView.Input?, ofSheet id: SheetID) -> Bool {
+    guard let input, let sheet = self.sheet(id) else {
+      self.views[id] = nil
+      return false
+    }
+    let old = self.views[id]
+    guard old?.input != input else {
+      return false
+    }
+    let isSame = old?.input.definition.id == input.definition.id
+    self.views[id] = EngineView(input, sheet: sheet, previous: isSame ? old : nil)
+    return true
+  }
+
+  /// Returns the new expressions of the row invariants of `workbook` whose references are moved.
+  /// `source` returns the new source of a formula in a sheet, or nil if it stays the same.
+  private func predicates(in workbook: Workbook,
+                          _ source: (CSFormula, EngineSheet) -> String?)
+      -> [SheetID: [ViewID: String]] {
+    var sources: [SheetID: [ViewID: String]] = [:]
+    for content in workbook.sheets where !content.views.isEmpty {
+      guard let sheet = self.sheet(content.id) else {
+        continue
+      }
+      for view in content.views {
+        if let invariant = view.rowInvariant, !invariant.isEmpty,
+           let formula = try? self.engine.cs.makeFormula(
+             invariant.predicate, options: SchemeEngine.options(invariant.syntax), in: sheet.env) {
+          sources[sheet.id, default: [:]][view.id] = source(formula, sheet)
+        }
+      }
+    }
+    return sources
+  }
+
+  /// Returns the row invariants that change when rows or columns are inserted or deleted.
+  func predicates(in workbook: Workbook,
+                  after change: CSSheetChange,
+                  toSheet id: SheetID) -> [SheetID: [ViewID: String]] {
+    guard let changed = self.sheet(id) else {
+      return [:]
+    }
+    return self.predicates(in: workbook) { formula, sheet in
+      try? formula.adjusted(for: change, sheet: changed.name, formulaSheet: sheet === changed)
+    }
+  }
+
+  /// Returns the row invariants that change when the user moves cells (see `sources(after:)`).
+  func predicates(in workbook: Workbook, after moves: [CellMove]) -> [SheetID: [ViewID: String]] {
+    guard let move = moves.first, let source = self.sheet(move.source),
+          let target = self.sheet(move.target) else {
+      return [:]
+    }
+    return self.predicates(in: workbook) { formula, sheet in
+      formula.source(after: moves, from: source.name, to: target.name, sheet: sheet.name,
+                     newSheet: sheet.name)
+    }
+  }
+
+  /// Returns the row invariants that change when columns or rows of a sheet are moved.
+  func predicates(in workbook: Workbook,
+                  after plan: MovePlan,
+                  ofSheet id: SheetID) -> [SheetID: [ViewID: String]] {
+    guard let moved = self.sheet(id) else {
+      return [:]
+    }
+    return self.predicates(in: workbook) { formula, sheet in
+      formula.source(after: plan, ofSheet: moved.name, isInSheet: sheet === moved)
+    }
+  }
+
   // MARK: - Formulas
 
+  /// Makes all formulas pending, and the views, since they can use the same definitions.
   func invalidateFormulas() {
     for sheet in self.sheets {
       sheet.invalidateFormulas()
+    }
+    for view in self.views.values {
+      view.invalidate()
     }
   }
 
@@ -756,6 +842,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       return [:]
     }
     changed.moveCells(change)
+    self.views[id]?.forgetRows()
     var sources: [SheetID: [CellPosition: String]] = [:]
     for sheet in self.sheets {
       sources[sheet.id] = sheet.adjustFormulas(for: change, of: changed)
