@@ -2050,9 +2050,12 @@ struct WorkbookView: View {
 
   // MARK: - Grid
 
-  /// Does the text field in a cell have the focus? It is inside of the grid, which gets the keys
-  /// first and has to leave them to the field.
+  /// Do the keys belong to the text field in a cell, or to the panel for the filter of a column?
+  /// Both are inside of the grid, which gets the keys first and has to leave them to the fields.
   private var isFieldFocused: Bool {
+    if self.filteredColumn != nil {
+      return true
+    }
     #if os(macOS)
     return NSApp.keyWindow?.firstResponder is CellTextView
     #else

@@ -37,6 +37,12 @@ struct FunnelButton: View {
     .popover(isPresented: self.$isOpen, arrowEdge: .bottom) {
       ColumnFilterView(model: self.model, sheet: self.sheet, column: self.column)
     }
+    .onDisappear {
+      // The panel disappears with the name of the column, e.g. when the user scrolls
+      if self.isOpen {
+        self.isOpen = false
+      }
+    }
   }
 }
 
