@@ -37,7 +37,7 @@ struct ViewMenu: View {
     }
     let active = self.model.activeView(ofSheet: self.sheet)
     Menu {
-      Picker("Filtered Views", selection: Binding { active?.id } set: { self.select($0) }) {
+      Picker("Sheet Views", selection: Binding { active?.id } set: { self.select($0) }) {
         Text("All Rows").tag(ViewID?.none)
         ForEach(views) { view in
           Text(verbatim: view.name).tag(Optional(view.id))
@@ -48,7 +48,7 @@ struct ViewMenu: View {
       #if os(iOS)
       Divider()
       Group {
-        Button("New Filtered View", systemImage: "plus") {
+        Button("New Sheet View", systemImage: "plus") {
           self.perform(.add)
         }
         if active != nil {
@@ -80,7 +80,7 @@ struct ViewMenu: View {
     }
     .menuStyle(.borderlessButton)
     .fixedSize()
-    .help("Choose which rows of the sheet are shown")
+    .help("Choose a view of the sheet")
   }
 }
 

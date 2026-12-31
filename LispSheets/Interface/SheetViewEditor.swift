@@ -15,19 +15,6 @@ enum SheetInspectorTab: Hashable {
   case view
 }
 
-struct SheetInspectorPicker: View {
-  @Binding var tab: SheetInspectorTab
-
-  var body: some View {
-    Picker("Inspector", selection: self.$tab) {
-      Text("Format").tag(SheetInspectorTab.format)
-      Text("View").tag(SheetInspectorTab.view)
-    }
-    .pickerStyle(.segmented)
-    .labelsHidden()
-  }
-}
-
 ///
 /// The definition of the active view of a sheet. All changes get into the document at once, so
 /// that the rows follow while the user types.

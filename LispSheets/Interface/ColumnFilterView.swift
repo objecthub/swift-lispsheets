@@ -90,23 +90,22 @@ struct ColumnFilterView: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 10) {
-      Text(verbatim: ColumnTitles(model: self.model, sheet: self.sheet).title(of: self.column))
-        .font(.headline)
-        .lineLimit(1)
-      Picker("Filter by", selection: Binding { self.usesCondition } set: { usesCondition in
+      PillPicker(options: [.init(value: false, title: "Values"),
+                           .init(value: true, title: "Condition")],
+                 selected: self.usesCondition) { usesCondition in
+        guard usesCondition != self.usesCondition else {
+          return
+        }
         self.usesCondition = usesCondition
         if usesCondition {
           self.applyCondition()
         } else if case .condition = self.filter {
           self.set(.all)
         }
-      }) {
-        Text("Values").tag(false)
-        Text("Condition").tag(true)
       }
-      .pickerStyle(.segmented)
-      .labelsHidden()
-      .buttonSizing(.flexible)
+      Text(verbatim: ColumnTitles(model: self.model, sheet: self.sheet).title(of: self.column))
+        .font(.headline)
+        .lineLimit(1)
       if self.usesCondition {
         self.condition
       } else {

@@ -26,8 +26,10 @@ nonisolated final class EngineView {
 
     init(_ definition: SheetView, in sheet: WorkbookSheet, stopped: Set<CellPosition> = []) {
       self.definition = definition
-      // The name has no effect
+      // This has no effect on the filters
       self.definition.name = ""
+      self.definition.hiddenColumns = IndexRanges()
+      self.definition.hiddenRows = IndexRanges()
       self.frozenRows = sheet.layout.frozenRows
       self.mergedAreas = sheet.layout.mergedAreas
       self.tables = sheet.tables

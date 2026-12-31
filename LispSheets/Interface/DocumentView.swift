@@ -423,18 +423,10 @@ struct WorkbookView: View {
       self.inspector
         .inspectorColumnWidth(min: 260, ideal: 300, max: 600)
         .toolbar {
-          // Above the inspector, there are its tabs, if there are several, and its button
-          if self.hasInspectorTabs {
-            ToolbarItem {
-              SheetInspectorPicker(tab: self.$inspectorTab)
-            }
-          }
+          // Above the inspector, there are only the buttons for what it can show
           ToolbarSpacer(.flexible)
           ToolbarItem {
-            Button("Inspector", systemImage: "sidebar.trailing") {
-              self.toggleInspector()
-            }
-            .help("Show or hide the inspector")
+            self.inspectorButtons
           }
         }
     }
@@ -555,9 +547,42 @@ struct WorkbookView: View {
     }
   }
 
-  /// The format and the definition of the active view, unless an asset is selected
-  private var hasInspectorTabs: Bool {
-    return self.assetID == nil && self.item?.viewID != nil
+  /// What the inspector can show of the selected item
+  private var inspectorOptions: [PillPicker<SheetInspectorTab>.Option] {
+    // Only a sheet with an active view has two options
+    let isAsset = (self.assetID ?? self.item?.assetID) != nil
+    switch isAsset ? nil : self.item {
+      case nil where isAsset, .asset:
+        return [.init(value: .format, title: "Asset", systemImage: "document")]
+      case .table:
+        return [.init(value: .format, title: "Table", systemImage: "tablecells")]
+      case .code(.library):
+        return [.init(value: .format, title: "Library", systemImage: "books.vertical")]
+      case .code:
+        return [.init(value: .format, title: "Program", systemImage: "ellipsis.curlybraces")]
+      case .sheet, nil:
+        return [.init(value: .format, title: "Format", systemImage: "paintbrush")]
+      case .view:
+        return [.init(value: .format, title: "Format", systemImage: "paintbrush"),
+                .init(value: .view, title: "View", systemImage: "line.3.horizontal.decrease")]
+    }
+  }
+
+  /// The buttons above the inspector. A click on the selected one hides the inspector, and one on
+  /// another shows it.
+  private var inspectorButtons: some View {
+    let options = self.inspectorOptions
+    let selected = options.count > 1 ? self.inspectorTab : options[0].value
+    return PillPicker(options: options, selected: self.showsInspector ? selected : nil,
+                      isWide: false) { tab in
+      if options.count > 1 && tab != self.inspectorTab {
+        self.commitText()
+        self.inspectorTab = tab
+        self.showsInspector = true
+      } else {
+        self.toggleInspector()
+      }
+    }
   }
 
   private func toggleInspector() {
@@ -738,7 +763,9 @@ struct WorkbookView: View {
           try self.model.removeTable(id, ofSheet: sheet, includingAsset: includingAsset)
         }
       case .addView(let id):
-        self.addView(toSheet: id)
+        if let id = id ?? self.sheet?.id {
+          self.addView(toSheet: id)
+        }
       case .deleteView(let id, let sheet):
         self.attempt {
           try self.model.removeView(id, ofSheet: sheet)
@@ -829,7 +856,7 @@ struct WorkbookView: View {
   /// Adds a view to a sheet and shows it, so that the user can define it.
   private func addView(toSheet id: SheetID) {
     self.attempt {
-      let view = SheetView(name: self.model.newViewName(sheet: id))
+      let view = self.model.newView(ofSheet: id)
       try self.model.addView(view, toSheet: id)
       self.show(.view(view.id, id))
       self.editView()
@@ -1200,7 +1227,9 @@ struct WorkbookView: View {
           VStack(spacing: 0) {
             if hasTabs {
               HStack {
-                SheetInspectorPicker(tab: self.$inspectorTab)
+                PillPicker(options: [.init(value: SheetInspectorTab.format, title: "Format"),
+                                     .init(value: .view, title: "View")],
+                           selected: self.inspectorTab) { self.inspectorTab = $0 }
                 // On an iPhone, the panel covers the toolbar
                 if self.isCompact {
                   Button("Done") {

@@ -17,7 +17,7 @@ nonisolated struct SheetSnapshot: Identifiable, Equatable {
   /// The sheet, in which the rows are hidden that the active view leaves out
   let value: WorkbookSheet
 
-  /// The rows that the user has hidden
+  /// The rows that the user has hidden, in the active view or in the sheet
   let ownHiddenRows: IndexRanges
 
   /// Identifies the model. The model of a file that was read again has other content, although it

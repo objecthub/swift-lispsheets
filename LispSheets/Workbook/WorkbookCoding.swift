@@ -537,19 +537,11 @@ nonisolated extension WorkbookSheet {
     }
     // All contents have to be visible, even if another program has written the file
     self.growToContent()
-    func ranges(_ ranges: [(first: UInt32, last: UInt32)], count: Int) -> IndexRanges {
-      return IndexRanges(ranges.compactMap { range in
-        range.first <= range.last && range.first < count ?
-          Int(range.first)...min(Int(range.last), count - 1) : nil
-      })
-    }
-    self.layout.hiddenColumns = ranges(message.hiddenColumns.map { ($0.first, $0.last) },
-                                       count: self.layout.columnCount)
-    self.layout.hiddenRows = ranges(message.hiddenRows.map { ($0.first, $0.last) },
-                                    count: self.layout.rowCount)
+    self.layout.hiddenColumns = IndexRanges(message.hiddenColumns, count: self.layout.columnCount)
+    self.layout.hiddenRows = IndexRanges(message.hiddenRows, count: self.layout.rowCount)
     self.layout.showSomething()
     self.tables = try message.tables.map { try TableDefinition($0) }
-    self.views = try message.views.map { try SheetView($0) }
+    self.views = try message.views.map { try SheetView($0, layout: self.layout) }
     self.unknown = UnknownFields(message.withUnknownFields)
   }
 
@@ -574,18 +566,8 @@ nonisolated extension WorkbookSheet {
     message.frozenRows = UInt32(self.layout.frozenRows)
     message.columnCount = UInt32(self.layout.columnCount)
     message.rowCount = UInt32(self.layout.rowCount)
-    message.hiddenColumns = self.layout.hiddenColumns.ranges.map { range in
-      .with {
-        $0.first = UInt32(range.lowerBound)
-        $0.last = UInt32(range.upperBound)
-      }
-    }
-    message.hiddenRows = self.layout.hiddenRows.ranges.map { range in
-      .with {
-        $0.first = UInt32(range.lowerBound)
-        $0.last = UInt32(range.upperBound)
-      }
-    }
+    message.hiddenColumns = self.layout.hiddenColumns.message
+    message.hiddenRows = self.layout.hiddenRows.message
     message.mergedAreas = self.layout.mergedAreas.areas.map(\.description)
     if let style = self.styles.sheet.messageUnlessEmpty {
       message.style = style
@@ -829,9 +811,30 @@ nonisolated extension TableSource {
 
 // MARK: - Views
 
+nonisolated extension IndexRanges {
+
+  /// Leaves out what is not in a sheet with `count` columns or rows.
+  fileprivate init(_ message: [ProtoIndexRange], count: Int) {
+    self.init(message.compactMap { range in
+      range.first <= range.last && range.first < count ?
+        Int(range.first)...min(Int(range.last), count - 1) : nil
+    })
+  }
+
+  fileprivate var message: [ProtoIndexRange] {
+    return self.ranges.map { range in
+      .with {
+        $0.first = UInt32(range.lowerBound)
+        $0.last = UInt32(range.upperBound)
+      }
+    }
+  }
+}
+
 nonisolated extension SheetView {
 
-  init(_ message: ProtoView) throws {
+  /// `layout` is the one of the sheet.
+  init(_ message: ProtoView, layout: SheetLayout) throws {
     self.init(id: try ViewID(checking: message.id), name: message.name)
     if message.hasRows, message.rows.first <= message.rows.last {
       self.rows = Int(message.rows.first)...Int(message.rows.last)
@@ -843,6 +846,8 @@ nonisolated extension SheetView {
       }
       self.filters[Int(filter.column)] = ColumnFilter(filter)
     }
+    self.hiddenColumns = IndexRanges(message.hiddenColumns, count: layout.columnCount)
+    self.hiddenRows = IndexRanges(message.hiddenRows, count: layout.rowCount)
     self.unknown = UnknownFields(message.withUnknownFields)
   }
 
@@ -864,6 +869,8 @@ nonisolated extension SheetView {
       message.column = UInt32(column)
       return message
     }
+    message.hiddenColumns = self.hiddenColumns.message
+    message.hiddenRows = self.hiddenRows.message
     return message
   }
 }

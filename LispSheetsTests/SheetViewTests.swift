@@ -9,7 +9,7 @@ import LispKit
 import LispKitCS
 @testable import LispSheets
 
-/// Tests of filtered views: which rows they show, how they follow changes of the sheet, and which
+/// Tests of sheet views: which rows they show, how they follow changes of the sheet, and which
 /// cells commands change while a view is active
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
@@ -311,6 +311,62 @@ struct SheetViewTests {
     #expect(try self.shown(model) == [1, 3])
   }
 
+  @Test func hidesColumnsAndRowsOnlyInTheView() async throws {
+    let model = try await self.makeModel { $0.filters[0] = .except([.init(text: "East")]) }
+    let id = self.sheet(model).id
+    let view = self.sheet(model).views[0]
+    func hidden() throws -> [[ClosedRange<Int>]] {
+      let snapshot = try #require(model.snapshot(ofSheet: id))
+      return [snapshot.layout.hiddenColumns.ranges, snapshot.ownHiddenRows.ranges]
+    }
+    try self.step { try model.setHidden(true, columns: 1...1, ofSheet: id) }
+    // Row 5 is hidden by the filter already
+    try self.step { try model.setHidden(true, rows: 3...4, ofSheet: id) }
+    await model.waitUntilIdle()
+    #expect(try hidden() == [[1...1], [3...3]])
+    #expect(try self.shown(model) == [1, 2, 3, 6])
+    #expect(try #require(model.rowCounts(ofSheet: id)).shown == 3)
+    // The sheet has its own
+    try model.showView(nil, ofSheet: id)
+    #expect(try hidden() == [[], []])
+    try self.step { try model.setHidden(true, columns: 2...2, ofSheet: id) }
+    #expect(try hidden() == [[2...2], []])
+    #expect(model.newView(ofSheet: id).hiddenColumns.ranges == [2...2])
+    try model.showView(view.id, ofSheet: id)
+    await model.waitUntilIdle()
+    #expect(try hidden() == [[1...1], [3...3]])
+    // A new view starts with what is hidden in the active one, but not with its filters
+    let copy = model.newView(ofSheet: id)
+    #expect(copy.hiddenColumns.ranges == [1...1])
+    #expect(copy.hiddenRows.ranges == [3...3])
+    #expect(copy.filters.isEmpty)
+    try self.step { try model.addView(copy, toSheet: id) }
+    try self.step { try model.setHidden(false, rows: 3...3, ofSheet: id) }
+    #expect(self.sheet(model).views.map(\.hiddenRows.ranges) == [[], [3...3]])
+    self.undoManager.undo()
+    #expect(try hidden() == [[1...1], [3...3]])
+    #expect(self.sheet(model).layout.hiddenColumns.ranges == [2...2])
+  }
+
+  @Test func hiddenColumnsAndRowsFollowTheSheet() async throws {
+    let model = try await self.makeModel {
+      $0.hiddenColumns = IndexRanges([1...1])
+      $0.hiddenRows = IndexRanges([2...3])
+    }
+    let id = self.sheet(model).id
+    try await model.apply(.insertColumns(at: 0, count: 1), toSheet: id)
+    try await model.apply(.insertRows(at: 1, count: 2), toSheet: id)
+    await model.waitUntilIdle()
+    var view = self.sheet(model).views[0]
+    #expect(view.hiddenColumns.ranges == [2...2])
+    #expect(view.hiddenRows.ranges == [4...5])
+    try await model.move(IndexMove(isColumns: true, indices: 2...2, target: 0), ofSheet: id)
+    await model.waitUntilIdle()
+    view = self.sheet(model).views[0]
+    #expect(view.hiddenColumns.ranges == [0...0])
+    #expect(self.sheet(model).layout.hiddenColumns.isEmpty)
+  }
+
   @Test func isSavedWithTheSheet() throws {
     var sheet = WorkbookSheet(name: "Data")
     var view = SheetView(name: "Everything")
@@ -326,6 +382,8 @@ struct SheetViewTests {
     invariant.columns.append(.deleted("Old"))
     invariant.isOn = false
     view.rowInvariant = invariant
+    view.hiddenColumns = IndexRanges([1...2])
+    view.hiddenRows = IndexRanges([4...4, 7...9])
     sheet.views = [view, SheetView(name: "Second")]
     var workbook = Workbook()
     workbook.sheets = [sheet]
