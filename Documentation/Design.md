@@ -39,7 +39,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
-| [Filtered views](#filtered-views) | Proposed |
+| [Filtered views](#filtered-views) | Implemented, except for formulas and programs |
 | [Finding and replacing](#finding-and-replacing) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
@@ -642,7 +642,7 @@ pasting, so only the formulas that depend on them are computed again.
 
 ### Filtered views
 
-*This section is a proposal. Nothing of it is implemented yet.*
+*This section is implemented, except for the part "Formulas and programs", which is a proposal.*
 
 A sheet can have any number of filtered views. A view has a name and defines which rows are shown:
 by a row invariant, which is an expression in CS or LispKit that evaluates to a procedure, as for
@@ -845,15 +845,7 @@ state of the window. `GridGeometry` and the commands get the rows that the view 
 together with the hidden ones of the layout. `VisibleRows` maps the rows of a selection to those
 that a command may change.
 
-**Order of implementation**
-
-1. `SheetView`, the file format, adapting to changed columns and rows, and `EngineView` with row
-   invariants and column filters, with tests.
-2. Commands that only change visible rows: copying, pasting, filling, clearing, formatting,
-   deleting.
-3. Views in the sidebar, the tabs of the inspector, the menu, funnels and capsule on macOS, then the
-   menu and the panel on iPhone and iPad.
-4. In a second pull request: `filtered`, and the procedures for programs.
+**Still to do**, in a second pull request: `filtered`, and the procedures for programs.
 
 Not part of this: views with their own order, hidden columns or styles, and views of tables in the
 inspector.
