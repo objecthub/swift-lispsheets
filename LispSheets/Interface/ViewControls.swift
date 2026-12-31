@@ -50,17 +50,26 @@ struct ViewMenu: View {
   }
 
   var body: some View {
-    let views = (self.model.workbook[sheet: self.sheet]?.views ?? []).map {
-      Item(id: $0.id, name: $0.name,
-           hasError: self.model.error(of: $0.id, ofSheet: self.sheet) != nil)
+    let item = { (id: ViewID, name: String) in
+      Item(id: id, name: name, hasError: self.model.error(of: id, ofSheet: self.sheet) != nil)
     }
-    let activeID = self.model.activeView(ofSheet: self.sheet)?.id
-    let active = views.first { $0.id == activeID }
+    let views = (self.model.workbook[sheet: self.sheet]?.views ?? []).map { item($0.id, $0.name) }
+    // The user cannot change them
+    let programViews = self.model.programViews(ofSheet: self.sheet).map { item($0.id, $0.name) }
+    let activeID = self.model.activeViews[self.sheet]?.id
+    let active = (views + programViews).first { $0.id == activeID }
     Menu {
       Picker("Sheet Views", selection: Binding { active?.id } set: { self.select($0) }) {
         Text("All Rows").tag(ViewID?.none)
         ForEach(views) { view in
           self.title(view).tag(Optional(view.id))
+        }
+        if !programViews.isEmpty {
+          Section("Views of Programs") {
+            ForEach(programViews) { view in
+              self.title(view).tag(Optional(view.id))
+            }
+          }
         }
       }
       .pickerStyle(.inline)
@@ -71,7 +80,7 @@ struct ViewMenu: View {
         Button("New Sheet View", systemImage: "plus") {
           self.perform(.add)
         }
-        if active != nil {
+        if views.contains(where: { $0.id == activeID }) {
           Button("Edit View…", systemImage: "slider.horizontal.3") {
             self.perform(.edit)
           }
@@ -121,7 +130,8 @@ struct ViewCapsule: View {
       // On an iPhone, there may be no space for the button, which is in the menu for views, too,
       // and for all texts
       ViewThatFits(in: .horizontal) {
-        self.content(active, rows, hasButton: self.isEditable)
+        self.content(active, rows, hasButton: self.isEditable &&
+          self.model.activeView(ofSheet: self.sheet) != nil)
         self.content(active, rows, hasButton: false)
         self.content(active, rows, hasButton: false, isCompact: true)
           .labelStyle(.iconOnly)

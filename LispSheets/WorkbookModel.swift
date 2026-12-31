@@ -338,6 +338,9 @@ final class WorkbookModel {
   /// The errors of views that were active before, with the definitions that had them
   private var lastViewErrors: [ViewID: (view: SheetView, message: String)] = [:]
 
+  /// The views that programs have added
+  private(set) var programViews: [ProgramView] = []
+
   /// The active views of the sheets. A sheet that has none shows all rows.
   private(set) var activeViews: [SheetID: ActiveView] = [:] {
     didSet {
@@ -2518,11 +2521,7 @@ final class WorkbookModel {
         table.name = name
         try self.setTable(table, ofSheet: sheet)
       case .view(let id, let sheet):
-        guard var view = self.workbook[sheet: sheet]?.view(id) else {
-          throw ModelError.unknownView
-        }
-        view.name = name
-        try self.setView(view, ofSheet: sheet, "Rename View")
+        try self.renameView(id, ofSheet: sheet, to: name)
       case .code(.program(let id)):
         try self.renameProgram(id, to: name)
       case .code, .asset:
@@ -2541,6 +2540,27 @@ final class WorkbookModel {
     let change = NameChange(kind: .sheet, old: old, new: name)
     self.change("Rename Sheet") { workbook in
       workbook.sheets[index].name = name
+      workbook.renameUses(change)
+    }
+    self.findUses(after: change)
+  }
+
+  private func renameView(_ id: ViewID, ofSheet sheet: SheetID, to name: String) throws {
+    guard var view = self.workbook[sheet: sheet]?.view(id) else {
+      throw ModelError.unknownView
+    }
+    let old = view.name
+    view.name = name
+    let index = try self.checkView(view, sheet: sheet)
+    guard name != old else {
+      return
+    }
+    let change = NameChange(kind: .view(sheet: self.workbook.sheets[index].name), old: old,
+                            new: name)
+    self.change("Rename View") { workbook in
+      if let position = workbook.sheets[index].views.firstIndex(where: { $0.id == id }) {
+        workbook.sheets[index].views[position] = view
+      }
       workbook.renameUses(change)
     }
     self.findUses(after: change)
@@ -2621,15 +2641,27 @@ final class WorkbookModel {
 
   // MARK: - Views
 
-  /// The definition of the active view of a sheet; nil if all rows are shown
+  /// The definition of the active view of a sheet; nil if all rows are shown, or if it is a view of
+  /// a program, which the user cannot change
   func activeView(ofSheet id: SheetID) -> SheetView? {
     return self.activeViews[id].flatMap { self.workbook[sheet: id]?.view($0.id) }
+  }
+
+  /// Returns the views that programs have added to a sheet, in the order of the menu.
+  func programViews(ofSheet id: SheetID) -> [ProgramView] {
+    return self.programViews.filter { $0.sheet == id }
+  }
+
+  /// Returns the definition of a view of the document or of a program.
+  private func definition(of view: ViewID, ofSheet id: SheetID) -> SheetView? {
+    return self.workbook[sheet: id]?.view(view) ??
+      self.programViews.first { $0.id == view && $0.sheet == id }?.definition
   }
 
   /// Returns why a view does not work as defined; nil if it does. Whether the expression of a view
   /// fails is only known after it was active.
   func error(of id: ViewID, ofSheet sheet: SheetID) -> String? {
-    guard let view = self.workbook[sheet: sheet]?.view(id) else {
+    guard let view = self.definition(of: id, ofSheet: sheet) else {
       return nil
     }
     if let error = view.definitionError {
@@ -2646,7 +2678,7 @@ final class WorkbookModel {
   func showView(_ view: ViewID?, ofSheet id: SheetID) throws {
     let old = self.activeViews[id]
     if let old, old.id != view, !old.state.isPending,
-       let definition = self.activeView(ofSheet: id) {
+       let definition = self.definition(of: old.id, ofSheet: id) {
       self.lastViewErrors[old.id] = old.state.error.map { (definition, $0) }
     }
     guard let view else {
@@ -2656,7 +2688,7 @@ final class WorkbookModel {
       }
       return
     }
-    guard let definition = self.workbook[sheet: id]?.view(view) else {
+    guard let definition = self.definition(of: view, ofSheet: id) else {
       throw ModelError.unknownView
     }
     guard self.isTrusted || !definition.runsCode else {
@@ -2692,7 +2724,8 @@ final class WorkbookModel {
   func newView(ofSheet id: SheetID) -> SheetView {
     let sheet = self.workbook[sheet: id]
     var view = SheetView(name: "View".unusedName { name in
-      sheet?.views.contains { $0.name == name } ?? false
+      sheet?.views.contains { $0.name == name } ?? false ||
+        self.programViews(ofSheet: id).contains { $0.name == name }
     })
     if let layout = sheet.map({ self.withoutFilters($0).layout }) {
       view.hiddenColumns = layout.hiddenColumns
@@ -2762,7 +2795,8 @@ final class WorkbookModel {
       throw ModelError.unknownView
     }
     let copy = views[position].copy(named: views[position].name.copyName { name in
-      views.contains { $0.name == name }
+      views.contains { $0.name == name } ||
+        self.programViews(ofSheet: sheet).contains { $0.name == name }
     })
     let index = try self.checkView(copy, sheet: sheet)
     self.change("Duplicate View") { workbook in
@@ -2792,7 +2826,7 @@ final class WorkbookModel {
     }
     guard !self.workbook.sheets[index].views.contains(where: {
       $0.id != view.id && $0.name == view.name
-    }) else {
+    }), !self.programViews(ofSheet: id).contains(where: { $0.name == view.name }) else {
       throw ModelError.duplicateViewName(view.name)
     }
     return index
@@ -2952,7 +2986,7 @@ final class WorkbookModel {
 
   /// Shows all rows of sheets whose active view was deleted.
   private func closeMissingViews() {
-    for (id, active) in self.activeViews where self.workbook[sheet: id]?.view(active.id) == nil {
+    for (id, active) in self.activeViews where self.definition(of: active.id, ofSheet: id) == nil {
       self.activeViews[id] = nil
     }
   }
@@ -2964,10 +2998,18 @@ final class WorkbookModel {
     self.runWaitingActions()
   }
 
-  /// Transfers the active views to the engine, which must be free.
+  /// Transfers the active views to the engine, which must be free. Formulas that use a view which
+  /// has changed become pending.
   private func updateViews(of engine: EngineWorkbook) {
+    if engine.viewsChanged(in: self.workbook) {
+      self.needsRecalculation = true
+      self.refresh()
+    }
     for sheet in self.workbook.sheets {
-      let input = self.activeView(ofSheet: sheet.id).map {
+      let definition = self.activeViews[sheet.id].flatMap {
+        self.definition(of: $0.id, ofSheet: sheet.id)
+      }
+      let input = definition.map {
         EngineView.Input($0, in: sheet, stopped: self.stopped[sheet.id] ?? [])
       }
       if engine.setView(input, ofSheet: sheet.id) {
@@ -3865,6 +3907,10 @@ final class WorkbookModel {
         self.commands = hooks.commands
       }
       self.handlerAreas = hooks.handlers.map(\.area)
+      if hooks.views != self.programViews {
+        self.programViews = hooks.views
+        self.closeMissingViews()
+      }
     }
     for sheet in self.engine?.sheets ?? [] where self.workbook[sheet: sheet.id] != nil {
       let changes = sheet.takeChanges()

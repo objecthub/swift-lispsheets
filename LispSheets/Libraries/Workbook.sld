@@ -34,12 +34,15 @@
           ;; Buttons
           button button-cell
           ;; Change handlers
-          add-change-handler! change-handlers remove-change-handler!)
+          add-change-handler! change-handlers remove-change-handler!
+          ;; Views
+          add-view! views view-rows remove-view!)
 
   (import (lispkit base)
           (lispkit data-frame)
-          (only (lispkit cs) cell-id cell-ref current-sheet range-ref table-ref)
-          (lispsheets workbook native))
+          (only (lispkit cs) cell-id current-sheet range-ref table-ref)
+          (lispsheets workbook native)
+          (only (lispsheets workbook view) compute-cells views view-rows))
 
   (begin
 
@@ -48,13 +51,6 @@
     (define (button-cell)
       (let ((button (pressed-button)))
         (and button (apply cell-id button))))
-
-    ;; Reading cells computes their formulas. Those that fail have an error as the result.
-    (define (compute-cells cells)
-      (for-each (lambda (cell)
-                  (guard (e (#t #f))
-                    (apply cell-ref cell)))
-                cells))
 
     ;; Returns the identifiers of the cells of a range that contain `text`, or that show it. The
     ;; options are symbols. A formula depends on the whole range, like with `range-values`.

@@ -24,6 +24,9 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   /// The name of the library that exports the procedures
   static let libraryName = ["lispsheets", "workbook"]
 
+  /// The name of the library that finds the rows of views. The others export its procedures.
+  static let viewLibraryName = ["lispsheets", "workbook", "view"]
+
   /// Writing more cells, or inserting more rows, at once is an error, since it is most likely a
   /// mistake.
   static let maxCells = 1_000_000
@@ -35,6 +38,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   /// to be created before the library is imported.
   static func register(in context: Context) throws {
     try context.libraries.register(libraryType: WorkbookProcedures.self)
+    try context.registerLibrary(resource: "View")
     try context.registerLibrary(resource: "Workbook")
   }
 
@@ -108,6 +112,16 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("live-asset-path", self.liveAssetPath))
     self.define(Procedure("write-asset!", self.writeAsset))
     self.define(Procedure("delete-asset!", self.deleteAsset))
+    self.define(Procedure("view-cell", self.viewCell))
+    self.define(Procedure("view-names", self.viewNames))
+    self.define(Procedure("view-ranges", self.viewRanges))
+    self.define(Procedure("pending-view-cells", self.pendingViewCells))
+    self.define(Procedure("check-view-rows", self.checkViewRows))
+    self.define(Procedure("shown-view-rows", self.shownViewRows))
+    self.define(Procedure("view-failed", self.viewFailed))
+    self.define(Procedure("cells-in-rows", self.cellsInRows))
+    self.define(Procedure("add-view!", self.addView))
+    self.define(Procedure("remove-view!", self.removeView))
     self.define(Procedure("add-command!", self.addCommand))
     self.define(Procedure("commands", self.commands))
     self.define(Procedure("remove-command!", self.removeCommand))
@@ -1137,6 +1151,175 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   private func deleteAsset(_ name: Expr) throws -> Expr {
     try self.writingRun().deleteAsset(name.asString())
     return .void
+  }
+
+  // MARK: - Views
+
+  /// Returns the arguments of `cell-ref` for the rows that a view shows, or for `#f` the names of
+  /// all views (see `EngineSheet.position(ofView:)`).
+  private func viewCell(_ sheet: Expr, _ name: Expr) throws -> Expr {
+    let sheet = try self.sheet(sheet)
+    try self.engine().writingRun?.flush()
+    let pos = try sheet.position(ofView: name.isFalse ? nil : name.asString())
+    return .makeList(.object(sheet), .makeNumber(pos.column), .makeNumber(pos.row))
+  }
+
+  /// Returns the query of the current sheet that is being computed.
+  private func query(_ index: Expr) throws -> (sheet: EngineSheet, name: String?,
+                                               source: EngineSheet.ViewSource?) {
+    let sheet = try self.sheet(.false)
+    guard let query = sheet.viewQuery(try index.asInt()) else {
+      throw self.failure("there is no view")
+    }
+    return (sheet, query.name, query.source)
+  }
+
+  private func viewNames(_ index: Expr) throws -> Expr {
+    guard case .names(let names) = try self.query(index).source else {
+      return .false
+    }
+    return .makeList(Exprs(names.map { .makeString($0) }))
+  }
+
+  /// Returns the view whose rows are being found, and the rows that it is about.
+  private func view(_ index: Expr) throws -> (view: EngineView, rows: ClosedRange<Int>?) {
+    let (sheet, _, source) = try self.query(index)
+    guard case .view(.some(let input)) = source, let content = try self.document()[sheet: sheet.id]
+    else {
+      throw self.failure("the sheet $0 has no view with this name", .makeString(sheet.name))
+    }
+    let view = EngineView(input, sheet: sheet)
+    return (view, view.dataRows(of: content)?.rows)
+  }
+
+  /// Returns the arguments of `range-ref` for what the rows of the view depend on, except for what
+  /// its row invariant reads.
+  private func viewRanges(_ index: Expr) throws -> Expr {
+    func coordinate(_ value: Int?) -> Expr {
+      return value.map { .makeNumber($0) } ?? .false
+    }
+    let (view, rows) = try self.view(index)
+    return .makeList(Exprs(view.ranges(for: rows).map { columns, rows in
+      .makeList(.object(view.sheet), coordinate(columns?.lowerBound), coordinate(rows?.lowerBound),
+                coordinate(columns?.upperBound), coordinate(rows?.upperBound))
+    }))
+  }
+
+  /// Returns the formulas that have to be computed before the rows can be found.
+  private func pendingViewCells(_ index: Expr) throws -> Expr {
+    let (view, rows) = try self.view(index)
+    try self.engine().writingRun?.flush()
+    return self.references(rows.map { view.pendingCells(in: $0) } ?? [], of: view.sheet)
+  }
+
+  private func checkCircularView() throws {
+    guard try !self.engine().computing.isCircular else {
+      throw self.failure("circular reference, since it needs the result of a formula that uses it")
+    }
+  }
+
+  /// Calls the row invariant for the rows that meet the column filters. The value is described at
+  /// `EngineView.checkerSource`.
+  private func checkViewRows(_ arguments: Arguments) throws -> (Procedure, Exprs) {
+    let (view, rows) = try self.view(arguments.first ?? .false)
+    try self.checkCircularView()
+    let definition = view.input.definition
+    if let error = definition.definitionError {
+      throw self.failure("$0", .makeString(error))
+    }
+    if let rows, let invariant = definition.activeInvariant {
+      return try self.engine().loader.call(of: invariant, rows, view,
+                                           skipped: view.skippedRows(rows, invariant))
+    }
+    let result = rows.map { view.filteredRows($0).map { UInt8($0 ? 1 : 0) } } ?? []
+    return (Procedure("rows", { () -> Expr in .pair(.bytes(MutableBox(result)), .false) }), [])
+  }
+
+  /// Returns the rows that the view shows after `check-view-rows`. As in the interface, it does not
+  /// show those for which the row invariant has failed.
+  private func shownViewRows(_ index: Expr, _ result: Expr) throws -> Expr {
+    let (_, rows) = try self.view(index)
+    try self.checkCircularView()
+    guard let rows, case .pair(.bytes(let values), _) = result else {
+      return .null
+    }
+    return .makeList(Exprs(zip(rows, values.value).filter { $1 == 1 }.map { .makeNumber($0.0) }))
+  }
+
+  /// Throws the error that has prevented finding the rows of a view.
+  private func viewFailed(_ index: Expr, _ error: Expr) throws -> Expr {
+    let name = try self.query(index).name ?? ""
+    var message = error.description
+    if case .error(let error) = error {
+      message = error.message
+    }
+    do {
+      // It can also show in the row invariant
+      try self.checkCircularView()
+    } catch let error as RuntimeError {
+      message = error.message
+    }
+    throw self.failure("the view $0 is not available: $1", .makeString(name),
+                       .makeString(message))
+  }
+
+  /// Returns the arguments of `cell-ref` for those cells of a range that are in the given rows. The
+  /// range can consist of whole columns or rows.
+  private func cellsInRows(_ range: Expr, _ rows: Expr) throws -> Expr {
+    let area = try self.area(.false, range)
+    guard let columns = area.columns ?? area.sheet.usedArea?.columns else {
+      return .null
+    }
+    var cells: [CellPosition] = []
+    for row in rows.toExprs().0 {
+      let row = try row.asInt()
+      if area.rows?.contains(row) ?? true {
+        cells += columns.map { CellPosition(column: $0, row: row) }
+      }
+    }
+    return self.references(cells, of: area.sheet)
+  }
+
+  /// `(add-view! name columns procedure [sheet])` replaces a view of a program with the same name.
+  private func addView(_ name: Expr,
+                       _ columns: Expr,
+                       _ procedure: Expr,
+                       _ sheet: Expr?) throws -> Expr {
+    let engine = try self.engine()
+    try engine.checkHooks()
+    let title = try name.asString()
+    guard !title.allSatisfy(\.isWhitespace) else {
+      throw self.failure("$0 cannot be the name of a view", name)
+    }
+    let sheet = try self.sheet(sheet ?? .false)
+    let views = try self.document()[sheet: sheet.id]?.views ?? []
+    guard !views.contains(where: { $0.name == title }) else {
+      throw self.failure("the sheet $0 already has a view $1, which is not of a program",
+                         .makeString(sheet.name), name)
+    }
+    let (elements, rest) = columns.toExprs()
+    guard case .null = rest else {
+      throw self.failure("$0 is not a list of columns", columns)
+    }
+    let indices = try elements.map { try self.index($0, isColumn: true) }
+    let predicate = try procedure.asProcedure()
+    guard predicate.arityAccepted(indices.count) else {
+      throw self.failure("$0 does not accept as many arguments as there are columns: $1", procedure,
+                         .makeNumber(indices.count))
+    }
+    engine.hooks.addView(title, ofSheet: sheet.id, columns: indices, predicate)
+    engine.programViewsChanged()
+    return .void
+  }
+
+  /// `(remove-view! name [sheet])` returns `#f` if there is no view of a program with this name.
+  private func removeView(_ name: Expr, _ sheet: Expr?) throws -> Expr {
+    let engine = try self.engine()
+    try engine.checkHooks()
+    let isRemoved = engine.hooks.removeView(try name.asString(),
+                                            ofSheet: try self.sheet(sheet ?? .false).id)
+    engine.programViewsChanged()
+    return .makeBoolean(isRemoved)
   }
 
   // MARK: - Commands

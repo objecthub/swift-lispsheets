@@ -650,8 +650,8 @@ struct WorkbookView: View {
   private func select(_ selection: GridSelection, ofSheet id: SheetID) {
     let isHidden = self.model.activeViews[id]?.hiddenRows.contains(selection.active.row) ?? false
     let item = isHidden ? .sheet(id) : self.sheetItem(id)
-    if self.item != item {
-      self.show(item)
+    if isHidden || self.item != item {
+      self.show(item, keepsView: !isHidden)
     }
     // The grid scrolls to a new selection only if it is visible already
     Task {
@@ -879,6 +879,18 @@ struct WorkbookView: View {
     } : nil
   }
 
+  /// Shows the visible sheet through one of its views, or all rows.
+  private func show(_ view: ViewID?, ofSheet id: SheetID) {
+    if let view, self.model.programViews(ofSheet: id).contains(where: { $0.id == view }) {
+      // It is no part of the workbook that the sidebar or the inspector could show
+      self.attempt {
+        try self.model.showView(view, ofSheet: id)
+      }
+    } else {
+      self.show(view.map { .view($0, id) } ?? .sheet(id))
+    }
+  }
+
   private func perform(_ command: ViewMenu.Command, sheet id: SheetID) {
     guard self.commit() else {
       return
@@ -930,10 +942,15 @@ struct WorkbookView: View {
     return self.item?.isSheet ?? false
   }
 
-  private func show(_ item: WorkbookItem) {
+  /// Shows a sheet with the view that is active there, which can also be one of a program.
+  private func showSheet(_ id: SheetID) {
+    self.show(self.sheetItem(id), keepsView: true)
+  }
+
+  private func show(_ item: WorkbookItem, keepsView: Bool = false) {
     let current = self.item
     self.filteredColumn = nil
-    if let sheet = item.shownSheet {
+    if let sheet = item.shownSheet, !keepsView {
       do {
         try self.model.showView(item.viewID, ofSheet: sheet)
       } catch {
@@ -1207,7 +1224,7 @@ struct WorkbookView: View {
         AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
                    select: { sheet, pos in
           if self.commit() {
-            self.show(self.sheetItem(sheet))
+            self.showSheet(sheet)
             self.cellInput.selections[sheet] = GridSelection(pos)
             if self.isCompact {
               self.panel = nil
@@ -1221,7 +1238,7 @@ struct WorkbookView: View {
         .disabled(self.isTypingFormula)
       case .format:
         if let sheet = self.sheet {
-          let hasTabs = self.model.activeViews[sheet.id] != nil
+          let hasTabs = self.model.activeView(ofSheet: sheet.id) != nil
           VStack(spacing: 0) {
             if hasTabs {
               HStack {
@@ -1604,7 +1621,7 @@ struct WorkbookView: View {
           self.model.workbook[sheet: target.sheet] != nil else {
       return
     }
-    self.show(self.sheetItem(target.sheet))
+    self.showSheet(target.sheet)
     // The grid does not exist yet
     Task {
       self.requestFocus(.grid)
@@ -2561,7 +2578,7 @@ struct WorkbookView: View {
       // The sidebar can get the focus when the grid of the other sheet disappears
       self.focusRequest = (field, .now)
     }
-    self.show(self.sheetItem(match.sheet))
+    self.showSheet(match.sheet)
     // The grid scrolls to a new selection only if it is visible already
     Task {
       self.cellInput.selections[match.sheet] = selection
@@ -2633,7 +2650,7 @@ struct WorkbookView: View {
               if self.isInserting {
                 self.showForInserting(self.sheetItem(sheet.id))
               } else if self.commit() {
-                self.show(self.sheetItem(sheet.id))
+                self.showSheet(sheet.id)
                 #if os(macOS)
                 // Otherwise, the sidebar gets the keys. The grid of the sheet does not exist yet.
                 Task {
@@ -2685,7 +2702,7 @@ struct WorkbookView: View {
       if let sheet = self.sheet {
         ViewMenu(model: self.model, sheet: sheet.id, isEditable: self.canChange, select: { view in
           if self.commit() {
-            self.show(view.map { .view($0, sheet.id) } ?? .sheet(sheet.id))
+            self.show(view, ofSheet: sheet.id)
           }
         }, perform: { command in
           self.perform(command, sheet: sheet.id)

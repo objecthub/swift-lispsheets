@@ -96,9 +96,9 @@ nonisolated final class EngineView {
     }
     let hasChanged = changes.cells(of: self.sheet).contains { pos in
       // Other cells matter for finding the header and the last row
-      self.columns.contains(pos.column) || !(state.rows.map {
+      pos.viewQuery == nil && (self.columns.contains(pos.column) || !(state.rows.map {
         $0.lowerBound < pos.row && pos.row < $0.upperBound
-      } ?? false)
+      } ?? false))
     }
     return hasChanged || self.dependencies.contains { changes.affect($0) }
   }
@@ -130,6 +130,64 @@ nonisolated final class EngineView {
   fileprivate func cell(column: Int, row: Int) -> CellPosition {
     let pos = CellPosition(column: column, row: row)
     return self.input.mergedAreas[pos]?.first ?? pos
+  }
+
+  // MARK: - Rows
+
+  /// Returns the rows that the view is about, and the header if the content shows this. Formulas do
+  /// not have to be computed for this: they are not text, which is all that a header has. So a
+  /// formula beside the header can use the rows of the view.
+  func dataRows(of content: WorkbookSheet) -> (header: Int?, rows: ClosedRange<Int>)? {
+    let definition = self.input.definition
+    let state = { (pos: CellPosition) -> CellState? in
+      if case .formula = content.cells[pos]?.content {
+        return CellState(boolean: true)
+      }
+      return self.sheet.state(at: pos, previous: nil)
+    }
+    let found = content.dataRows(in: StyleArea(columns: nil, rows: definition.rows), state: state)
+    if let rows = found?.rows, found?.header == nil, content.layout.frozenRows == 0,
+       rows.count > 1, definition.usedColumns.contains(where: {
+         content.isHeader(rows.lowerBound, columns: $0...$0, state: state)
+       }) {
+      // Beside the header, there can be something else, e.g. a limit for the row invariant
+      return (rows.lowerBound, (rows.lowerBound + 1)...rows.upperBound)
+    }
+    return found
+  }
+
+  /// Returns the ranges whose cells matter, like in `isAffected`. Nil stands for whole columns or
+  /// rows.
+  func ranges(for rows: ClosedRange<Int>?) -> [(columns: ClosedRange<Int>?,
+                                                rows: ClosedRange<Int>?)] {
+    var ranges = self.columns.sorted().map { column in
+      (columns: Optional(column...column), rows: ClosedRange<Int>?.none)
+    }
+    if let rows {
+      ranges.append((nil, 0...rows.lowerBound))
+      ranges.append((nil, rows.upperBound...CellPosition.maxRow))
+    } else {
+      ranges.append((nil, 0...CellPosition.maxRow))
+    }
+    return ranges
+  }
+
+  /// Returns the formulas that have no result yet in the columns that the view uses.
+  func pendingCells(in rows: ClosedRange<Int>) -> [CellPosition] {
+    let columns = self.input.definition.usedColumns.sorted()
+    return rows.flatMap { row in
+      columns.map { self.cell(column: $0, row: row) }.filter { self.sheet.isPending($0) }
+    }
+  }
+
+  /// Returns for each row whether it meets the column filters.
+  func filteredRows(_ rows: ClosedRange<Int>) -> [Bool] {
+    let filters = self.input.definition.filters.filter { $0.value.isActive }
+    return rows.map { row in
+      filters.allSatisfy { column, filter in
+        self.sheet.filterValue(at: self.cell(column: column, row: row)).map(filter.shows) ?? true
+      }
+    }
   }
 
   // MARK: - Values for the filters
@@ -171,6 +229,21 @@ nonisolated final class EngineView {
   }
 
   // MARK: - Row invariants
+
+  /// Returns a cell with an error that the procedure of the row invariant would get for a row.
+  fileprivate func failedCell(_ invariant: RowInvariant, row: Int) -> CellPosition? {
+    return invariant.columnIndices.lazy.map { self.cell(column: $0, row: row) }.first {
+      self.sheet.filterValue(at: $0) == .error
+    }
+  }
+
+  /// Returns for each row 0 if the row invariant has to be applied to it, and otherwise 3, since it
+  /// is not shown anyway.
+  func skippedRows(_ rows: ClosedRange<Int>, _ invariant: RowInvariant) -> [UInt8] {
+    return zip(rows, self.filteredRows(rows)).map { row, isShown in
+      isShown && self.failedCell(invariant, row: row) == nil ? 0 : 3
+    }
+  }
 
   /// Applies `predicate` to the rows for which the bytevector `result` contains 0. This becomes 1
   /// if it is true, and 2 if it fails. Returns a pair with `result` and #f, or a pair with the
@@ -250,24 +323,10 @@ nonisolated extension TableLoader {
         view.sheet.compute(pos, job)
       }
     }
-    let definition = view.input.definition
-    let area = StyleArea(columns: nil, rows: definition.rows)
-    let cellState = { (pos: CellPosition) in
-      compute(pos)
-      return view.sheet.state(at: pos, previous: nil)
-    }
-    var found = content.dataRows(in: area, state: cellState)
-    if let rows = found?.rows, found?.header == nil, content.layout.frozenRows == 0,
-       rows.count > 1, definition.usedColumns.contains(where: {
-         content.isHeader(rows.lowerBound, columns: $0...$0, state: cellState)
-       }) {
-      // Beside the header, there can be something else, e.g. a limit for the row invariant
-      found = (rows.lowerBound, (rows.lowerBound + 1)...rows.upperBound)
-    }
     var state = ViewState()
-    if let found {
+    if let found = view.dataRows(of: content) {
       (state.header, state.rows) = (found.header, found.rows)
-      self.apply(definition, found.rows, view, &state, runsCode: runsCode, compute, job)
+      self.apply(view.input.definition, found.rows, view, &state, runsCode: runsCode, compute, job)
     }
     if !(job?.isCancelled ?? false) {
       view.last = state
@@ -373,27 +432,20 @@ nonisolated extension TableLoader {
                      _ job: EvaluationJob?) throws -> (values: [UInt8],
                                                        failures: [ViewState.Failure]) {
     let sheet = view.sheet
-    let cs = self.workbook.engine.cs
-    let options = SchemeEngine.options(invariant.syntax)
     do {
-      _ = try cs.makeFormula(invariant.predicate, options: options, in: sheet.env)
+      _ = try self.predicate(invariant, view)
     } catch let error as RuntimeError {
       throw InvariantSyntaxError(message: error.message)
     }
-    let columns = invariant.columnIndices
     // The procedure is not called with cells that have an error
     var failures: [ViewState.Failure] = []
     var skipped: [UInt8] = Array(repeating: 0, count: rows.count)
     for (index, row) in rows.enumerated() {
-      for column in columns {
-        if case .error = sheet.filterValue(at: view.cell(column: column, row: row)) {
-          skipped[index] = 3
-          if failures.isEmpty {
-            let pos = view.cell(column: column, row: row)
-            failures.append(.init(row: row, message: sheet.state(at: pos, previous: nil)?.error ??
-                                    ""))
-          }
-          break
+      if let pos = view.failedCell(invariant, row: row) {
+        skipped[index] = 3
+        if failures.isEmpty {
+          failures.append(.init(row: row, message: sheet.state(at: pos, previous: nil)?.error ??
+                                  ""))
         }
       }
     }
@@ -403,33 +455,7 @@ nonisolated extension TableLoader {
       view.dependencies = dependencies
     }
     let result = try self.call(in: sheet, &dependencies, job) {
-      let predicate = try cs.makeFormula(invariant.predicate, options: options, in: sheet.env)
-      // It is checked first, so that not every row has the same error
-      let check = Procedure("check-row-invariant", { (value: Expr) throws -> Expr in
-        guard case .procedure(let procedure) = value else {
-          throw RuntimeError.custom("error", "the value of the expression is not a procedure", [])
-        }
-        guard procedure.arityAccepted(columns.count) else {
-          throw RuntimeError.custom("error", columns.count == 1 ?
-                                      "the procedure does not accept 1 argument" :
-                                      "the procedure does not accept $0 arguments",
-                                    [.makeNumber(columns.count)])
-        }
-        return value
-      })
-      let arguments = Procedure("columns", { () -> Expr in
-        .makeList(Exprs(columns.map { column in
-          .vector(Collection(kind: .immutableVector, exprs: Exprs(rows.map { row in
-            (try? sheet.value(at: view.cell(column: column, row: row))) ?? .void
-          })))
-        }))
-      })
-      let result = Procedure("rows", { () -> Expr in .bytes(MutableBox(skipped)) })
-      let expr = Expr.makeList(self.viewChecker,
-                               .makeList(.procedure(check), predicate.expr),
-                               .makeList(.procedure(arguments)), .makeList(.procedure(result)))
-      let code = try Compiler.compile(expr: .makeList(expr), in: sheet.env, optimize: true)
-      return (Procedure(CSContext.topLevelName, code), [])
+      try self.call(of: invariant, rows, view, skipped: skipped)
     }
     guard case .pair(.bytes(let values), let failure) = result else {
       throw TableError("The row invariant could not be checked.")
@@ -444,5 +470,53 @@ nonisolated extension TableLoader {
       failures.append(.init(row: rows.lowerBound + Int(row), message: message))
     }
     return (values.value, failures)
+  }
+
+  /// Returns the expression for the procedure of a row invariant. For a view of a program, it is
+  /// the procedure itself.
+  private func predicate(_ invariant: RowInvariant, _ view: EngineView) throws -> Expr {
+    if let procedure = self.workbook.hooks.procedure(ofView: view.input.definition.id) {
+      return .procedure(procedure)
+    }
+    return try self.workbook.engine.cs.makeFormula(
+      invariant.predicate, options: SchemeEngine.options(invariant.syntax),
+      in: view.sheet.env).expr
+  }
+
+  /// Returns the call that applies a row invariant to all rows for which `skipped` contains 0. Its
+  /// value is described at `EngineView.checkerSource`. The cells must not be pending.
+  func call(of invariant: RowInvariant,
+            _ rows: ClosedRange<Int>,
+            _ view: EngineView,
+            skipped: [UInt8]) throws -> (Procedure, Exprs) {
+    let sheet = view.sheet
+    let columns = invariant.columnIndices
+    let predicate = try self.predicate(invariant, view)
+    // It is checked first, so that not every row has the same error
+    let check = Procedure("check-row-invariant", { (value: Expr) throws -> Expr in
+      guard case .procedure(let procedure) = value else {
+        throw RuntimeError.custom("error", "the value of the expression is not a procedure", [])
+      }
+      guard procedure.arityAccepted(columns.count) else {
+        throw RuntimeError.custom("error", columns.count == 1 ?
+                                    "the procedure does not accept 1 argument" :
+                                    "the procedure does not accept $0 arguments",
+                                  [.makeNumber(columns.count)])
+      }
+      return value
+    })
+    let arguments = Procedure("columns", { () -> Expr in
+      .makeList(Exprs(columns.map { column in
+        .vector(Collection(kind: .immutableVector, exprs: Exprs(rows.map { row in
+          (try? sheet.value(at: view.cell(column: column, row: row))) ?? .void
+        })))
+      }))
+    })
+    let result = Procedure("rows", { () -> Expr in .bytes(MutableBox(skipped)) })
+    let expr = Expr.makeList(self.viewChecker,
+                             .makeList(.procedure(check), predicate),
+                             .makeList(.procedure(arguments)), .makeList(.procedure(result)))
+    let code = try Compiler.compile(expr: .makeList(expr), in: sheet.env, optimize: true)
+    return (Procedure(CSContext.topLevelName, code), [])
   }
 }
