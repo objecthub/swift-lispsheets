@@ -683,8 +683,9 @@ a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
   procedure, or a function written in place.
 - **Arguments.** The inspector has a list of columns. The procedure is called for each row with the
   values of these columns, by position. The names of its parameters do not matter, and the app
-  neither shows nor needs them. The user can add and remove columns, drag them into another order,
-  and choose another column for a position. This never changes the expression.
+  neither shows nor needs them. "Add Argument" is a menu of the columns that are not in the list
+  yet. The user can drag the columns into another order and remove them. This never changes the
+  expression.
 
 ```
 large-order?
@@ -712,9 +713,9 @@ large-order?
 - **Deleted columns.** Deleting a column that the view does not use has no effect on it. If the
   column is an argument of the invariant, its position is kept and marked as deleted, since the
   values after it would move to other positions otherwise. The invariant is then not applied: the
-  view shows all rows that meet the column filters, together with an error, until the user chooses
-  another column for this position, or removes it. The same applies if the expression refers to a
-  deleted cell. Undoing the deletion restores the view.
+  view shows all rows that meet the column filters, together with an error, until the user removes
+  it from the list, and adds another column if needed. The same applies if the expression refers to
+  a deleted cell. Undoing the deletion restores the view.
 - **Errors.** If the expression fails, or its value is not a procedure that accepts as many
   arguments as there are columns, the invariant is not applied, and the app shows the error. While
   the expression has a syntax error, the rows stay as they were. A row for which the procedure fails
@@ -727,8 +728,8 @@ large-order?
 **Column filters**
 
 - **Columns.** The definition of a view lists the columns that can be filtered. The user adds and
-  removes them there. Their order has no meaning, so they are shown in the order of the sheet. A new
-  column in the list shows all values. Removing one removes its filter.
+  removes them there. Their order has no meaning, so they are shown in the order of the sheet. The
+  list only shows which columns can be filtered, not how. Removing a column removes its filter.
 - **Funnels.** While a view is active, the listed columns, and only those, have a funnel in their
   name, filled if the filter leaves out something. There, the funnels stay in sight while the rows
   scroll, cover no content, and also work without a header. If the column is too narrow, only the
