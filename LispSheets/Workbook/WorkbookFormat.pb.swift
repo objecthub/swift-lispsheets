@@ -1800,7 +1800,7 @@ nonisolated struct ProtoTable: Sendable {
   fileprivate var _source: ProtoTableSource? = nil
 }
 
-/// A filtered view of a sheet
+/// A view of a sheet
 nonisolated struct ProtoView: Sendable {
   // SwiftProtobuf.Message conformance is added in an extension below. See the
   // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -1831,6 +1831,11 @@ nonisolated struct ProtoView: Sendable {
 
   /// In the order of the columns
   var filters: [ProtoView.Filter] = []
+
+  /// What is hidden in the view, instead of what is hidden in the sheet
+  var hiddenColumns: [ProtoIndexRange] = []
+
+  var hiddenRows: [ProtoIndexRange] = []
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4603,7 +4608,7 @@ nonisolated extension ProtoTable.Invariant: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension ProtoView: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".View"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}rows\0\u{3}row_invariant\0\u{1}filters\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}rows\0\u{3}row_invariant\0\u{1}filters\0\u{3}hidden_columns\0\u{3}hidden_rows\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4616,6 +4621,8 @@ nonisolated extension ProtoView: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
       case 3: try { try decoder.decodeSingularMessageField(value: &self._rows) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._rowInvariant) }()
       case 5: try { try decoder.decodeRepeatedMessageField(value: &self.filters) }()
+      case 6: try { try decoder.decodeRepeatedMessageField(value: &self.hiddenColumns) }()
+      case 7: try { try decoder.decodeRepeatedMessageField(value: &self.hiddenRows) }()
       default: break
       }
     }
@@ -4641,6 +4648,12 @@ nonisolated extension ProtoView: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     if !self.filters.isEmpty {
       try visitor.visitRepeatedMessageField(value: self.filters, fieldNumber: 5)
     }
+    if !self.hiddenColumns.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.hiddenColumns, fieldNumber: 6)
+    }
+    if !self.hiddenRows.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.hiddenRows, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4650,6 +4663,8 @@ nonisolated extension ProtoView: SwiftProtobuf.Message, SwiftProtobuf._MessageIm
     if lhs._rows != rhs._rows {return false}
     if lhs._rowInvariant != rhs._rowInvariant {return false}
     if lhs.filters != rhs.filters {return false}
+    if lhs.hiddenColumns != rhs.hiddenColumns {return false}
+    if lhs.hiddenRows != rhs.hiddenRows {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
