@@ -39,7 +39,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
-| [Sheet views](#sheet-views) | Implemented, except for formulas and programs |
+| [Sheet views](#sheet-views) | Implemented |
 | [Finding and replacing](#finding-and-replacing) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
@@ -642,7 +642,7 @@ pasting, so only the formulas that depend on them are computed again.
 
 ### Sheet views
 
-*This section is implemented, except for the part "Formulas and programs", which is a proposal.*
+*This section is implemented.*
 
 A sheet can have any number of views. A view has a name and defines which rows are shown: by a row
 invariant, which is an expression in CS or LispKit that evaluates to a procedure, as for
@@ -798,9 +798,16 @@ large-order?
 
 - **`filtered`** returns the values of a range in the rows that a view shows: `sum(filtered(E2:E36,
   "Large orders"))`. It names the view, so the result does not depend on which one is active, and
-  edited rows count as they are. It is always up to date. It fails if the row invariant is on and
-  one of its columns was deleted. If the view needs the formula itself, this is a circular
-  reference. Renaming a view changes its name in formulas, as for assets.
+  edited rows count as they are. Only the filters and the row invariant matter: the header does not
+  belong to the rows, and those that the user has hidden in the view do. Blank cells are part of the
+  result, so the values of two columns correspond, as `sum-if` needs it. It is always up to date.
+- **Errors.** `filtered` fails if the view does not exist, or if its row invariant cannot be
+  applied, e.g. because one of its columns was deleted. If the view needs the formula itself, this is
+  a circular reference. A formula beside the header can use the view, since finding the header needs
+  no results of formulas: they do not count as text.
+- **New names.** Renaming a view changes its name in formulas and row invariants, as for assets,
+  where it is an argument of `filtered` or `view-rows` for this sheet. The app lists the code of
+  programs that still contains the old name in quotes.
 - **Views of programs.** Like commands, views can be added by code, with a procedure as row
   invariant:
 
@@ -814,13 +821,15 @@ large-order?
 | --- | --- |
 | `(add-view! name columns proc [sheet])` | Adds or replaces a view of a program |
 | `(views [sheet])` | The names of all views of the sheet, in the order of the menu |
-| `(view-rows name [sheet])` | The indices of the rows that the view shows. A command can go through them |
+| `(view-rows name [sheet])` | The indices of the rows that the view shows. A command can go through them, and formulas can use them |
 | `(remove-view! name [sheet])` | Removes a view of a program. Returns `#f` if there is none with this name |
 
 - **Lifetime.** As for commands: these views are not saved, and Run Programs starts without any. In
   the menu, they are in a section of their own. The user can switch to them, but only the program
-  can change them, so they have no funnels. If the user has a view with the same name, adding one
-  fails.
+  can change them, so they have no funnels, and neither the sidebar nor the inspector shows them.
+  They have the hidden columns and rows of the sheet. If the user has a view with the same name,
+  adding one fails. A view stays active when the programs run again, if they add it again. Its
+  columns do not follow when others are inserted, like the ranges of change handlers.
 - **Commands** get all rows, as before: procedures that name a range, such as `range-clear!`, are
   about all of its cells.
 
@@ -866,7 +875,11 @@ state of the window. `GridGeometry` and the commands get the rows that the filte
 there. A `SheetSnapshot` has them in its layout, together with the hidden ones of the view.
 `VisibleRows` maps the rows of a selection to those that a command may change.
 
-**Still to do**, in a second pull request: `filtered`, and the procedures for programs.
+For `filtered` and `view-rows`, the rows of a view are the result of a formula that belongs to no
+cell of the sheet. `EngineSheet` computes it when code needs it, and keeps it until something changes
+that it has read, so any number of formulas can use a view. Dependencies and circular references work
+as for cells. `ProgramHooks` holds the views of programs, and `ViewReference` finds the names of views
+in formulas.
 
 Not part of this: views with their own order or styles, and views of tables in the inspector.
 
@@ -1373,6 +1386,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |
 | Buttons | `button`, `button-cell`: see [Buttons in sheets](#buttons-in-sheets) |
+| Views | `add-view!`, `views`, `view-rows`, `remove-view!`: see [Sheet views](#sheet-views) |
 | Commands | `add-command!` (a name for the menu and a procedure without arguments); procedures for listing and removing commands, and for change handlers: see below |
 
 The user alone sets up the structure of a workbook. Programs cannot add, rename or delete sheets, and

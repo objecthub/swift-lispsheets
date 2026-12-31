@@ -397,3 +397,42 @@ workbook:
 - The range does not follow when rows or columns are inserted or deleted.
 
 The rules for adding and removing commands also apply to handlers.
+
+## Views
+
+A program can add views to a sheet, with a procedure that is true for the rows that the view shows.
+They are in the menu for views, in a section of their own.
+
+```scheme
+(add-view! "Overdue" '("C" "F")
+  (lambda (due paid)
+    (and (not (eq? paid #t)) (date-time<? due (now)))))
+```
+
+| Procedure | Description |
+| --- | --- |
+| `(add-view! name columns procedure [sheet])` | Adds a view. _columns_ is a list of columns, whose values the _procedure_ gets for each row, by position. It replaces a view of a program with the same name. It is an error if the user has made one with this name |
+| `(views [sheet])` | The names of all views of the sheet, in the order of the menu |
+| `(view-rows name [sheet])` | A list of the rows that a view shows, counted from 0. It is an error if there is no such view, or if its row invariant cannot be applied |
+| `(remove-view! name [sheet])` | Removes a view of a program. Returns `#f` if there is none with this name |
+
+- Without _sheet_, or with `#f`, these procedures are about the current sheet. The initializer of the
+  workbook has none.
+- The rules for adding and removing commands also apply to views: they are not saved, and if a program
+  fails, they are as before.
+- The procedure must not change anything, as in the row invariant of other views. Rows for which it
+  fails are not shown.
+- `views` and `view-rows` are about the views of the user, too. The rows are those that meet the column
+  filters and the row invariant. The header does not belong to them, and rows that the user has
+  hidden do. It does not matter which view is active.
+- Other procedures are always about all rows. A command that should only change what a view shows goes
+  through its rows:
+
+```scheme
+(add-command! "Send reminders"
+  (lambda ()
+    (for-each (lambda (row) (cell-set! #f (cell-id (current-sheet) 6 row) #t))
+              (view-rows "Overdue"))))
+```
+
+- The columns do not follow when columns are inserted or deleted.
