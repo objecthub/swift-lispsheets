@@ -360,8 +360,6 @@ struct WorkbookView: View {
           ViewCapsule(model: self.model, sheet: sheet.id, isEditable: self.canChange) {
             self.editView()
           }
-          // Beside the numbers of the rows
-          .padding(.leading, 40)
         }
         #if os(macOS)
         .overlay(alignment: .bottomTrailing) {
@@ -573,8 +571,8 @@ struct WorkbookView: View {
   private var inspectorButtons: some View {
     let options = self.inspectorOptions
     let selected = options.count > 1 ? self.inspectorTab : options[0].value
-    return PillPicker(options: options, selected: self.showsInspector ? selected : nil,
-                      isWide: false) { tab in
+    return PillPicker(options: options,
+                      selected: self.showsInspector ? selected : nil) { tab in
       if options.count > 1 && tab != self.inspectorTab {
         self.commitText()
         self.inspectorTab = tab
@@ -1227,9 +1225,12 @@ struct WorkbookView: View {
           VStack(spacing: 0) {
             if hasTabs {
               HStack {
-                PillPicker(options: [.init(value: SheetInspectorTab.format, title: "Format"),
-                                     .init(value: .view, title: "View")],
-                           selected: self.inspectorTab) { self.inspectorTab = $0 }
+                Picker("Inspector", selection: self.$inspectorTab) {
+                  Text("Format").tag(SheetInspectorTab.format)
+                  Text("View").tag(SheetInspectorTab.view)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
                 // On an iPhone, the panel covers the toolbar
                 if self.isCompact {
                   Button("Done") {

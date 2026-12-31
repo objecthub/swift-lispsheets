@@ -94,50 +94,90 @@ struct ColumnFilterView: View {
     }
   }
 
-  var body: some View {
-    VStack(alignment: .leading, spacing: 10) {
-      PillPicker(options: [.init(value: false, title: "Values"),
-                           .init(value: true, title: "Condition")],
-                 selected: self.usesCondition) { usesCondition in
-        guard usesCondition != self.usesCondition else {
-          return
-        }
-        self.usesCondition = usesCondition
-        if usesCondition {
-          self.applyCondition()
-        } else if case .condition = self.filter {
-          self.set(.all)
-        }
+  private var tab: Binding<Bool> {
+    return Binding { self.usesCondition } set: { usesCondition in
+      guard usesCondition != self.usesCondition else {
+        return
       }
+      self.usesCondition = usesCondition
+      if usesCondition {
+        self.applyCondition()
+      } else if case .condition = self.filter {
+        self.set(.all)
+      }
+    }
+  }
+
+  var body: some View {
+    #if os(macOS)
+    TabView(selection: self.tab) {
+      Tab(value: false) {
+        self.page(self.values)
+      } label: {
+        Text("Values")
+      }
+      Tab(value: true) {
+        self.page(self.condition)
+      } label: {
+        Text("Condition")
+      }
+    }
+    .padding()
+    // The panel would jump if its size depended on the tab
+    .frame(width: 300, height: 400)
+    .task {
+      await self.findEntries()
+    }
+    #else
+    // A `TabView` would have its tabs at the bottom
+    VStack(spacing: 10) {
+      Picker("Filter by", selection: self.tab) {
+        Text("Values").tag(false)
+        Text("Condition").tag(true)
+      }
+      .pickerStyle(.segmented)
+      .labelsHidden()
+      if self.usesCondition {
+        self.page(self.condition)
+      } else {
+        self.page(self.values)
+      }
+    }
+    .padding()
+    .frame(minWidth: 300, minHeight: 380)
+    .presentationDetents([.medium, .large])
+    .task {
+      await self.findEntries()
+    }
+    #endif
+  }
+
+  private func page(_ content: some View) -> some View {
+    VStack(alignment: .leading, spacing: 10) {
       Text(verbatim: ColumnTitles(model: self.model, sheet: self.sheet).title(of: self.column))
         .font(.headline)
         .lineLimit(1)
-      if self.usesCondition {
-        self.condition
-      } else {
-        self.values
-      }
+      content
       if let error = self.error {
         Text(verbatim: error)
           .font(.caption)
           .foregroundStyle(.red)
       }
     }
-    .padding()
     #if os(macOS)
-    .frame(width: 280)
-    #else
-    .frame(minWidth: 300, maxHeight: .infinity, alignment: .top)
-    .presentationDetents([.medium, .large])
+    // Inside of the box that belongs to the tabs
+    .padding(10)
     #endif
-    .task {
-      do {
-        self.entries = try await self.model.filterEntries(ofColumn: self.column,
-                                                          sheet: self.sheet.id)
-      } catch {
-        self.entries = []
-        self.error = error.localizedDescription
-      }
+    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+  }
+
+  private func findEntries() async {
+    do {
+      self.entries = try await self.model.filterEntries(ofColumn: self.column,
+                                                        sheet: self.sheet.id)
+    } catch {
+      self.entries = []
+      self.error = error.localizedDescription
     }
   }
 
@@ -187,9 +227,6 @@ struct ColumnFilterView: View {
         }
         .padding(.trailing, 10)
       }
-      #if os(macOS)
-      .frame(height: 220)
-      #endif
       .overlay {
         if self.entries == nil {
           ProgressView()
@@ -263,7 +300,9 @@ struct ColumnFilterView: View {
 
   /// Uses the condition as soon as it makes sense.
   private func applyCondition() {
-    if let condition = FilterCondition(self.comparison, inputs: self.inputs) {
+    // A text field can set its text again when it disappears with its tab
+    if self.usesCondition,
+       let condition = FilterCondition(self.comparison, inputs: self.inputs) {
       self.set(.condition(condition),
                step: [AnyHashable("condition"), AnyHashable(self.column)])
     }

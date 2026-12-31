@@ -136,11 +136,13 @@ struct ViewCapsule: View {
           Button("Reapply") {
             self.model.reapplyView(ofSheet: self.sheet)
           }
+          .foregroundStyle(.tint)
           .help("Hide the edited rows that do not belong to the view")
         }
       }
       if hasButton {
         Button("Edit View…", action: self.edit)
+          .foregroundStyle(.tint)
       }
     }
     .font(.callout)

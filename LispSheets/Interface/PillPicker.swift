@@ -6,16 +6,15 @@
 import SwiftUI
 
 ///
-/// Options beside each other in a capsule. The highlight of the selected one slides to another when
-/// the user clicks it.
+/// Symbols beside each other in the capsule of a toolbar. The highlight of the selected one slides
+/// to another when the user clicks it.
 ///
 struct PillPicker<Value: Hashable>: View {
 
   struct Option: Identifiable {
     let value: Value
     let title: LocalizedStringKey
-    /// If there is a symbol, the title is only visible as a help text.
-    var systemImage: String? = nil
+    let systemImage: String
 
     var id: Value {
       return self.value
@@ -25,9 +24,6 @@ struct PillPicker<Value: Hashable>: View {
   let options: [Option]
   /// Nil if none is selected
   let selected: Value?
-  /// Does the picker use the whole width, on a background of its own? In a toolbar, the background
-  /// is that of the toolbar.
-  var isWide = true
   /// Called for each click, also on the selected option
   let select: (Value) -> Void
 
@@ -40,45 +36,28 @@ struct PillPicker<Value: Hashable>: View {
         Button {
           self.select(option.value)
         } label: {
-          self.label(of: option)
-            .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
+          Label(option.title, systemImage: option.systemImage)
+            .labelStyle(.iconOnly)
+            // As large as the symbols of the other buttons in a toolbar
+            .imageScale(.large)
             .padding(.horizontal, 10)
-            .frame(maxWidth: self.isWide ? .infinity : nil, minHeight: self.isWide ? 24 : 28)
+            .frame(minHeight: 28)
             .background {
               if isSelected {
                 Capsule()
-                  .fill(.tint.opacity(0.2))
+                  .fill(.gray.opacity(0.25))
                   .matchedGeometryEffect(id: "selection", in: self.namespace)
               }
             }
             .contentShape(.capsule)
         }
         .buttonStyle(.plain)
+        .help(option.title)
         .accessibilityAddTraits(isSelected ? .isSelected : [])
       }
     }
-    // In a toolbar, the highlight is as far away from the ends of the capsule as from its top
-    .padding(self.isWide ? .all : .horizontal, self.isWide ? 2 : 4)
-    .background {
-      if self.isWide {
-        Capsule()
-          .fill(.quaternary)
-      }
-    }
+    // The highlight is as far away from the ends of the capsule as from its top
+    .padding(.horizontal, 4)
     .animation(.snappy(duration: 0.25), value: self.selected)
-  }
-
-  @ViewBuilder
-  private func label(of option: Option) -> some View {
-    if let systemImage = option.systemImage {
-      Label(option.title, systemImage: systemImage)
-        .labelStyle(.iconOnly)
-        // As large as the symbols of the other buttons in a toolbar
-        .imageScale(.large)
-        .help(option.title)
-    } else {
-      Text(option.title)
-        .lineLimit(1)
-    }
   }
 }
