@@ -645,9 +645,9 @@ pasting, so only the formulas that depend on them are computed again.
 *This section is a proposal. Nothing of it is implemented yet.*
 
 A sheet can have any number of filtered views. A view has a name and defines which rows are shown:
-by an invariant, which is a function in CS or LispKit as for [tables](#tables), by filters on
-columns, or by both. It does not move or change any cell. There is a
-[mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
+by an invariant, which is an expression in CS or LispKit that evaluates to a procedure, as for
+[tables](#tables), by filters on columns, or by both. It does not move or change any cell. There is
+a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
 
 **Managing views**
 
@@ -678,43 +678,48 @@ columns, or by both. It does not move or change any cell. There is a
 
 **Invariant**
 
-- **Arguments.** The inspector lists the columns whose values the function gets, in this order. The
-  user can add and remove columns, drag them into another order, and choose another column for an
-  argument, which keeps its place. The names of the parameters are free and do not depend on the
-  header. The inspector shows them next to the columns, so that the user sees which value each
-  parameter gets.
-- **Changing the arguments** does not change the function, except for the start of a new one: the
-  app writes its parameters, with the names from the header, and keeps them up to date until the
-  user edits the function. If the numbers of parameters and columns differ, this is an error.
+- **Expression.** The invariant is any expression whose value is a procedure. It can be the name of
+  a procedure that is defined elsewhere, e.g. in the initializer of the sheet, a call that returns a
+  procedure, or a function written in place.
+- **Arguments.** The inspector has a list of columns. The procedure is called for each row with the
+  values of these columns, by position. The names of its parameters do not matter, and the app
+  neither shows nor needs them. The user can add and remove columns, drag them into another order,
+  and choose another column for a position. This never changes the expression.
 
 ```
+large-order?
+at-least(G1)
 (region, amount) => region != "South" and amount >= G1
 ```
 
 ```scheme
+large-order?
+(at-least G1)
 (lambda (region amount)
   (and (not (equal? region "South")) (>= amount G1)))
 ```
 
 - **What it can use.** Everything that formulas of the sheet can use: definitions of the
   initializers and libraries, functions such as `count-if`, other cells, sheets and tables. So a
-  view can depend on a cell in which the user types a limit, or call `is-overdue?` from the
-  workbook's initializer. A blank cell has the same value as in a formula, so `??` can give it a
-  default. The function cannot change anything.
+  view can depend on a cell in which the user types a limit, or use `is-overdue?` from the
+  workbook's initializer. If a definition changes, the view follows. A blank cell has the same value
+  as in a formula, so `??` can give it a default. The invariant cannot change anything.
 - **Moved and inserted columns** change nothing in what a view shows. A view remembers the columns
-  themselves, not their letters or positions: if "Region" moves from B to D, the function still gets
-  its values as the first argument. References to cells in the function are adjusted as in formulas,
-  e.g. `G1` becomes `H1`. As everywhere, this does not apply to references in the code of
+  themselves, not their letters or positions: if "Region" moves from B to D, the procedure still
+  gets its values as the first argument. References to cells in the expression are adjusted as in
+  formulas, e.g. `G1` becomes `H1`. As everywhere, this does not apply to references in the code of
   initializers and libraries.
 - **Deleted columns.** Deleting a column that the view does not use has no effect on it. If the
-  function gets the column, its argument is kept and marked as deleted, since leaving it out would
-  give the other parameters wrong values. The invariant is then not applied: the view shows all rows
-  that meet the column filters, together with an error, until the user chooses another column for
-  the argument in the list, or removes it and changes the function. The same applies if the function
-  refers to a deleted cell. Undoing the deletion restores the view.
-- **Errors.** A row for which the function fails is not shown, as it is not valid in a table. The
-  app says how many there are, and shows the first error with its row. While the function has a
-  syntax error, the rows stay as they were.
+  column is an argument of the invariant, its position is kept and marked as deleted, since the
+  values after it would move to other positions otherwise. The invariant is then not applied: the
+  view shows all rows that meet the column filters, together with an error, until the user chooses
+  another column for this position, or removes it. The same applies if the expression refers to a
+  deleted cell. Undoing the deletion restores the view.
+- **Errors.** If the expression fails, or its value is not a procedure that accepts as many
+  arguments as there are columns, the invariant is not applied, and the app shows the error. While
+  the expression has a syntax error, the rows stay as they were. A row for which the procedure fails
+  is not shown, as it is not valid in a table. The app says how many there are, and shows the first
+  error with its row.
 - **Trust.** The invariants are part of the code that the user is asked to trust. Before, a view
   with an invariant cannot be selected. Views with only column filters can, unless they need
   formulas that were not computed.
@@ -808,8 +813,8 @@ struct SheetView: Identifiable, Hashable, Sendable {
 }
 
 struct RowInvariant: Hashable, Sendable {
-  var columns: [Int?]                      // the arguments; nil if the column was deleted
-  var predicate: String
+  var columns: [Int?]                      // the arguments; by position, nil if deleted
+  var predicate: String                    // an expression whose value is a procedure
   var syntax: CSSyntax
 }
 
