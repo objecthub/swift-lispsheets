@@ -185,7 +185,7 @@ struct SidebarView: View {
   @ViewBuilder
   private func rows(for sheet: Sheet) -> some View {
     let isExpanded = !self.collapsedIDs.contains(sheet.id)
-    self.row(.sheet(sheet.id), sheet.name, systemImage: "tablecells", isExpanded: isExpanded) {
+    self.row(.sheet(sheet.id), sheet.name, systemImage: "tablecells.fill", isExpanded: isExpanded) {
       self.setExpanded(sheet.id, !isExpanded)
     } status: {
       EmptyView()
@@ -214,7 +214,7 @@ struct SidebarView: View {
       }
       ForEach(sheet.tables) { table in
         self.row(.table(table.id, sheet.id), table.name,
-                 systemImage: "tablecells.badge.ellipsis", depth: 1) {
+                 systemImage: "tablecells", depth: 1) {
           TableStatus(model: self.model, table: table.id)
         }
         .contextMenu {

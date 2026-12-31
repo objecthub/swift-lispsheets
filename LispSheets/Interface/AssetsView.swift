@@ -1122,7 +1122,7 @@ struct AssetIcon: View {
     } else if EngineWorkbook.syntax(ofAsset: node.name) != nil {
       return "ellipsis.curlybraces"
     } else if TableReader.source(forAsset: node.name) != nil {
-      return "tablecells"
+      return "tablecells.fill"
     }
     return "doc"
   }

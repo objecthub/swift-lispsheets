@@ -60,7 +60,7 @@ struct TablesView: View {
           .id(table.id)
       } else {
         ContentUnavailableView {
-          Label("No Tables", systemImage: "tablecells")
+          Label("No Tables", systemImage: "tablecells.fill")
         } description: {
           Text("A table holds records from a file, from cells of the sheet, or from a program.")
         } actions: {

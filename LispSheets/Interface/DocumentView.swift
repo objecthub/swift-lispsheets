@@ -229,7 +229,7 @@ struct WorkbookView: View {
         self.commandMenu
         self.toggle("Format", systemImage: "paintbrush", .format)
           .help("Show or hide the format of the selected cells")
-        self.toggle("Tables", systemImage: "tablecells.badge.ellipsis", .tables)
+        self.toggle("Tables", systemImage: "tablecells", .tables)
           .help("Show or hide the tables of the sheet")
         self.toggle("Assets", systemImage: "folder", .assets)
           .help("Show or hide the files that belong to the workbook")
@@ -359,7 +359,7 @@ struct WorkbookView: View {
         #endif
       self.message(sheet)
     } else {
-      ContentUnavailableView("No Sheets", systemImage: "tablecells",
+      ContentUnavailableView("No Sheets", systemImage: "tablecells.fill",
                              description: Text("Add a sheet to enter data."))
     }
     Divider()
@@ -526,7 +526,7 @@ struct WorkbookView: View {
               // The material of the inspector is visible instead
               .scrollContentBackground(.hidden)
           } else {
-            ContentUnavailableView("No Sheets", systemImage: "tablecells")
+            ContentUnavailableView("No Sheets", systemImage: "tablecells.fill")
           }
       }
     }
@@ -1041,7 +1041,7 @@ struct WorkbookView: View {
           .id(sheet.id)
           .disabled(self.isTypingFormula)
         } else {
-          ContentUnavailableView("No Sheets", systemImage: "tablecells")
+          ContentUnavailableView("No Sheets", systemImage: "tablecells.fill")
         }
       case .assets:
         AssetsView(model: self.model, isEditable: self.isEditable, selectedID: self.$assetID,
@@ -1068,7 +1068,7 @@ struct WorkbookView: View {
             self.panel = nil
           })
         } else {
-          ContentUnavailableView("No Sheets", systemImage: "tablecells")
+          ContentUnavailableView("No Sheets", systemImage: "tablecells.fill")
         }
       case nil:
         EmptyView()
