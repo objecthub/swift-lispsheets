@@ -313,8 +313,8 @@ nonisolated extension TableLoader {
     }
     if let invariant = definition.activeInvariant, !(job?.isCancelled ?? false) {
       do {
-        if let name = invariant.deletedColumn {
-          throw TableError("The column “\(name)” was deleted. Remove it from the arguments.")
+        if let error = definition.definitionError {
+          throw TableError(error)
         } else if !runsCode {
           throw TableError("The row invariant is not applied until you trust the workbook.")
         }

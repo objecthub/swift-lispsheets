@@ -335,6 +335,9 @@ final class WorkbookModel {
   /// Counts the changes of `states`
   @ObservationIgnored private(set) var stateVersion = 0
 
+  /// The errors of views that were active before, with the definitions that had them
+  private var lastViewErrors: [ViewID: (view: SheetView, message: String)] = [:]
+
   /// The active views of the sheets. A sheet that has none shows all rows.
   private(set) var activeViews: [SheetID: ActiveView] = [:] {
     didSet {
@@ -2623,10 +2626,29 @@ final class WorkbookModel {
     return self.activeViews[id].flatMap { self.workbook[sheet: id]?.view($0.id) }
   }
 
+  /// Returns why a view does not work as defined; nil if it does. Whether the expression of a view
+  /// fails is only known after it was active.
+  func error(of id: ViewID, ofSheet sheet: SheetID) -> String? {
+    guard let view = self.workbook[sheet: sheet]?.view(id) else {
+      return nil
+    }
+    if let error = view.definitionError {
+      return error
+    } else if let state = self.activeViews[sheet].flatMap({ $0.id == id ? $0.state : nil }),
+              state.error != nil || !state.isPending {
+      return state.error
+    }
+    return self.lastViewErrors[id].flatMap { $0.view == view ? $0.message : nil }
+  }
+
   /// Shows a sheet through one of its views, or all rows if `view` is nil. This is not a change of
   /// the document. The rows of the last view stay until the new ones are found.
   func showView(_ view: ViewID?, ofSheet id: SheetID) throws {
     let old = self.activeViews[id]
+    if let old, old.id != view, !old.state.isPending,
+       let definition = self.activeView(ofSheet: id) {
+      self.lastViewErrors[old.id] = old.state.error.map { (definition, $0) }
+    }
     guard let view else {
       if old != nil {
         self.activeViews[id] = nil
