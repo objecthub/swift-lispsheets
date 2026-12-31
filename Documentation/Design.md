@@ -651,26 +651,32 @@ columns, or by both. It does not move or change any cell. There is a
 
 **Managing views**
 
+- **Sidebar.** On the Mac, views are subcomponents of their sheet, like the initializer and the
+  tables, and are listed below them. There, they are created, renamed, duplicated, deleted and put
+  in order. Selecting a view shows the sheet through it, selecting the sheet shows all rows. A
+  symbol marks views with an error.
 - **Menu.** To the right of the button "+" for new sheets, a menu shows the name of the active view,
-  or "All Rows". It lists the views of the sheet to switch between them, and has "New View", and
-  "Edit", "Duplicate" and "Delete" for the active one. On iPhone and iPad, it is at the same place.
+  or "All Rows", and lists the views of the sheet to switch between them. It also works when the
+  sidebar is hidden. On iPhone and iPad, which have no sidebar, it also has the commands to manage
+  views.
 - **All Rows** is always there and cannot be changed. Each sheet starts with it when the workbook
   opens. Which view is active is not part of the document, like the selected sheet, so switching is
   not an undo step.
 - **Changes** of views are saved with the sheet. Creating, changing and deleting a view is one undo
   step each. Deleting the active view shows all rows. Duplicating a sheet copies its views.
-- **Editing.** "Edit View…" opens a panel with the name, the invariant, and a list of the column
-  filters. The grid follows while the user types. All changes until the panel is closed are one undo
-  step. "New View" creates a view that still shows all rows, and opens the panel.
+- **Editing.** On the Mac, the inspector shows the definition of the selected view: its name, the
+  invariant and the columns with filters. After a click into the cells, it shows their format again,
+  and "Edit View…" or selecting the view brings the definition back. On iPhone and iPad, "Edit
+  View…" opens it as a panel. The grid follows while the user types. A new view shows all rows.
 - **Rows.** A view is about the rows below the header, found as for sorting: frozen rows stay, and
-  the last row is the last one with content. The panel can restrict it to certain rows, e.g. to
+  the last row is the last one with content. The definition can restrict it to certain rows, e.g. to
   leave out a row with totals below.
 
 **Invariant**
 
 - **Arguments.** The user chooses the columns whose values the function gets, in this order. So the
-  names of its parameters are free, and it still works when columns are moved. The panel starts the
-  function with the names from the header.
+  names of its parameters are free and do not depend on the header. The app starts the function with
+  the names from there.
 
 ```
 (region, amount) => region != "South" and amount >= G1
@@ -686,8 +692,17 @@ columns, or by both. It does not move or change any cell. There is a
   view can depend on a cell in which the user types a limit, or call `is-overdue?` from the
   workbook's initializer. A blank cell has the same value as in a formula, so `??` can give it a
   default. The function cannot change anything.
-- **Moved cells.** The chosen columns follow when columns are inserted, deleted or moved, and so do
-  references to cells in the function, as in formulas.
+- **Moved and inserted columns** change nothing in what a view shows. A view remembers the columns
+  themselves, not their letters or positions: if "Region" moves from B to D, the function still gets
+  its values as the first argument. References to cells in the function are adjusted as in formulas,
+  e.g. `G1` becomes `H1`. As everywhere, this does not apply to references in the code of
+  initializers and libraries.
+- **Deleted columns.** Deleting a column that the view does not use has no effect on it. If the
+  function gets the column, its argument is kept and marked as deleted, since leaving it out would
+  give the other parameters wrong values. The invariant is then not applied: the view shows all rows
+  that meet the column filters, together with an error, until the user chooses another column for
+  the argument, or removes it and changes the function. The same applies if the function refers to a
+  deleted cell. Undoing the deletion restores the view.
 - **Errors.** A row for which the function fails is not shown, as it is not valid in a table. The
   app says how many there are, and shows the first error with its row. While the function has a
   syntax error, the rows stay as they were.
@@ -697,10 +712,16 @@ columns, or by both. It does not move or change any cell. There is a
 
 **Column filters**
 
-- **Funnels.** While a view is active, each column with content has a funnel in its name, filled if
-  the column has a filter. There, the funnels stay in sight while the rows scroll, cover no content,
-  and also work without a header. If the column is too narrow, only a filled funnel is shown,
-  instead of the letter. A click opens the panel of the column.
+- **Columns.** The definition of a view lists the columns that can be filtered. The user adds and
+  removes them there. Their order has no meaning, so they are shown in the order of the sheet. A new
+  column in the list shows all values. Removing one removes its filter.
+- **Funnels.** While a view is active, the listed columns, and only those, have a funnel in their
+  name, filled if the filter leaves out something. There, the funnels stay in sight while the rows
+  scroll, cover no content, and also work without a header. If the column is too narrow, only the
+  funnel is shown, instead of the letter. A click opens the panel of the column.
+- **Changed columns.** The filters follow when columns are moved or others are inserted. Inserted
+  columns are not in the list. Deleting a listed column removes it from the list together with its
+  filter, and the rest of the view still applies.
 - **Panel.** It has either a list of the values with checkboxes, their numbers of rows and a search
   field, or one condition. For numbers and dates: equal, not equal, greater, less, between. For
   text: is, is not, contains, does not contain, starts with, ends with. For all: is blank, is not
@@ -712,7 +733,7 @@ columns, or by both. It does not move or change any cell. There is a
   and at most 1,000 entries. If the user unchecks some, values that appear later are shown. If the
   user starts with "None", they are hidden.
 - **Menu of the cells.** The submenu "Filter" has "Show Only “North”", "Hide “North”" and "Filter by
-  Column B…". With "All Rows", the first two create a new view.
+  Column B…". These add the column to the list if needed. With "All Rows", they create a new view.
 - **Combination.** A row is shown if it meets all column filters and the invariant is true.
 
 **While a view is active**
@@ -733,8 +754,7 @@ columns, or by both. It does not move or change any cell. There is a
 - **Finding** leaves out the other rows, but the bar shows the number of matches in them.
 - **Hidden rows** and frozen ones belong to the sheet and are the same in all views. A row is
   visible if neither the user nor the view hides it. Hiding a row in a view hides it in all of them.
-- **Inserted rows** count as edited ones, so they stay visible. When a column with a filter is
-  deleted, its filter is, too. If the invariant uses the column, the app shows this as an error.
+- **Inserted rows** count as edited ones, so they stay visible.
 - **Merged cells.** All rows of a merged cell have its value in this column.
 - **Change handlers** are not called when views change.
 
@@ -742,8 +762,9 @@ columns, or by both. It does not move or change any cell. There is a
 
 - **`filtered`** returns the values of a range in the rows that a view shows: `sum(filtered(E2:E36,
   "Large orders"))`. It names the view, so the result does not depend on which one is active, and
-  edited rows count as they are. It is always up to date. If the view needs the formula itself, this
-  is a circular reference. Renaming a view changes its name in formulas, as for assets.
+  edited rows count as they are. It is always up to date. It fails if a column of the invariant was
+  deleted. If the view needs the formula itself, this is a circular reference. Renaming a view
+  changes its name in formulas, as for assets.
 - **Views of programs.** Like commands, views can be added by code, with a procedure as invariant:
 
 ```scheme
@@ -774,18 +795,18 @@ struct SheetView: Identifiable, Hashable, Sendable {
   var name: String                         // unique in its sheet
   var rows: ClosedRange<Int>?              // nil for all below the header
   var invariant: RowInvariant?
-  var filters: [Int: ColumnFilter]         // by column
+  var filters: [Int: ColumnFilter]         // by column, which are the ones with a funnel
 }
 
 struct RowInvariant: Hashable, Sendable {
-  var columns: [Int]                       // whose values the predicate receives
+  var columns: [Int?]                      // the arguments; nil if the column was deleted
   var predicate: String
   var syntax: CSSyntax
 }
 
 enum ColumnFilter: Hashable, Sendable {
   case only(Set<FilterValue>)              // new values are hidden
-  case except(Set<FilterValue>)            // new values are shown
+  case except(Set<FilterValue>)            // new values are shown; empty for all
   case condition(FilterCondition)
 }
 ```
@@ -803,8 +824,8 @@ that a command may change.
    invariants and column filters, with tests.
 2. Commands that only change visible rows: copying, pasting, filling, clearing, formatting,
    deleting.
-3. The menu of the views, the panel with the invariant, funnels and capsule on macOS, then on iPhone
-   and iPad.
+3. Views in the sidebar and inspector, the menu, funnels and capsule on macOS, then the menu and
+   panels on iPhone and iPad.
 4. In a second pull request: `filtered`, and the procedures for programs.
 
 Not part of this: views with their own order, hidden columns or styles, and views of tables in the
