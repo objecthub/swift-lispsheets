@@ -97,10 +97,13 @@ struct ViewCapsule: View {
   var body: some View {
     if let active = self.model.activeViews[self.sheet],
        let rows = self.model.rowCounts(ofSheet: self.sheet) {
-      // On an iPhone, there may be no space for the button, which is in the menu for views, too
+      // On an iPhone, there may be no space for the button, which is in the menu for views, too,
+      // and for all texts
       ViewThatFits(in: .horizontal) {
         self.content(active, rows, hasButton: self.isEditable)
         self.content(active, rows, hasButton: false)
+        self.content(active, rows, hasButton: false, isCompact: true)
+          .labelStyle(.iconOnly)
       }
       .buttonStyle(.borderless)
       .padding(.horizontal, 14)
@@ -112,7 +115,8 @@ struct ViewCapsule: View {
 
   private func content(_ active: WorkbookModel.ActiveView,
                        _ rows: (shown: Int, total: Int),
-                       hasButton: Bool) -> some View {
+                       hasButton: Bool,
+                       isCompact: Bool = false) -> some View {
     HStack(spacing: 12) {
       Text("\(rows.shown) of \(rows.total) rows")
         .monospacedDigit()
@@ -125,8 +129,10 @@ struct ViewCapsule: View {
       }
       if active.keptCount > 0 {
         HStack(spacing: 6) {
-          Text("\(active.keptCount) edited")
-            .foregroundStyle(.secondary)
+          if !isCompact {
+            Text("\(active.keptCount) edited")
+              .foregroundStyle(.secondary)
+          }
           Button("Reapply") {
             self.model.reapplyView(ofSheet: self.sheet)
           }
