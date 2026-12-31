@@ -340,12 +340,14 @@ nonisolated extension SheetView {
       return
     }
     self.filters = change.moved(self.filters)
-    self.rowInvariant?.columns = self.rowInvariant?.columns.map { argument in
-      guard case .column(let column) = argument else {
-        return argument
+    if let columns = self.rowInvariant?.columns {
+      self.rowInvariant?.columns = columns.map { argument in
+        guard case .column(let column) = argument else {
+          return argument
+        }
+        return change.adjusted(column).map { .column($0) } ?? .deleted(name(column))
       }
-      return change.adjusted(column).map { .column($0) } ?? .deleted(name(column))
-    } ?? []
+    }
   }
 
   /// Follows moved rows and columns.
@@ -355,12 +357,14 @@ nonisolated extension SheetView {
       return
     }
     self.filters = move.moved(self.filters)
-    self.rowInvariant?.columns = self.rowInvariant?.columns.map { argument in
-      if case .column(let column) = argument {
-        return .column(move.moved(column))
+    if let columns = self.rowInvariant?.columns {
+      self.rowInvariant?.columns = columns.map { argument in
+        if case .column(let column) = argument {
+          return .column(move.moved(column))
+        }
+        return argument
       }
-      return argument
-    } ?? []
+    }
   }
 }
 
