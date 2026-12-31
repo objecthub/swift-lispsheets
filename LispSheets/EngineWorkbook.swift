@@ -77,7 +77,8 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   private let hooksEnvironment: Environment
 
   /// Does the running program belong to the workbook or to a sheet? Nil if no program is running
-  /// that can add commands, change handlers and views, i.e. an initializer or a program that may write.
+  /// that can add commands, change handlers and views, i.e. an initializer or a program that may
+  /// write.
   private var scope: ProgramScope? = nil
 
   nonisolated enum ProgramScope {
