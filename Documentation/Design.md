@@ -657,26 +657,35 @@ columns, or by both. It does not move or change any cell. There is a
   symbol marks views with an error.
 - **Menu.** To the right of the button "+" for new sheets, a menu shows the name of the active view,
   or "All Rows", and lists the views of the sheet to switch between them. It also works when the
-  sidebar is hidden. On iPhone and iPad, which have no sidebar, it also has the commands to manage
-  views.
+  sidebar is hidden. On iPhone and iPad, which have no sidebar, it also has the commands to create,
+  edit, duplicate and delete views.
 - **All Rows** is always there and cannot be changed. Each sheet starts with it when the workbook
   opens. Which view is active is not part of the document, like the selected sheet, so switching is
   not an undo step.
 - **Changes** of views are saved with the sheet. Creating, changing and deleting a view is one undo
   step each. Deleting the active view shows all rows. Duplicating a sheet copies its views.
-- **Editing.** On the Mac, the inspector shows the definition of the selected view: its name, the
-  invariant and the columns with filters. After a click into the cells, it shows their format again,
-  and "Edit View…" or selecting the view brings the definition back. On iPhone and iPad, "Edit
-  View…" opens it as a panel. The grid follows while the user types. A new view shows all rows.
+- **Inspector.** While a view is active, the inspector has two tabs, chosen by a segmented control
+  in the toolbar above it: "Format" for the selected cells, as without a view, and "View" for the
+  definition of the view, with its name, the invariant and the columns with filters. Selecting a
+  view in the sidebar and "Edit View…" show the tab "View". Otherwise, the inspector keeps the tab
+  that the user has chosen, also after a click into the cells. With "All Rows", there is only the
+  format, and no control.
+- **Editing.** The grid follows while the user types. A new view shows all rows. On iPhone and iPad,
+  the panel for the format has the same two tabs.
 - **Rows.** A view is about the rows below the header, found as for sorting: frozen rows stay, and
   the last row is the last one with content. The definition can restrict it to certain rows, e.g. to
   leave out a row with totals below.
 
 **Invariant**
 
-- **Arguments.** The user chooses the columns whose values the function gets, in this order. So the
-  names of its parameters are free and do not depend on the header. The app starts the function with
-  the names from there.
+- **Arguments.** The inspector lists the columns whose values the function gets, in this order. The
+  user can add and remove columns, drag them into another order, and choose another column for an
+  argument, which keeps its place. The names of the parameters are free and do not depend on the
+  header. The inspector shows them next to the columns, so that the user sees which value each
+  parameter gets.
+- **Changing the arguments** does not change the function, except for the start of a new one: the
+  app writes its parameters, with the names from the header, and keeps them up to date until the
+  user edits the function. If the numbers of parameters and columns differ, this is an error.
 
 ```
 (region, amount) => region != "South" and amount >= G1
@@ -701,8 +710,8 @@ columns, or by both. It does not move or change any cell. There is a
   function gets the column, its argument is kept and marked as deleted, since leaving it out would
   give the other parameters wrong values. The invariant is then not applied: the view shows all rows
   that meet the column filters, together with an error, until the user chooses another column for
-  the argument, or removes it and changes the function. The same applies if the function refers to a
-  deleted cell. Undoing the deletion restores the view.
+  the argument in the list, or removes it and changes the function. The same applies if the function
+  refers to a deleted cell. Undoing the deletion restores the view.
 - **Errors.** A row for which the function fails is not shown, as it is not valid in a table. The
   app says how many there are, and shows the first error with its row. While the function has a
   syntax error, the rows stay as they were.
@@ -824,8 +833,8 @@ that a command may change.
    invariants and column filters, with tests.
 2. Commands that only change visible rows: copying, pasting, filling, clearing, formatting,
    deleting.
-3. Views in the sidebar and inspector, the menu, funnels and capsule on macOS, then the menu and
-   panels on iPhone and iPad.
+3. Views in the sidebar, the tabs of the inspector, the menu, funnels and capsule on macOS, then the
+   menu and the panel on iPhone and iPad.
 4. In a second pull request: `filtered`, and the procedures for programs.
 
 Not part of this: views with their own order, hidden columns or styles, and views of tables in the
