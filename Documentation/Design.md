@@ -645,7 +645,7 @@ pasting, so only the formulas that depend on them are computed again.
 *This section is a proposal. Nothing of it is implemented yet.*
 
 A sheet can have any number of filtered views. A view has a name and defines which rows are shown:
-by an invariant, which is an expression in CS or LispKit that evaluates to a procedure, as for
+by a row invariant, which is an expression in CS or LispKit that evaluates to a procedure, as for
 [tables](#tables), by filters on columns, or by both. It does not move or change any cell. There is
 a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
 
@@ -666,24 +666,25 @@ a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
   step each. Deleting the active view shows all rows. Duplicating a sheet copies its views.
 - **Inspector.** While a view is active, the inspector has two tabs, chosen by a segmented control
   in the toolbar above it: "Format" for the selected cells, as without a view, and "View" for the
-  definition of the view, with its name, the columns with filters and the invariant, in this order.
-  Selecting a view in the sidebar and "Edit View…" show the tab "View". Otherwise, the inspector
-  keeps the tab that the user has chosen, also after a click into the cells. With "All Rows", there
-  is only the format, and no control.
+  definition of the view, with its name, the columns with filters and the row invariant, in this
+  order. Selecting a view in the sidebar and "Edit View…" show the tab "View". Otherwise, the
+  inspector keeps the tab that the user has chosen, also after a click into the cells. With "All
+  Rows", there is only the format, and no control.
 - **Editing.** The grid follows while the user types. A new view shows all rows. On iPhone and iPad,
   the panel for the format has the same two tabs.
 - **Rows.** A view is about the rows below the header, found as for sorting: frozen rows stay, and
   the last row is the last one with content. The definition can restrict it to certain rows, e.g. to
   leave out a row with totals below.
 
-**Invariant**
+**Row invariant**
 
-- **Expression.** The invariant is any expression whose value is a procedure. It can be the name of
-  a procedure that is defined elsewhere, e.g. in the initializer of the sheet, a call that returns a
-  procedure, or a function written in place.
-- **Switch.** A switch next to the heading "Invariant" in the inspector turns it on and off. While
-  it is off, all rows that meet the column filters are shown, and the inspector hides the settings
-  of the invariant, but keeps them. In a new view, it is off. An empty expression has no effect.
+- **Expression.** The row invariant is any expression whose value is a procedure. It can be the name
+  of a procedure that is defined elsewhere, e.g. in the initializer of the sheet, a call that
+  returns a procedure, or a function written in place.
+- **Switch.** A switch next to the heading "Row invariant" in the inspector turns it on and off.
+  While it is off, all rows that meet the column filters are shown, and the inspector hides the
+  settings of the row invariant, but keeps them. In a new view, it is off. An empty expression has
+  no effect.
 - **Arguments.** The inspector has a list of columns. The procedure is called for each row with the
   values of these columns, by position. The names of its parameters do not matter, and the app
   neither shows nor needs them. "Add Argument" is a menu of the columns that are not in the list
@@ -709,25 +710,25 @@ large-order?
   initializers and libraries, functions such as `count-if`, other cells, sheets and tables. So a
   view can depend on a cell in which the user types a limit, or use `is-overdue?` from the
   workbook's initializer. If a definition changes, the view follows. A blank cell has the same value
-  as in a formula, so `??` can give it a default. The invariant cannot change anything.
+  as in a formula, so `??` can give it a default. The row invariant cannot change anything.
 - **Moved and inserted columns** change nothing in what a view shows. A view remembers the columns
   themselves, not their letters or positions: if "Region" moves from B to D, the procedure still
   gets its values as the first argument. References to cells in the expression are adjusted as in
   formulas, e.g. `G1` becomes `H1`. As everywhere, this does not apply to references in the code of
   initializers and libraries.
 - **Deleted columns.** Deleting a column that the view does not use has no effect on it. If the
-  column is an argument of the invariant, its position is kept and marked as deleted, since the
-  values after it would move to other positions otherwise. The invariant is then not applied: the
-  view shows all rows that meet the column filters, together with an error, until the user removes
-  it from the list, and adds another column if needed. The same applies if the expression refers to
-  a deleted cell. Undoing the deletion restores the view.
+  column is an argument of the row invariant, its position is kept and marked as deleted, since the
+  values after it would move to other positions otherwise. The row invariant is then not applied:
+  the view shows all rows that meet the column filters, together with an error, until the user
+  removes it from the list, and adds another column if needed. The same applies if the expression
+  refers to a deleted cell. Undoing the deletion restores the view.
 - **Errors.** If the expression fails, or its value is not a procedure that accepts as many
-  arguments as there are columns, the invariant is not applied, and the app shows the error. While
-  the expression has a syntax error, the rows stay as they were. A row for which the procedure fails
-  is not shown, as it is not valid in a table. The app says how many there are, and shows the first
-  error with its row.
-- **Trust.** The invariants are part of the code that the user is asked to trust. Before, a view
-  with an invariant cannot be selected. Views with only column filters can, unless they need
+  arguments as there are columns, the row invariant is not applied, and the app shows the error.
+  While the expression has a syntax error, the rows stay as they were. A row for which the procedure
+  fails is not shown, as it is not valid in a table. The app says how many there are, and shows the
+  first error with its row.
+- **Trust.** Row invariants are part of the code that the user is asked to trust. Before, a view
+  with a row invariant cannot be selected. Views with only column filters can, unless they need
   formulas that were not computed.
 
 **Column filters**
@@ -745,7 +746,7 @@ large-order?
 - **Panel.** It has either a list of the values with checkboxes, their numbers of rows and a search
   field, or one condition. For numbers and dates: equal, not equal, greater, less, between. For
   text: is, is not, contains, does not contain, starts with, ends with. For all: is blank, is not
-  blank. Values of another type do not meet a comparison. Everything else is a case for the
+  blank. Values of another type do not meet a comparison. Everything else is a case for the row
   invariant.
 - **List of values.** It is in the order of sorting, and as there, upper and lower case make no
   difference. Dates are grouped by day. Blank cells, errors, and values without an order, such as
@@ -754,7 +755,7 @@ large-order?
   user starts with "None", they are hidden.
 - **Menu of the cells.** The submenu "Filter" has "Show Only “North”", "Hide “North”" and "Filter by
   Column B…". These add the column to the list if needed. With "All Rows", they create a new view.
-- **Combination.** A row is shown if it meets all column filters and the invariant is true.
+- **Combination.** A row is shown if it meets all column filters and the row invariant is true.
 
 **While a view is active**
 
@@ -782,10 +783,11 @@ large-order?
 
 - **`filtered`** returns the values of a range in the rows that a view shows: `sum(filtered(E2:E36,
   "Large orders"))`. It names the view, so the result does not depend on which one is active, and
-  edited rows count as they are. It is always up to date. It fails if the invariant is on and one of
-  its columns was deleted. If the view needs the formula itself, this is a circular reference.
-  Renaming a view changes its name in formulas, as for assets.
-- **Views of programs.** Like commands, views can be added by code, with a procedure as invariant:
+  edited rows count as they are. It is always up to date. It fails if the row invariant is on and
+  one of its columns was deleted. If the view needs the formula itself, this is a circular
+  reference. Renaming a view changes its name in formulas, as for assets.
+- **Views of programs.** Like commands, views can be added by code, with a procedure as row
+  invariant:
 
 ```scheme
 (add-view! "Overdue" '("C" "F")
@@ -814,7 +816,7 @@ struct SheetView: Identifiable, Hashable, Sendable {
   let id: ViewID
   var name: String                         // unique in its sheet
   var rows: ClosedRange<Int>?              // nil for all below the header
-  var invariant: RowInvariant?
+  var rowInvariant: RowInvariant?
   var filters: [Int: ColumnFilter]         // by column, which are the ones with a funnel
 }
 
@@ -837,7 +839,7 @@ enum ColumnFilter: Hashable, Sendable {
 ```
 
 `WorkbookSheet` gets `views`, saved in a new field of `Sheet`. `EngineView` computes the rows in the
-background and records what they depend on. It applies the invariant to all rows in one call, as
+background and records what they depend on. It applies the row invariant to all rows in one call, as
 `EngineTable` does, and both share this code. Which view is active and which rows were edited is
 state of the window. `GridGeometry` and the commands get the rows that the view hides from there,
 together with the hidden ones of the layout. `VisibleRows` maps the rows of a selection to those
@@ -845,7 +847,7 @@ that a command may change.
 
 **Order of implementation**
 
-1. `SheetView`, the file format, adapting to changed columns and rows, and `EngineView` with
+1. `SheetView`, the file format, adapting to changed columns and rows, and `EngineView` with row
    invariants and column filters, with tests.
 2. Commands that only change visible rows: copying, pasting, filling, clearing, formatting,
    deleting.
