@@ -735,10 +735,10 @@ large-order?
   While the expression has a syntax error, the rows stay as they were. A row for which the procedure
   fails is not shown, as it is not valid in a table. The app says how many there are, and shows the
   first error with its row.
-- **Where errors are shown.** The name of a view that does not work as defined is red in the
-  sidebar, the menu and the inspector, and has a red triangle in the sidebar and the menu. A deleted
-  argument is found at once in all views. Whether an expression fails is only known after its view
-  was active; the mark stays until the definition changes or the view is shown again.
+- **Where errors are shown.** A view that does not work as defined has a red triangle in the
+  sidebar, like code, and a red name in the menu for views. A deleted argument is found at once in
+  all views. Whether an expression fails is only known after its view was active; the mark stays
+  until the definition changes or the view is shown again.
 - **Trust.** Row invariants are part of the code that the user is asked to trust. Before, a view
   with a row invariant cannot be selected. Views with only column filters can, unless they need
   formulas that were not computed.
@@ -760,6 +760,8 @@ large-order?
   text: is, is not, contains, does not contain, starts with, ends with. For all: is blank, is not
   blank. Values of another type do not meet a comparison. Everything else is a case for the row
   invariant.
+- **Switching** between "Values" and "Condition" keeps both choices, also in the document. Only the
+  selected one is applied.
 - **List of values.** It is in the order of sorting, and as there, upper and lower case make no
   difference. Dates are grouped by day. Blank cells, errors, and values without an order, such as
   images, are one entry each. The list only has the values of rows that the rest of the view shows,
@@ -846,10 +848,14 @@ struct RowInvariant: Hashable, Sendable {
   var syntax: CSSyntax
 }
 
-enum ColumnFilter: Hashable, Sendable {
-  case only(Set<FilterValue>)              // new values are hidden
-  case except(Set<FilterValue>)            // new values are shown; empty for all
-  case condition(FilterCondition)
+struct ColumnFilter: Hashable, Sendable {
+  enum Values: Hashable, Sendable {
+    case only(Set<FilterValue>)            // new values are hidden
+    case except(Set<FilterValue>)          // new values are shown; empty for all
+  }
+  var values: Values
+  var condition: FilterCondition?          // nil until the user has entered one
+  var usesCondition: Bool                  // the other choice is kept, but not applied
 }
 ```
 
