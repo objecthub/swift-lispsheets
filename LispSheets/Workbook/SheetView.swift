@@ -70,7 +70,8 @@ nonisolated struct SheetView: Identifiable, Hashable, Sendable {
 
   /// What is wrong with the definition, even if there is no expression yet
   var definitionError: String? {
-    guard let invariant = self.rowInvariant, invariant.isOn, let name = invariant.deletedColumn else {
+    guard let invariant = self.rowInvariant, invariant.isOn,
+          let name = invariant.deletedColumn else {
       return nil
     }
     return String(localized: "The column “\(name)” was deleted. Remove it from the arguments.")
