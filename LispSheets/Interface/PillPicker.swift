@@ -43,7 +43,7 @@ struct PillPicker<Value: Hashable>: View {
           self.label(of: option)
             .foregroundStyle(isSelected ? AnyShapeStyle(.tint) : AnyShapeStyle(.primary))
             .padding(.horizontal, 10)
-            .frame(maxWidth: self.isWide ? .infinity : nil, minHeight: 24)
+            .frame(maxWidth: self.isWide ? .infinity : nil, minHeight: self.isWide ? 24 : 28)
             .background {
               if isSelected {
                 Capsule()
@@ -57,7 +57,8 @@ struct PillPicker<Value: Hashable>: View {
         .accessibilityAddTraits(isSelected ? .isSelected : [])
       }
     }
-    .padding(self.isWide ? 2 : 0)
+    // In a toolbar, the highlight is as far away from the ends of the capsule as from its top
+    .padding(self.isWide ? .all : .horizontal, self.isWide ? 2 : 4)
     .background {
       if self.isWide {
         Capsule()
@@ -72,6 +73,8 @@ struct PillPicker<Value: Hashable>: View {
     if let systemImage = option.systemImage {
       Label(option.title, systemImage: systemImage)
         .labelStyle(.iconOnly)
+        // As large as the symbols of the other buttons in a toolbar
+        .imageScale(.large)
         .help(option.title)
     } else {
       Text(option.title)
