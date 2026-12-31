@@ -72,7 +72,8 @@ This one, written in Scheme, adds a command to the menu Commands:
 
 ### Documents and the app
 
-- **Documents** are saved automatically, with undo and redo. A workbook is a package, in which programs and assets are ordinary files.
+- **Documents** are saved automatically, with undo and redo. A workbook is a
+  package, in which programs and assets are ordinary files.
 - **On macOS**, the window has a sidebar with all parts of the workbook, an inspector, an editor for
   code with syntax colors, and a console, which evaluates expressions and lists errors.
 - **On iOS and iPadOS**, the app shows the sheets, with panels for programs, tables, assets and
