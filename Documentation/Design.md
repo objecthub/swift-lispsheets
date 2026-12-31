@@ -39,7 +39,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
-| [Filtering rows](#filtering-rows) | Proposed |
+| [Filtered views](#filtered-views) | Proposed |
 | [Finding and replacing](#finding-and-replacing) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
@@ -640,123 +640,175 @@ merged cells of the sheet. The document and the interpreter get the moved cells 
 `SortPlan` holds which row goes where. The document and the interpreter get the moved cells like after
 pasting, so only the formulas that depend on them are computed again.
 
-### Filtering rows
+### Filtered views
 
 *This section is a proposal. Nothing of it is implemented yet.*
 
-A filter shows only the rows whose values meet conditions on one or more columns. It does not move
-or change any cell. Each sheet has at most one filter, and it always hides whole rows. There is a
+A sheet can have any number of filtered views. A view has a name and defines which rows are shown:
+by an invariant, which is a function in CS or LispKit as for [tables](#tables), by filters on
+columns, or by both. It does not move or change any cell. There is a
 [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
 
-**Setting a filter**
+**Managing views**
 
-- **Commands.** The context menus of the column names and of the cells have the submenu "Filter"
-  beside "Sort". For a cell with the value North, it has "Show Only “North”", "Hide “North”" and
-  "Filter by Column B…", and also "Reapply Filter" and "Remove Filter".
-- **Funnels.** While a sheet has a filter, each column with content has a funnel in its name, filled
-  if the column has a condition. A click opens the panel of the column. There, the funnels stay in
-  sight while the rows scroll, cover no content, and also work without a header. If the column is
-  too narrow, the funnel is only shown if it is filled, instead of the letter.
-- **Panel.** It has either a list of the values with checkboxes, or one condition. The grid follows
-  at once. All changes until the panel is closed are one undo step. On iPhone, it is a sheet.
-- **Rows.** The header, frozen rows and the last row are found as for sorting. The filter starts
-  below the header and ends with the last row that has content. If several rows are selected when it
-  is created, it is only about them, e.g. to leave out a row with totals below.
+- **Menu.** To the right of the button "+" for new sheets, a menu shows the name of the active view,
+  or "All Rows". It lists the views of the sheet to switch between them, and has "New View", and
+  "Edit", "Duplicate" and "Delete" for the active one. On iPhone and iPad, it is at the same place.
+- **All Rows** is always there and cannot be changed. Each sheet starts with it when the workbook
+  opens. Which view is active is not part of the document, like the selected sheet, so switching is
+  not an undo step.
+- **Changes** of views are saved with the sheet. Creating, changing and deleting a view is one undo
+  step each. Deleting the active view shows all rows. Duplicating a sheet copies its views.
+- **Editing.** "Edit View…" opens a panel with the name, the invariant, and a list of the column
+  filters. The grid follows while the user types. All changes until the panel is closed are one undo
+  step. "New View" creates a view that still shows all rows, and opens the panel.
+- **Rows.** A view is about the rows below the header, found as for sorting: frozen rows stay, and
+  the last row is the last one with content. The panel can restrict it to certain rows, e.g. to
+  leave out a row with totals below.
 
-**Conditions**
+**Invariant**
 
-- **List of values.** Equal values are one entry, with the number of their rows, in the order of
-  sorting. As there, upper and lower case make no difference. Dates are grouped by day. Blank cells,
-  errors, and values without an order, such as images, are one entry each. The list only has the
-  values of rows that meet the conditions of the other columns. It has a search field, and it shows
-  the first 1,000 entries.
-- **New values.** If the user unchecks some entries, values that appear later are shown. If the user
-  starts with "None" or "Show Only", they are hidden.
-- **Conditions.** Numbers and dates: equal, not equal, greater, less, between. Text: is, is not,
-  contains, does not contain, starts with, ends with. All: is blank, is not blank. Values of another
-  type do not meet a comparison.
-- **Functions.** The condition can also be a function in CS or Scheme, e.g. `x => x > B1`. As in
-  `count-if`, it is not called for blank cells, which do not meet it. An error in it hides nothing:
-  the old filter stays, and the panel shows the error.
-- **Several columns.** A row has to meet the conditions of all of them.
-- **Formulas** count with their results, and pending ones are computed first. If one was stopped, or
-  if the workbook is not trusted, the filter does not change, and the app says why.
+- **Arguments.** The user chooses the columns whose values the function gets, in this order. So the
+  names of its parameters are free, and it still works when columns are moved. The panel starts the
+  function with the names from the header.
 
-**While a sheet is filtered**
+```
+(region, amount) => region != "South" and amount >= G1
+```
+
+```scheme
+(lambda (region amount)
+  (and (not (equal? region "South")) (>= amount G1)))
+```
+
+- **What it can use.** Everything that formulas of the sheet can use: definitions of the
+  initializers and libraries, functions such as `count-if`, other cells, sheets and tables. So a
+  view can depend on a cell in which the user types a limit, or call `is-overdue?` from the
+  workbook's initializer. A blank cell has the same value as in a formula, so `??` can give it a
+  default. The function cannot change anything.
+- **Moved cells.** The chosen columns follow when columns are inserted, deleted or moved, and so do
+  references to cells in the function, as in formulas.
+- **Errors.** A row for which the function fails is not shown, as it is not valid in a table. The
+  app says how many there are, and shows the first error with its row. While the function has a
+  syntax error, the rows stay as they were.
+- **Trust.** The invariants are part of the code that the user is asked to trust. Before, a view
+  with an invariant cannot be selected. Views with only column filters can, unless they need
+  formulas that were not computed.
+
+**Column filters**
+
+- **Funnels.** While a view is active, each column with content has a funnel in its name, filled if
+  the column has a filter. There, the funnels stay in sight while the rows scroll, cover no content,
+  and also work without a header. If the column is too narrow, only a filled funnel is shown,
+  instead of the letter. A click opens the panel of the column.
+- **Panel.** It has either a list of the values with checkboxes, their numbers of rows and a search
+  field, or one condition. For numbers and dates: equal, not equal, greater, less, between. For
+  text: is, is not, contains, does not contain, starts with, ends with. For all: is blank, is not
+  blank. Values of another type do not meet a comparison. Everything else is a case for the
+  invariant.
+- **List of values.** It is in the order of sorting, and as there, upper and lower case make no
+  difference. Dates are grouped by day. Blank cells, errors, and values without an order, such as
+  images, are one entry each. The list only has the values of rows that the rest of the view shows,
+  and at most 1,000 entries. If the user unchecks some, values that appear later are shown. If the
+  user starts with "None", they are hidden.
+- **Menu of the cells.** The submenu "Filter" has "Show Only “North”", "Hide “North”" and "Filter by
+  Column B…". With "All Rows", the first two create a new view.
+- **Combination.** A row is shown if it meets all column filters and the invariant is true.
+
+**While a view is active**
 
 - **Look.** The numbers of the rows are blue. There are no markers between them, since those are for
-  rows that the user has hidden. A capsule at the bottom of the grid shows "15 of 36 rows" and has
-  the button "Remove Filter".
-- **Changed values.** The filter is not applied again by itself, so a row does not disappear while
-  the user edits it. If a row should now be shown or hidden, the capsule shows "1 changed" and the
-  button "Reapply". Changing any condition also applies all others again. New rows below the last
-  one stay visible until then.
+  rows that the user has hidden. A capsule at the bottom of the grid shows "15 of 36 rows", errors,
+  and the button "Edit View…".
+- **The view follows changes** of cells, formulas and definitions by itself, like tables do. The
+  only exception are rows in which the user has edited a cell: they stay until the user clicks
+  "Reapply" in the capsule or switches the view, so no row disappears while the user works on it.
 - **Commands only change visible rows.** Copying, clearing, formatting, filling, replacing,
-  inserting images and deleting rows leave out what the filter hides. The sum of the selection does,
-  too. This is different for rows that the user has hidden, which still belong to a selection.
-- **Pasting** goes into the visible rows, one after the other. Copied rows are pasted without gaps,
-  and each formula is adjusted from its own row.
-- **Cutting and moving** need all rows. If the filter hides some of the selected ones, the app says
-  so and changes nothing.
+  inserting images and deleting rows leave out what the view hides. The sum of the selection does,
+  too. Pasting goes into the visible rows, one after the other. This is different for rows that the
+  user has hidden, which still belong to a selection.
+- **Cutting and moving** need all rows. If the view hides some of the selected ones, the app says so
+  and changes nothing.
 - **Sorting** changes only the order of the visible rows, as for hidden ones.
-- **Finding** leaves out filtered rows, but the bar shows the number of matches in them.
-- **Inserting, deleting and moving** columns and rows adapts the filter. Inserted rows are visible.
-  When a column with a condition is deleted, its condition is, too, and the others are applied
-  again.
+- **Finding** leaves out the other rows, but the bar shows the number of matches in them.
+- **Hidden rows** and frozen ones belong to the sheet and are the same in all views. A row is
+  visible if neither the user nor the view hides it. Hiding a row in a view hides it in all of them.
+- **Inserted rows** count as edited ones, so they stay visible. When a column with a filter is
+  deleted, its filter is, too. If the invariant uses the column, the app shows this as an error.
 - **Merged cells.** All rows of a merged cell have its value in this column.
-- **Hidden rows.** A row is visible if neither the user nor the filter hides it. Removing the filter
-  does not show what the user has hidden.
-- **Nothing left.** A filter may hide all of its rows. The header or the rows after the last one
-  remain. If there are none, the first row of the filter stays visible.
-- **Tables** that are regions still have all rows, and other formulas see them, too.
-- **Undo, change handlers.** Setting, reapplying and removing a filter are one undo step each. They
-  call no change handlers, and wait while a program runs.
+- **Change handlers** are not called when views change.
 
 **Formulas and programs**
 
-- **`filtered`** returns the values of a range without the rows that the filter hides:
-  `sum(filtered(E2:E36))`. It is computed again when the visible rows change. This cannot be
-  circular, since a filter is only applied by a command.
-- **Programs** use `rows-filter!` (a column and its condition: a value, a list of values, or text as
-  for `count-if`; `#f` removes it), `rows-refilter!`, `rows-unfilter!`, `row-filter` for the
-  conditions, and `filtered-rows` for the hidden indices. `hidden-rows` still returns only what the
-  user has hidden. Procedures that name a range, such as `range-clear!`, are about all of its cells.
+- **`filtered`** returns the values of a range in the rows that a view shows: `sum(filtered(E2:E36,
+  "Large orders"))`. It names the view, so the result does not depend on which one is active, and
+  edited rows count as they are. It is always up to date. If the view needs the formula itself, this
+  is a circular reference. Renaming a view changes its name in formulas, as for assets.
+- **Views of programs.** Like commands, views can be added by code, with a procedure as invariant:
+
+```scheme
+(add-view! "Overdue" '("C" "F")
+  (lambda (due paid)
+    (and (not (eq? paid #t)) (date-time<? due (now)))))
+```
+
+| Procedure | Description |
+| --- | --- |
+| `(add-view! name columns proc [sheet])` | Adds or replaces a view of a program |
+| `(views [sheet])` | The names of all views of the sheet, in the order of the menu |
+| `(view-rows name [sheet])` | The indices of the rows that the view shows. A command can go through them |
+| `(remove-view! name [sheet])` | Removes a view of a program. Returns `#f` if there is none with this name |
+
+- **Lifetime.** As for commands: these views are not saved, and Run Programs starts without any. In
+  the menu, they are in a section of their own. The user can switch to them, but only the program
+  can change them, so they have no funnels. If the user has a view with the same name, adding one
+  fails.
+- **Commands** get all rows, as before: procedures that name a range, such as `range-clear!`, are
+  about all of its cells.
 
 **Model**
 
 ```swift
-struct SheetFilter: Hashable, Sendable {
-  var rows: ClosedRange<Int>               // without the header
-  var isOpen: Bool                         // does it grow to the last row with content?
-  var columns: [Int: ColumnFilter]
-  var hiddenRows: IndexRanges              // the result when it was applied last
+struct SheetView: Identifiable, Hashable, Sendable {
+  let id: ViewID
+  var name: String                         // unique in its sheet
+  var rows: ClosedRange<Int>?              // nil for all below the header
+  var invariant: RowInvariant?
+  var filters: [Int: ColumnFilter]         // by column
+}
+
+struct RowInvariant: Hashable, Sendable {
+  var columns: [Int]                       // whose values the predicate receives
+  var predicate: String
+  var syntax: CSSyntax
 }
 
 enum ColumnFilter: Hashable, Sendable {
   case only(Set<FilterValue>)              // new values are hidden
   case except(Set<FilterValue>)            // new values are shown
   case condition(FilterCondition)
-  case function(source: String, syntax: CSSyntax)
 }
 ```
 
-`SheetLayout` gets `filter`, and `invisibleRows` with the rows that are hidden for either reason.
-The grid and sorting use `invisibleRows` instead of `hiddenRows`. The result is saved with the
-conditions, in a new field of `Sheet`, so a workbook that is not trusted looks as before without
-running code. `FilterPlan` finds the rows, without the interface, and `VisibleRows` maps the rows of
-a selection to those that a command may change.
+`WorkbookSheet` gets `views`, saved in a new field of `Sheet`. `EngineView` computes the rows in the
+background and records what they depend on. It applies the invariant to all rows in one call, as
+`EngineTable` does, and both share this code. Which view is active and which rows were edited is
+state of the window. `GridGeometry` and the commands get the rows that the view hides from there,
+together with the hidden ones of the layout. `VisibleRows` maps the rows of a selection to those
+that a command may change.
 
 **Order of implementation**
 
-1. `SheetFilter`, `FilterPlan`, the file format, and adapting to changed columns and rows, with
-   tests.
+1. `SheetView`, the file format, adapting to changed columns and rows, and `EngineView` with
+   invariants and column filters, with tests.
 2. Commands that only change visible rows: copying, pasting, filling, clearing, formatting,
    deleting.
-3. Funnels, panel, menus and capsule on macOS, then on iPhone and iPad.
-4. In a second pull request: conditions with functions, `filtered`, and the procedures for programs.
+3. The menu of the views, the panel with the invariant, funnels and capsule on macOS, then on iPhone
+   and iPad.
+4. In a second pull request: `filtered`, and the procedures for programs.
 
-Not part of this: filters of tables in the inspector, conditions joined with "or", conditions on
-colors, and named filter views.
+Not part of this: views with their own order, hidden columns or styles, and views of tables in the
+inspector.
 
 ### Finding and replacing
 
