@@ -235,3 +235,8 @@ The next two sections explain how the app works inside.
 ## License
 
 LispSheets is available under the [Apache License 2.0](LICENSE).
+
+## Copyright
+
+Author: Matthias Zenger (<matthias@objecthub.com>)  
+Copyright © 2026 Matthias Zenger. All rights reserved.
