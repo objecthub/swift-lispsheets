@@ -666,10 +666,10 @@ a [mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
   step each. Deleting the active view shows all rows. Duplicating a sheet copies its views.
 - **Inspector.** While a view is active, the inspector has two tabs, chosen by a segmented control
   in the toolbar above it: "Format" for the selected cells, as without a view, and "View" for the
-  definition of the view, with its name, the invariant and the columns with filters. Selecting a
-  view in the sidebar and "Edit View…" show the tab "View". Otherwise, the inspector keeps the tab
-  that the user has chosen, also after a click into the cells. With "All Rows", there is only the
-  format, and no control.
+  definition of the view, with its name, the columns with filters and the invariant, in this order.
+  Selecting a view in the sidebar and "Edit View…" show the tab "View". Otherwise, the inspector
+  keeps the tab that the user has chosen, also after a click into the cells. With "All Rows", there
+  is only the format, and no control.
 - **Editing.** The grid follows while the user types. A new view shows all rows. On iPhone and iPad,
   the panel for the format has the same two tabs.
 - **Rows.** A view is about the rows below the header, found as for sorting: frozen rows stay, and
