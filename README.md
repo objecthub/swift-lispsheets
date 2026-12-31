@@ -1,12 +1,96 @@
 # LispSheets
 
-A spreadsheet app for macOS, iOS and iPadOS that combines a Scheme interpreter, based on
-[LispKit](https://github.com/objecthub/swift-lispkit), with programmable spreadsheets, based
-on [LispKitCS](https://github.com/objecthub/swift-lispkit-cs).
+LispSheets is a programmable spreadsheet application for macOS, iOS and iPadOS. Its workbooks
+combine sheets, tables and programs, and both formulas and programs can be written in Scheme or in a
+more conventional syntax with infix operators.
 
-The app is at its beginning: it opens, edits and saves workbooks with sheets, formulas, tables and
-programs, which can also write into sheets. Changing styles in the app is still missing; programs can
-set them.
+![A workbook with countries and their flags in LispSheets on macOS](Documentation/Images/LispSheetsDocument.png)
+
+LispSheets is based on [LispKit](https://github.com/objecthub/swift-lispkit), an
+[R7RS](http://www.r7rs.org)-compliant Scheme framework with a broad range of libraries, and on
+[LispKit CS](https://github.com/objecthub/swift-lispkit-cs), which provides the conventional syntax.
+
+## Features
+
+### Formulas and programs
+
+- **Two languages.** `=sum(B2:B9)` is a formula in LispKit CS, and `@=(sum B2:B9)` the same one in
+  Scheme. Programs can be written in both, too, and call each other.
+- **Spreadsheet functions** for math, statistics, logic, text, dates and lookups. Formulas can also
+  call the procedures of LispKit's libraries and those that the workbook defines itself.
+- **Rich values.** Cells hold numbers, including exact fractions, booleans, text, dates, and other
+  Scheme values such as symbols, lists and vectors. Formulas can also return images, drawings and
+  buttons.
+- **Programs in the workbook.** The workbook and each sheet have an initializer, whose definitions
+  formulas can use. A workbook can contain further programs and its own Scheme libraries.
+- **Automation.** Programs can change cells, formats and assets: in commands, which are in a menu or
+  run with a button in a cell, in handlers that are called after the user has edited cells, and when
+  they fill a new sheet. Everything that a command changes in the sheets is one undo step.
+- **Consent.** Programs and formulas of a workbook from a file only run once the user trusts them.
+
+For example, this initializer defines a function in LispKit CS, which formulas can call, as in
+`=net(B2)`:
+
+```
+net(price) := price / 1.081
+```
+
+This one, written in Scheme, adds a command to the menu Commands:
+
+```scheme
+(add-command! "Mark large totals"
+  (lambda ()
+    (if (> (cell-ref #f 1 1) 1000)
+        (cell-style-update! #f "B2" '((color . "#C00000"))))))
+```
+
+### Sheets
+
+- **Editing.** Text can be typed directly into cells on macOS, and into the formula bar on all
+  platforms. While typing a formula, choosing cells inserts references to them, which are shown in
+  color.
+- **Cut, copy and paste** of cells with their formulas and formats, also between workbooks and with
+  other apps.
+- **Filling** neighboring cells with copies, or with series of numbers, dates and names.
+- **Sorting** by one or several columns.
+- **Finding and replacing** in a sheet, a selection or the whole workbook, also with regular
+  expressions.
+- **Columns and rows** can be inserted, deleted, moved, hidden and frozen. Rows adapt their height
+  to their content.
+- **Formats:** fonts, colors, alignment, wrapping, borders, merged cells, and formats for numbers,
+  currencies and dates.
+- **Images, checkboxes and buttons** in cells.
+
+### Tables and assets
+
+- **Tables** get their rows from CSV, TSV, JSON, YAML and SQLite files, from SQL queries, from an
+  area of a sheet or from a program. Their columns have types, and a predicate can define which rows
+  are valid. Formulas and programs use them as data frames.
+- **Assets** are files that are stored in the workbook, in folders if needed. Formulas, tables and
+  programs can use them, and programs can write them. The user can lock them against changes by
+  programs.
+
+### Documents and the app
+
+- **Documents** are saved automatically, with undo and redo. A workbook is a package, in which programs and assets are ordinary files.
+- **On macOS**, the window has a sidebar with all parts of the workbook, an inspector, an editor for
+  code with syntax colors, and a console, which evaluates expressions and lists errors.
+- **On iOS and iPadOS**, the app shows the sheets, with panels for programs, tables, assets and
+  formats.
+
+The app does not support charts, conditional formats, or editing the records of CSV and SQLite
+tables yet. Programs can make drawings, though, which cells show.
+
+## Documentation
+
+- [Spreadsheet functions](Documentation/Formula.md): the functions that formulas can call without
+  defining them
+- [Library `(lispsheets workbook)`](Documentation/Workbook.md): the procedures with which programs
+  change the workbook
+- [Design of workbooks](Documentation/Design.md): how the app behaves, the file format, and how code
+  is evaluated
+- [LispKit CS](https://github.com/objecthub/swift-lispkit-cs) and
+  [LispKit](https://github.com/objecthub/swift-lispkit): the two languages and their libraries
 
 ## Requirements
 
@@ -47,10 +131,14 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
   writes. `WorkbookModel.swift` is what the interface uses.
   `WorkbookDocument.swift` and `WorkbookFiles.swift` connect it with the document system.
 - `LispSheets/Interface`: the views. `DocumentView.swift` puts them together: on macOS a sidebar, a
-  main view, a console and an inspector, on iOS and iPadOS a grid with panels. `CodeEditor.swift`
-  is the editor for programs, a text view of AppKit.
-- `LispSheets/Workbook`: the document model (`Workbook`) and the format of workbook documents
-  (`WorkbookBundle`)
+  main view, a console and an inspector, on iOS and iPadOS a grid with panels. `SheetGrid.swift` is
+  the grid. `CodeEditor.swift` is the editor for programs, a text view of AppKit.
+- `LispSheets/Workbook`: the document model (`Workbook`), the format of workbook documents
+  (`WorkbookBundle`), and the rules for changing sheets, e.g. for sorting and filling
+- `LispSheets/Libraries`: the libraries of the app. `Formula.sld` defines the spreadsheet functions,
+  and `FormulaLibrary.swift` registers them. `WorkbookProcedures.swift` and `Workbook.sld` define
+  the procedures with which programs change the workbook.
+- `LispSheets/Resources`: the icon, the colors, and the credits in the About box
 - `Format/WorkbookFormat.proto`: the schema of the `.pb` files in workbook documents.
   `Scripts/generate-format.sh` generates `WorkbookFormat.pb.swift` from it, which is under
   version control. It needs `brew install protobuf swift-protobuf`.
@@ -58,12 +146,9 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - `LispSheetsTests`: the tests
 - `Scripts/bootstrap.sh`: builds the dependencies into `Carthage/Build`, which is not under
   version control
-- `Documentation/Design.md`: the design of workbooks, their file format and their evaluation,
-  including what is not implemented yet
-- `Documentation/Formula.md`: the spreadsheet functions that formulas can call.
-  `LispSheets/Formula.sld` defines them, and `FormulaLibrary.swift` registers them.
-- `Documentation/Workbook.md`: the procedures with which programs change the workbook.
-  `WorkbookProcedures.swift` and `LispSheets/Workbook.sld` define them.
+- `Documentation`: see [above](#documentation)
+
+The next two sections explain how the app works inside.
 
 ## Documents
 
@@ -83,9 +168,17 @@ To move to newer versions of LispKit and LispKitCS, run `carthage update --no-bu
 - **Undo.** Undo changes the document at once, and the engine follows when it is free. Changes of
   cells, styles and sizes remember only what they replace, all others the previous version of the
   workbook. Styles and sizes do not concern the engine.
+- **Typing.** `CellInput` holds what the user is typing, for the cell and the formula bar.
+  `FormulaText` finds the references in incomplete formulas, and the places for new ones.
 - **Cut, copy and paste.** `CellClip` holds copied cells independently of the workbook, and
   `CellClipboard` exchanges it with the clipboard of the system. After a cut, `CellMove` changes the
   references to the moved cells.
+- **Filling, sorting and moving.** `FillPlan`, `SortPlan` and `MovePlan` hold which cells go where.
+  The document and the engine then get the cells like after pasting.
+- **Finding.** `CellSearch` has the rules, which programs use, too, and `CellFinder` the state of
+  the find bar.
+- **Row heights.** `RowHeights` measures the rows that adapt to their content. These heights are not
+  part of the document.
 - **Large sheets.** SwiftUI compares the values that views contain with the previous ones after each
   change. So views get a `SheetSnapshot`, which is compared by the version of the workbook, and
   never a `WorkbookSheet` or `Workbook` with all of its cells.
