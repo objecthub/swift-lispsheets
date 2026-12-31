@@ -78,6 +78,7 @@ struct CodeEditor: NSViewRepresentable {
   let isReady: Bool
   /// The undo manager of the document. The editor has none of its own.
   let undoManager: UndoManager?
+  var hasLineNumbers = true
   /// Called when the user has changed the text
   let change: (String) -> Void
   /// Puts the text into the document
@@ -87,7 +88,7 @@ struct CodeEditor: NSViewRepresentable {
 
   func makeNSView(context: Context) -> NSScrollView {
     let view = CodeTextView(usingTextLayoutManager: false)
-    view.setUp()
+    view.setUp(hasLineNumbers: self.hasLineNumbers)
     let scrollView = NSScrollView()
     scrollView.hasVerticalScroller = true
     scrollView.autohidesScrollers = true
@@ -136,8 +137,9 @@ final class CodeTextView: NSTextView {
   private var pendingAnalysis: Task<Void, Never>? = nil
   private var markedBrackets: [NSRange] = []
 
+  private var hasLineNumbers = true
   /// The width of the area with the line numbers
-  private var gutterWidth: CGFloat = 0
+  private var gutterWidth: CGFloat = -1
 
   private static let codeFont = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
   private static let numberFont = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
@@ -145,7 +147,8 @@ final class CodeTextView: NSTextView {
   private static let attributes: [NSAttributedString.Key: Any] =
     [.font: CodeTextView.codeFont, .foregroundColor: NSColor.textColor]
 
-  fileprivate func setUp() {
+  fileprivate func setUp(hasLineNumbers: Bool) {
+    self.hasLineNumbers = hasLineNumbers
     self.isRichText = false
     // With the focus, it would put its color into the color panel, which passes it on to the color
     // that the user is choosing in the inspector
@@ -406,7 +409,7 @@ final class CodeTextView: NSTextView {
   private func updateGutter() {
     let digits = max(2, String(self.lines.count).count)
     let digitWidth = ("0" as NSString).size(withAttributes: [.font: CodeTextView.numberFont]).width
-    let width = (CGFloat(digits) * digitWidth + 24).rounded(.up)
+    let width = self.hasLineNumbers ? (CGFloat(digits) * digitWidth + 24).rounded(.up) : 0
     if width != self.gutterWidth {
       self.gutterWidth = width
       // The inset is the same on both sides, but the text starts further to the right

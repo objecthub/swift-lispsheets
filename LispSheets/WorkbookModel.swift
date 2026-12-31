@@ -2664,12 +2664,28 @@ final class WorkbookModel {
   func setFilter(_ filter: ColumnFilter,
                  ofColumn column: Int,
                  view id: ViewID,
-                 sheet: SheetID) throws {
+                 sheet: SheetID,
+                 step: AnyHashable? = nil) throws {
     guard var view = self.workbook[sheet: sheet]?.view(id) else {
       throw ModelError.unknownView
     }
     view.filters[column] = filter
-    try self.setView(view, ofSheet: sheet, "Filter")
+    try self.setView(view, ofSheet: sheet, "Filter", step: step)
+  }
+
+  /// Prepares a column for its panel: adds it to those with filters if needed, and without an
+  /// active view, adds one and shows it.
+  func enableFilter(ofColumn column: Int, sheet id: SheetID) throws {
+    if let view = self.activeView(ofSheet: id) {
+      if view.filters[column] == nil {
+        try self.setFilter(.all, ofColumn: column, view: view.id, sheet: id)
+      }
+    } else {
+      var view = SheetView(name: self.newViewName(sheet: id))
+      view.filters[column] = .all
+      try self.addView(view, toSheet: id)
+      try self.showView(view.id, ofSheet: id)
+    }
   }
 
   private func duplicateView(_ id: ViewID, ofSheet sheet: SheetID) throws -> ViewID {
@@ -2773,6 +2789,19 @@ final class WorkbookModel {
         return CellText(self.state(of: entry.position, sheet: id), style: style ?? CellStyle(),
                         locale: settings.locale).text
     }
+  }
+
+  /// Returns what a cell shows, for the menu that filters rows by its value.
+  func filterLabel(at pos: CellPosition, sheet id: SheetID) -> String {
+    let cell = self.workbook[sheet: id]?.layout.mergedAreas[pos]?.first ?? pos
+    let state = self.state(of: cell, sheet: id)
+    if state?.error != nil {
+      return String(localized: "(Errors)")
+    }
+    let text = state?.text ?? ""
+    return text.isEmpty ? state?.value == nil && state?.image == nil ?
+      String(localized: "(Blank)") : String(localized: "(Other Values)") :
+      text.count > 30 ? text.prefix(30) + "…" : text
   }
 
   /// Shows only the rows with the value of a cell in its column, or hides them. Without an active

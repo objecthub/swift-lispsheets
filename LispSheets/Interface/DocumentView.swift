@@ -141,6 +141,10 @@ struct WorkbookView: View {
   @State private var insertsButton = false
   /// The dialog for adding rows or columns
   @State private var addition: SheetSizeView.Addition? = nil
+  /// What the inspector shows while a view is active
+  @State private var inspectorTab = SheetInspectorTab.format
+  /// The column whose panel for the filter is open
+  @State private var filteredColumn: Int? = nil
   /// What the user is asked to sort
   @State private var sorting: SortView.Request? = nil
   /// The columns by which the user has sorted each sheet last in the dialog
@@ -352,6 +356,11 @@ struct WorkbookView: View {
         .zIndex(1)
       Divider()
       self.grid(sheet)
+        .overlay(alignment: .bottomLeading) {
+          ViewCapsule(model: self.model, sheet: sheet.id, isEditable: self.canChange) {
+            self.editView()
+          }
+        }
         #if os(macOS)
         .overlay(alignment: .bottomTrailing) {
           SelectionSummary(model: self.model, sheet: sheet.id, selection: self.selection(sheet))
@@ -412,7 +421,12 @@ struct WorkbookView: View {
       self.inspector
         .inspectorColumnWidth(min: 260, ideal: 300, max: 600)
         .toolbar {
-          // Above the inspector, there is only its button
+          // Above the inspector, there are its tabs, if there are several, and its button
+          if self.hasInspectorTabs {
+            ToolbarItem {
+              SheetInspectorPicker(tab: self.$inspectorTab)
+            }
+          }
           ToolbarSpacer(.flexible)
           ToolbarItem {
             Button("Inspector", systemImage: "sidebar.trailing") {
@@ -518,7 +532,14 @@ struct WorkbookView: View {
                            isEditable: self.isEditable)
             .id(part)
         case .sheet, .view, .asset, nil:
-          if let sheet = self.sheet {
+          if let sheet = self.sheet, let view = self.editedView {
+            SheetViewEditor(model: self.model, sheet: sheet, view: view,
+                            isEditable: self.canChange) {
+              self.codeFocused()
+            }
+            .id(view.id)
+            .scrollContentBackground(.hidden)
+          } else if let sheet = self.sheet {
             FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
                        focus: self.$focus, isEditable: self.canChange, commit: {
               self.commit()
@@ -530,6 +551,11 @@ struct WorkbookView: View {
           }
       }
     }
+  }
+
+  /// The format and the definition of the active view, unless an asset is selected
+  private var hasInspectorTabs: Bool {
+    return self.assetID == nil && self.item?.viewID != nil
   }
 
   private func toggleInspector() {
@@ -804,6 +830,72 @@ struct WorkbookView: View {
       let view = SheetView(name: self.model.newViewName(sheet: id))
       try self.model.addView(view, toSheet: id)
       self.show(.view(view.id, id))
+      self.editView()
+    }
+  }
+
+  /// Shows the definition of the active view.
+  private func editView() {
+    self.inspectorTab = .view
+    #if os(macOS)
+    self.assetID = nil
+    self.showsInspector = true
+    #else
+    self.panel = .format
+    #endif
+  }
+
+  /// The active view if the inspector shows its definition
+  private var editedView: SheetView? {
+    return self.inspectorTab == .view ? self.sheet.flatMap {
+      self.model.activeView(ofSheet: $0.id)
+    } : nil
+  }
+
+  private func perform(_ command: ViewMenu.Command, sheet id: SheetID) {
+    guard self.commit() else {
+      return
+    }
+    let view = self.model.activeView(ofSheet: id)
+    switch command {
+      case .add:
+        self.addView(toSheet: id)
+      case .edit:
+        self.editView()
+      case .duplicate:
+        self.attempt {
+          if let view, let copy = try self.model.duplicate(.view(view.id, id)) {
+            self.show(copy)
+          }
+        }
+      case .delete:
+        self.attempt {
+          if let view {
+            try self.model.removeView(view.id, ofSheet: id)
+          }
+        }
+    }
+  }
+
+  /// Performs a command of the menu that filters rows by the value of a cell.
+  private func perform(_ command: FilterMenu.Command, sheet id: SheetID) {
+    guard self.commit() else {
+      return
+    }
+    switch command {
+      case .show(let pos), .hide(let pos):
+        var hides = false
+        if case .hide = command {
+          hides = true
+        }
+        self.perform {
+          try await self.model.filterRows(byValueAt: pos, hides: hides, ofSheet: id)
+        }
+      case .choose(let column):
+        self.attempt {
+          try self.model.enableFilter(ofColumn: column, sheet: id)
+          self.filteredColumn = column
+        }
     }
   }
 
@@ -813,6 +905,7 @@ struct WorkbookView: View {
 
   private func show(_ item: WorkbookItem) {
     let current = self.item
+    self.filteredColumn = nil
     if let sheet = item.shownSheet {
       do {
         try self.model.showView(item.viewID, ofSheet: sheet)
@@ -863,6 +956,9 @@ struct WorkbookView: View {
       return
     }
     self.show(item)
+    if item.viewID != nil {
+      self.inspectorTab = .view
+    }
     if item.isSheet && isClick {
       self.requestFocus(.grid)
     } else {
@@ -1098,12 +1194,33 @@ struct WorkbookView: View {
         .disabled(self.isTypingFormula)
       case .format:
         if let sheet = self.sheet {
-          FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
-                     focus: self.$focus, isEditable: self.canChange, commit: {
-            self.commit()
-          }, close: {
-            self.panel = nil
-          })
+          let hasTabs = self.model.activeViews[sheet.id] != nil
+          VStack(spacing: 0) {
+            if hasTabs {
+              HStack {
+                SheetInspectorPicker(tab: self.$inspectorTab)
+                // On an iPhone, the panel covers the toolbar
+                if self.isCompact {
+                  Button("Done") {
+                    self.panel = nil
+                  }
+                }
+              }
+              .padding()
+            }
+            if let view = self.editedView {
+              SheetViewEditor(model: self.model, sheet: sheet, view: view,
+                              isEditable: self.canChange) {}
+                .id(view.id)
+            } else {
+              FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
+                         focus: self.$focus, isEditable: self.canChange, commit: {
+                self.commit()
+              }, close: {
+                self.panel = nil
+              }, hasTitle: !hasTabs)
+            }
+          }
         } else {
           ContentUnavailableView("No Sheets", systemImage: "tablecells.fill")
         }
@@ -1743,6 +1860,7 @@ struct WorkbookView: View {
     }
     #endif
     return self.namesSheet || self.insertsButton || self.addition != nil ||
+      self.filteredColumn != nil ||
       self.sorting != nil || self.reviewsCode || self.error != nil ||
       self.merge != nil || self.model.commandError != nil
   }
@@ -2085,7 +2203,9 @@ struct WorkbookView: View {
         case .choose(let column, let selection):
           self.sorting = SortView.Request(sheet: sheet.id, column: column, selection: selection)
       }
-    }, press: { pos in
+    }, filter: { command in
+      self.perform(command, sheet: sheet.id)
+    }, filteredColumn: self.$filteredColumn, press: { pos in
       self.pressButton(at: pos, sheet: sheet.id)
     }, toggle: { pos in
       self.toggleCheckbox(at: pos, sheet)
@@ -2527,6 +2647,17 @@ struct WorkbookView: View {
       .buttonStyle(.borderless)
       .padding(.horizontal, 10)
       .disabled(!self.isEditable)
+      if let sheet = self.sheet {
+        ViewMenu(model: self.model, sheet: sheet.id, isEditable: self.canChange, select: { view in
+          if self.commit() {
+            self.show(view.map { .view($0, sheet.id) } ?? .sheet(sheet.id))
+          }
+        }, perform: { command in
+          self.perform(command, sheet: sheet.id)
+        })
+        .disabled(self.isTypingFormula)
+        .padding(.trailing, 10)
+      }
     }
     .padding(.vertical, 6)
   }
