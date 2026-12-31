@@ -41,6 +41,10 @@ struct FormatView: View {
   /// Puts what was typed into the cell. Returns false if it is not valid.
   let commit: () -> Bool
   let close: () -> Void
+  #if os(iOS)
+  /// Is there a title above the format on an iPhone?
+  var hasTitle = true
+  #endif
 
   /// Identifies a color, which the user may change many times while trying out colors
   private struct ColorID: Hashable {
@@ -86,7 +90,7 @@ struct FormatView: View {
       #if os(iOS)
       .safeAreaInset(edge: .top, spacing: 0) {
         // On an iPhone, the panel covers the toolbar
-        if self.sizeClass == .compact {
+        if self.sizeClass == .compact && self.hasTitle {
           HStack {
             Text("Format")
               .font(.headline)

@@ -170,6 +170,7 @@ struct CellMenu: View {
   /// take time for whole columns.
   let hasTextLikeValues: () -> Bool
   var sortMenu: SortMenu? = nil
+  var filterMenu: FilterMenu? = nil
   let perform: (CellAction) -> Void
 
   var body: some View {
@@ -243,6 +244,7 @@ struct CellMenu: View {
         Divider()
         sortMenu
       }
+      self.filterMenu
     }
   }
 }

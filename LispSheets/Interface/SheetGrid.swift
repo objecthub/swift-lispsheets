@@ -79,6 +79,12 @@ struct SheetGrid: View {
   /// Called when the user chooses an item of the menu Sort. The selection stays.
   let sort: (SortMenu.Command) -> Void
 
+  /// Called when the user chooses an item of the menu Filter
+  let filter: (FilterMenu.Command) -> Void
+
+  /// The column whose panel for the filter is open
+  @Binding var filteredColumn: Int?
+
   /// Called when the user presses the button in a cell
   let press: (CellPosition) -> Void
 
@@ -514,6 +520,7 @@ struct SheetGrid: View {
                              from start: CGFloat,
                              _ viewport: GridViewport) -> some View {
     let axis = viewport.geometry.columns
+    let filters = self.model.activeView(ofSheet: self.sheet.id)?.filters ?? [:]
     // The headers must not make the grid larger
     return Color.clear.overlay(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
@@ -521,10 +528,23 @@ struct SheetGrid: View {
           let pos = CellPosition(column: column, row: viewport.firstRow)
           self.header(CellPosition.columnName(column), selects: GridSelection(pos, .columns),
                       isSelected: self.selection.columns?.contains(column) ?? true,
+                      isNameVisible: filters[column] == nil ||
+                        axis.size(of: column) >= SheetGrid.minWidthForFunnel,
                       freeze: ("Freeze up to Column \(CellPosition.columnName(column))",
                                column + 1),
                       unfreeze: "Unfreeze Columns")
             .frame(width: axis.size(of: column), height: SheetGrid.headerHeight)
+            .offset(x: axis.offset(of: column) - start)
+        }
+        ForEach(axis.hidden.outside(in: columns).filter { filters[$0] != nil },
+                id: \.self) { column in
+          self.funnel(column, isActive: filters[column]?.isActive ?? false)
+            // If there is not enough space, it takes the place of the letter
+            // The handle for the size is at the edge
+            .padding(.horizontal, 5)
+            .frame(width: axis.size(of: column), height: SheetGrid.headerHeight,
+                   alignment: axis.size(of: column) >= SheetGrid.minWidthForFunnel ? .trailing :
+                     .center)
             .offset(x: axis.offset(of: column) - start)
         }
         if self.isEditable && columns.upperBound == axis.lastVisible {
@@ -549,6 +569,22 @@ struct SheetGrid: View {
     .contentShape(Rectangle())
   }
 
+  /// The width of a column that has space for its letter and the funnel
+  private static let minWidthForFunnel: CGFloat = 64
+
+  private func funnel(_ column: Int, isActive: Bool) -> some View {
+    FunnelButton(model: self.model, sheet: self.sheet, column: column, isActive: isActive,
+                 isEditable: self.canChange, isOpen: Binding {
+      self.filteredColumn == column
+    } set: { isOpen in
+      if isOpen {
+        self.filteredColumn = column
+      } else if self.filteredColumn == column {
+        self.filteredColumn = nil
+      }
+    })
+  }
+
   private func rowHeaders(_ viewport: GridViewport) -> some View {
     let height = viewport.frozenSize.height
     return VStack(spacing: 0) {
@@ -568,12 +604,14 @@ struct SheetGrid: View {
                           from start: CGFloat,
                           _ viewport: GridViewport) -> some View {
     let axis = viewport.geometry.rows
+    let isFiltered = self.model.activeViews[self.sheet.id] != nil
     return Color.clear.overlay(alignment: .topLeading) {
       ZStack(alignment: .topLeading) {
         ForEach(axis.hidden.outside(in: rows), id: \.self) { row in
           let pos = CellPosition(column: viewport.firstColumn, row: row)
           self.header("\(row + 1)", selects: GridSelection(pos, .rows),
                       isSelected: self.selection.rows?.contains(row) ?? true,
+                      isFiltered: isFiltered,
                       freeze: ("Freeze up to Row \(String(row + 1))", row + 1),
                       unfreeze: "Unfreeze Rows")
             .frame(width: self.rowHeaderWidth, height: axis.size(of: row))
@@ -627,15 +665,19 @@ struct SheetGrid: View {
   private func header(_ name: String,
                       selects selection: GridSelection,
                       isSelected: Bool,
+                      isNameVisible: Bool = true,
+                      isFiltered: Bool = false,
                       freeze: (title: LocalizedStringKey, count: Int),
                       unfreeze: LocalizedStringKey) -> some View {
-    Text(name)
+    Text(isNameVisible ? name : "")
       .font(.caption)
-      .foregroundStyle(isSelected ? .primary : .secondary)
+      .foregroundStyle(isFiltered ? AnyShapeStyle(.blue) :
+                         isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
       .lineLimit(1)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
       .background(isSelected ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.bar))
       .border(.separator, width: 0.5)
+      .accessibilityLabel(Text(verbatim: name))
       .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
       .accessibilityAction {
         self.select(selection, false)
@@ -722,8 +764,8 @@ struct SheetGrid: View {
     return self.sheet.layout.mergedAreas
   }
 
-  /// `sortColumn` is the column to which the commands for sorting belong.
-  private func menu(for selection: GridSelection, sortColumn: Int? = nil) -> CellMenu {
+  /// `cell` is the one to which the commands for sorting and filtering belong.
+  private func menu(for selection: GridSelection, cell: CellPosition? = nil) -> CellMenu {
     let selection = selection.adjusted(to: self.mergedAreas)
     return CellMenu(isEditable: self.isEditable, isTypingFormula: self.isTypingFormula,
                     hasCut: self.model.cut != nil,
@@ -732,7 +774,12 @@ struct SheetGrid: View {
                     canFill: !selection.isSingleCell,
                     hasTextLikeValues: {
                       self.model.hasTextLikeValues(in: selection, sheet: self.sheet.id)
-                    }, sortMenu: sortColumn.map { self.sortMenu(for: $0, selection) },
+                    }, sortMenu: cell.map { self.sortMenu(for: $0.column, selection) },
+                    filterMenu: cell.map { cell in
+                      FilterMenu(cell: cell, label: {
+                        self.model.filterLabel(at: $0, sheet: self.sheet.id)
+                      }, perform: self.filter)
+                    },
                     perform: { action in
                       self.perform(action, selection)
                     })
@@ -1781,7 +1828,7 @@ struct SheetGrid: View {
           .contentShape(Rectangle())
           .frame(width: frame.width, height: frame.height)
           .contextMenu {
-            self.menu(for: self.selection, sortColumn: self.selection.active.column)
+            self.menu(for: self.selection, cell: self.selection.active)
           }
           .offset(x: frame.minX, y: frame.minY)
           .accessibilityHidden(true)
@@ -1908,8 +1955,8 @@ struct SheetGrid: View {
         let isSelected = self.selection.contains(pos) ||
           !SheetGrid.isInside(viewport.point(at: location), .cells, viewport)
         return self.menu(for: isSelected ? self.selection : GridSelection(pos),
-                         sortColumn: self.selection.contains(pos) || !isSelected ? pos.column :
-                           self.selection.active.column)
+                         cell: self.selection.contains(pos) || !isSelected ? pos :
+                           self.selection.active)
       }
       .frame(width: self.visible.width, height: self.visible.height)
       .offset(x: self.visible.minX, y: self.visible.minY)
