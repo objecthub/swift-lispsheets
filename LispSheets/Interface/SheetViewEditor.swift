@@ -222,20 +222,20 @@ struct SheetViewEditor: View {
         }
       }
     } header: {
-      HStack(alignment: .firstTextBaseline) {
-        VStack(alignment: .leading, spacing: 2) {
+      VStack(alignment: .leading, spacing: 2) {
+        HStack {
           Text("Row invariant")
-          if invariant.isOn {
-            self.caption("Columns passed as arguments, by position")
-          }
+          Spacer()
+          Toggle("Apply the row invariant", isOn: Binding { invariant.isOn } set: { isOn in
+            self.changeInvariant { $0.isOn = isOn }
+          })
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .controlSize(.small)
         }
-        Spacer()
-        Toggle("Apply the row invariant", isOn: Binding { invariant.isOn } set: { isOn in
-          self.changeInvariant { $0.isOn = isOn }
-        })
-        .labelsHidden()
-        .toggleStyle(.switch)
-        .controlSize(.small)
+        if invariant.isOn {
+          self.caption("Columns passed as arguments, by position")
+        }
       }
     }
   }
@@ -298,10 +298,11 @@ struct SheetViewEditor: View {
                "True for \(count) of \(rows.count) rows")
           .foregroundStyle(.secondary)
         if let failure = state.failure, state.failedCount > 0 {
-          Text("""
-            \(state.failedCount) rows with errors, e.g. row \(String(failure.row + 1)): \
-            \(failure.message)
-            """)
+          Text(state.failedCount == 1 ?
+                 "Error in row \(String(failure.row + 1)): \(failure.message)" : """
+                 \(state.failedCount) rows with errors, e.g. row \(String(failure.row + 1)): \
+                 \(failure.message)
+                 """)
             .foregroundStyle(.orange)
             .textSelection(.enabled)
         }

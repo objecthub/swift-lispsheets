@@ -103,8 +103,9 @@ struct ViewCapsule: View {
         if let error = active.state.error {
           self.warning("Error", error, .red)
         } else if active.state.failedCount > 0 {
-          self.warning("\(active.state.failedCount) errors", active.state.failure?.message ?? "",
-                       .orange)
+          self.warning(active.state.failedCount == 1 ? "1 error" :
+                         "\(active.state.failedCount) errors",
+                       active.state.failure?.message ?? "", .orange)
         }
         if active.keptCount > 0 {
           HStack(spacing: 6) {
