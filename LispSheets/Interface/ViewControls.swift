@@ -64,16 +64,19 @@ struct ViewMenu: View {
         ForEach(views) { view in
           self.title(view).tag(Optional(view.id))
         }
-        if !programViews.isEmpty {
-          Section("Views of Programs") {
-            ForEach(programViews) { view in
-              self.title(view).tag(Optional(view.id))
+      }
+      .pickerStyle(.inline)
+      .labelsHidden()
+      if !programViews.isEmpty {
+        // On iOS, neither a section within a picker nor a picker within a section shows a title
+        Section("Views of Programs") {
+          ForEach(programViews) { view in
+            Toggle(isOn: Binding { view.id == activeID } set: { _ in self.select(view.id) }) {
+              self.title(view)
             }
           }
         }
       }
-      .pickerStyle(.inline)
-      .labelsHidden()
       #if os(iOS)
       Divider()
       Group {
