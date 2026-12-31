@@ -120,7 +120,7 @@ struct ViewProceduresTests {
   @Test func readsTheRowsOfAView() async throws {
     let model = try await self.makeModel([
       "E1": "=sum(filtered(C2:C6, \"Large\"))",
-      "E3": "#=(sum (filtered C* \"Large\"))",
+      "E3": "@=(sum (filtered C* \"Large\"))",
       "E4": "=length(view-rows(\"Large\"))",
       "E5": "=sum-if(filtered(A2:A6, \"Large\"), \"South\", filtered(C2:C6, \"Large\"))",
       "E6": "=join-text(\"-\", filtered(*3:*3, \"Large\"))"
@@ -348,7 +348,7 @@ struct ViewProceduresTests {
       #expect(model.programViews.isEmpty)
     }
     // Formulas cannot add views
-    let model = try await self.makeModel(["E1": "#=(add-view! \"Test\" '(1) list)"])
+    let model = try await self.makeModel(["E1": "@=(add-view! \"Test\" '(1) list)"])
     #expect(try !self.error("E1", model).isEmpty)
   }
 
