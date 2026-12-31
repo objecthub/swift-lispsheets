@@ -39,6 +39,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | [Cut, copy and paste](#cut-copy-and-paste) | Implemented |
 | [Filling cells](#filling-cells) | Implemented |
 | [Sorting](#sorting) | Implemented |
+| [Filtering rows](#filtering-rows) | Proposed |
 | [Finding and replacing](#finding-and-replacing) | Implemented |
 | Images and drawings in cells, copying and pasting images | Implemented |
 | Dropping images onto cells, and inserting them from files | Implemented |
@@ -638,6 +639,124 @@ merged cells of the sheet. The document and the interpreter get the moved cells 
 
 `SortPlan` holds which row goes where. The document and the interpreter get the moved cells like after
 pasting, so only the formulas that depend on them are computed again.
+
+### Filtering rows
+
+*This section is a proposal. Nothing of it is implemented yet.*
+
+A filter shows only the rows whose values meet conditions on one or more columns. It does not move
+or change any cell. Each sheet has at most one filter, and it always hides whole rows. There is a
+[mockup](https://claude.ai/artifact/TCJmvB53z9pQUs2zMWXwFU).
+
+**Setting a filter**
+
+- **Commands.** The context menus of the column names and of the cells have the submenu "Filter"
+  beside "Sort". For a cell with the value North, it has "Show Only “North”", "Hide “North”" and
+  "Filter by Column B…", and also "Reapply Filter" and "Remove Filter".
+- **Funnels.** While a sheet has a filter, each column with content has a funnel in its name, filled
+  if the column has a condition. A click opens the panel of the column. There, the funnels stay in
+  sight while the rows scroll, cover no content, and also work without a header. If the column is
+  too narrow, the funnel is only shown if it is filled, instead of the letter.
+- **Panel.** It has either a list of the values with checkboxes, or one condition. The grid follows
+  at once. All changes until the panel is closed are one undo step. On iPhone, it is a sheet.
+- **Rows.** The header, frozen rows and the last row are found as for sorting. The filter starts
+  below the header and ends with the last row that has content. If several rows are selected when it
+  is created, it is only about them, e.g. to leave out a row with totals below.
+
+**Conditions**
+
+- **List of values.** Equal values are one entry, with the number of their rows, in the order of
+  sorting. As there, upper and lower case make no difference. Dates are grouped by day. Blank cells,
+  errors, and values without an order, such as images, are one entry each. The list only has the
+  values of rows that meet the conditions of the other columns. It has a search field, and it shows
+  the first 1,000 entries.
+- **New values.** If the user unchecks some entries, values that appear later are shown. If the user
+  starts with "None" or "Show Only", they are hidden.
+- **Conditions.** Numbers and dates: equal, not equal, greater, less, between. Text: is, is not,
+  contains, does not contain, starts with, ends with. All: is blank, is not blank. Values of another
+  type do not meet a comparison.
+- **Functions.** The condition can also be a function in CS or Scheme, e.g. `x => x > B1`. As in
+  `count-if`, it is not called for blank cells, which do not meet it. An error in it hides nothing:
+  the old filter stays, and the panel shows the error.
+- **Several columns.** A row has to meet the conditions of all of them.
+- **Formulas** count with their results, and pending ones are computed first. If one was stopped, or
+  if the workbook is not trusted, the filter does not change, and the app says why.
+
+**While a sheet is filtered**
+
+- **Look.** The numbers of the rows are blue. There are no markers between them, since those are for
+  rows that the user has hidden. A capsule at the bottom of the grid shows "15 of 36 rows" and has
+  the button "Remove Filter".
+- **Changed values.** The filter is not applied again by itself, so a row does not disappear while
+  the user edits it. If a row should now be shown or hidden, the capsule shows "1 changed" and the
+  button "Reapply". Changing any condition also applies all others again. New rows below the last
+  one stay visible until then.
+- **Commands only change visible rows.** Copying, clearing, formatting, filling, replacing,
+  inserting images and deleting rows leave out what the filter hides. The sum of the selection does,
+  too. This is different for rows that the user has hidden, which still belong to a selection.
+- **Pasting** goes into the visible rows, one after the other. Copied rows are pasted without gaps,
+  and each formula is adjusted from its own row.
+- **Cutting and moving** need all rows. If the filter hides some of the selected ones, the app says
+  so and changes nothing.
+- **Sorting** changes only the order of the visible rows, as for hidden ones.
+- **Finding** leaves out filtered rows, but the bar shows the number of matches in them.
+- **Inserting, deleting and moving** columns and rows adapts the filter. Inserted rows are visible.
+  When a column with a condition is deleted, its condition is, too, and the others are applied
+  again.
+- **Merged cells.** All rows of a merged cell have its value in this column.
+- **Hidden rows.** A row is visible if neither the user nor the filter hides it. Removing the filter
+  does not show what the user has hidden.
+- **Nothing left.** A filter may hide all of its rows. The header or the rows after the last one
+  remain. If there are none, the first row of the filter stays visible.
+- **Tables** that are regions still have all rows, and other formulas see them, too.
+- **Undo, change handlers.** Setting, reapplying and removing a filter are one undo step each. They
+  call no change handlers, and wait while a program runs.
+
+**Formulas and programs**
+
+- **`filtered`** returns the values of a range without the rows that the filter hides:
+  `sum(filtered(E2:E36))`. It is computed again when the visible rows change. This cannot be
+  circular, since a filter is only applied by a command.
+- **Programs** use `rows-filter!` (a column and its condition: a value, a list of values, or text as
+  for `count-if`; `#f` removes it), `rows-refilter!`, `rows-unfilter!`, `row-filter` for the
+  conditions, and `filtered-rows` for the hidden indices. `hidden-rows` still returns only what the
+  user has hidden. Procedures that name a range, such as `range-clear!`, are about all of its cells.
+
+**Model**
+
+```swift
+struct SheetFilter: Hashable, Sendable {
+  var rows: ClosedRange<Int>               // without the header
+  var isOpen: Bool                         // does it grow to the last row with content?
+  var columns: [Int: ColumnFilter]
+  var hiddenRows: IndexRanges              // the result when it was applied last
+}
+
+enum ColumnFilter: Hashable, Sendable {
+  case only(Set<FilterValue>)              // new values are hidden
+  case except(Set<FilterValue>)            // new values are shown
+  case condition(FilterCondition)
+  case function(source: String, syntax: CSSyntax)
+}
+```
+
+`SheetLayout` gets `filter`, and `invisibleRows` with the rows that are hidden for either reason.
+The grid and sorting use `invisibleRows` instead of `hiddenRows`. The result is saved with the
+conditions, in a new field of `Sheet`, so a workbook that is not trusted looks as before without
+running code. `FilterPlan` finds the rows, without the interface, and `VisibleRows` maps the rows of
+a selection to those that a command may change.
+
+**Order of implementation**
+
+1. `SheetFilter`, `FilterPlan`, the file format, and adapting to changed columns and rows, with
+   tests.
+2. Commands that only change visible rows: copying, pasting, filling, clearing, formatting,
+   deleting.
+3. Funnels, panel, menus and capsule on macOS, then on iPhone and iPad.
+4. In a second pull request: conditions with functions, `filtered`, and the procedures for programs.
+
+Not part of this: filters of tables in the inspector, conditions joined with "or", conditions on
+colors, and named filter views.
 
 ### Finding and replacing
 
