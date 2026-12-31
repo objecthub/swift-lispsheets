@@ -2116,7 +2116,8 @@ nonisolated struct ProtoView: Sendable {
     init() {}
   }
 
-  /// A column with a filter
+  /// A column with a filter: either `only` or `except`, and a condition. Only one of both is
+  /// applied, and the other is kept.
   nonisolated struct Filter: Sendable {
     // SwiftProtobuf.Message conformance is added in an extension below. See the
     // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
@@ -2124,46 +2125,45 @@ nonisolated struct ProtoView: Sendable {
 
     var column: UInt32 = 0
 
-    var kind: ProtoView.Filter.OneOf_Kind? = nil
-
     /// Only these values are shown
     var only: ProtoView.Values {
-      get {
-        if case .only(let v)? = kind {return v}
-        return ProtoView.Values()
-      }
-      set {kind = .only(newValue)}
+      get {_only ?? ProtoView.Values()}
+      set {_only = newValue}
     }
+    /// Returns true if `only` has been explicitly set.
+    var hasOnly: Bool {self._only != nil}
+    /// Clears the value of `only`. Subsequent reads from it will return its default value.
+    mutating func clearOnly() {self._only = nil}
 
     /// All values except for these are shown
     var except: ProtoView.Values {
-      get {
-        if case .except(let v)? = kind {return v}
-        return ProtoView.Values()
-      }
-      set {kind = .except(newValue)}
+      get {_except ?? ProtoView.Values()}
+      set {_except = newValue}
     }
+    /// Returns true if `except` has been explicitly set.
+    var hasExcept: Bool {self._except != nil}
+    /// Clears the value of `except`. Subsequent reads from it will return its default value.
+    mutating func clearExcept() {self._except = nil}
 
     var condition: ProtoView.Condition {
-      get {
-        if case .condition(let v)? = kind {return v}
-        return ProtoView.Condition()
-      }
-      set {kind = .condition(newValue)}
+      get {_condition ?? ProtoView.Condition()}
+      set {_condition = newValue}
     }
+    /// Returns true if `condition` has been explicitly set.
+    var hasCondition: Bool {self._condition != nil}
+    /// Clears the value of `condition`. Subsequent reads from it will return its default value.
+    mutating func clearCondition() {self._condition = nil}
+
+    /// Is the condition applied? It also is if there is neither `only` nor `except`.
+    var usesCondition: Bool = false
 
     var unknownFields = SwiftProtobuf.UnknownStorage()
 
-    nonisolated enum OneOf_Kind: Equatable, Sendable {
-      /// Only these values are shown
-      case only(ProtoView.Values)
-      /// All values except for these are shown
-      case except(ProtoView.Values)
-      case condition(ProtoView.Condition)
-
-    }
-
     init() {}
+
+    fileprivate var _only: ProtoView.Values? = nil
+    fileprivate var _except: ProtoView.Values? = nil
+    fileprivate var _condition: ProtoView.Condition? = nil
   }
 
   init() {}
@@ -4939,7 +4939,7 @@ nonisolated extension ProtoView.Condition.Comparison: SwiftProtobuf._ProtoNamePr
 
 nonisolated extension ProtoView.Filter: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = ProtoView.protoMessageName + ".Filter"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}column\0\u{1}only\0\u{1}except\0\u{1}condition\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}column\0\u{1}only\0\u{1}except\0\u{1}condition\0\u{3}uses_condition\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4948,45 +4948,10 @@ nonisolated extension ProtoView.Filter: SwiftProtobuf.Message, SwiftProtobuf._Me
       // enabled. https://github.com/apple/swift-protobuf/issues/1034
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularUInt32Field(value: &self.column) }()
-      case 2: try {
-        var v: ProtoView.Values?
-        var hadOneofValue = false
-        if let current = self.kind {
-          hadOneofValue = true
-          if case .only(let m) = current {v = m; self.kind = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.kind = .only(v)
-        }
-      }()
-      case 3: try {
-        var v: ProtoView.Values?
-        var hadOneofValue = false
-        if let current = self.kind {
-          hadOneofValue = true
-          if case .except(let m) = current {v = m; self.kind = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.kind = .except(v)
-        }
-      }()
-      case 4: try {
-        var v: ProtoView.Condition?
-        var hadOneofValue = false
-        if let current = self.kind {
-          hadOneofValue = true
-          if case .condition(let m) = current {v = m; self.kind = nil}
-        }
-        try decoder.decodeSingularMessageField(value: &v)
-        if let v = v {
-          if hadOneofValue {try decoder.handleConflictingOneOf()}
-          self.kind = .condition(v)
-        }
-      }()
+      case 2: try { try decoder.decodeSingularMessageField(value: &self._only) }()
+      case 3: try { try decoder.decodeSingularMessageField(value: &self._except) }()
+      case 4: try { try decoder.decodeSingularMessageField(value: &self._condition) }()
+      case 5: try { try decoder.decodeSingularBoolField(value: &self.usesCondition) }()
       default: break
       }
     }
@@ -5000,27 +4965,27 @@ nonisolated extension ProtoView.Filter: SwiftProtobuf.Message, SwiftProtobuf._Me
     if self.column != 0 {
       try visitor.visitSingularUInt32Field(value: self.column, fieldNumber: 1)
     }
-    switch self.kind {
-    case .only?: try {
-      guard case .only(let v)? = self.kind else { preconditionFailure() }
+    try { if let v = self._only {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
-    }()
-    case .except?: try {
-      guard case .except(let v)? = self.kind else { preconditionFailure() }
+    } }()
+    try { if let v = self._except {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 3)
-    }()
-    case .condition?: try {
-      guard case .condition(let v)? = self.kind else { preconditionFailure() }
+    } }()
+    try { if let v = self._condition {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 4)
-    }()
-    case nil: break
+    } }()
+    if self.usesCondition != false {
+      try visitor.visitSingularBoolField(value: self.usesCondition, fieldNumber: 5)
     }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: ProtoView.Filter, rhs: ProtoView.Filter) -> Bool {
     if lhs.column != rhs.column {return false}
-    if lhs.kind != rhs.kind {return false}
+    if lhs._only != rhs._only {return false}
+    if lhs._except != rhs._except {return false}
+    if lhs._condition != rhs._condition {return false}
+    if lhs.usesCondition != rhs.usesCondition {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -2885,16 +2885,13 @@ final class WorkbookModel {
       }
       let active = self.activeView(ofSheet: id)
       var view = active ?? self.newView(ofSheet: id)
-      switch (hides, view.filters[pos.column]) {
-        case (false, _):
-          view.filters[pos.column] = .only([value])
-        case (true, .some(.only(let values))):
-          view.filters[pos.column] = .only(values.subtracting([value]))
-        case (true, .some(.except(let values))):
-          view.filters[pos.column] = .except(values.union([value]))
-        case (true, _):
-          view.filters[pos.column] = .except([value])
-      }
+      // A condition is kept, but not applied anymore. The values only count if they were in use.
+      var filter = view.filters[pos.column] ?? .all
+      filter.values = hides ? filter.usesCondition ? .except([value]) :
+        filter.values.setting([value], isShown: false) : .only([value])
+      filter.usesCondition = false
+      filter.unavailable = nil
+      view.filters[pos.column] = filter
       if active == nil {
         try self.addView(view, toSheet: id)
         try self.showView(view.id, ofSheet: id)

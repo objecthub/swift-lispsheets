@@ -912,38 +912,47 @@ nonisolated extension ColumnFilter {
 
   /// A filter that this version of the app does not understand is kept as a whole.
   fileprivate init(_ message: ProtoView.Filter) {
-    var rest = message
-    rest.column = 0
-    switch message.kind {
-      case .only(let values):
-        self = .only(Set(values.values.compactMap { FilterValue($0) }))
-      case .except(let values):
-        self = .except(Set(values.values.compactMap { FilterValue($0) }))
-      case .condition(let condition):
-        self = FilterCondition(condition).map { .condition($0) } ??
-          .unavailable(UnknownFields(rest))
-      case nil:
-        self = .unavailable(UnknownFields(rest))
+    let hasValues = message.hasOnly || message.hasExcept
+    self.init()
+    if message.hasOnly {
+      self.values = .only(Set(message.only.values.compactMap { FilterValue($0) }))
+    } else {
+      self.values = .except(Set(message.except.values.compactMap { FilterValue($0) }))
+    }
+    if message.hasCondition {
+      self.condition = FilterCondition(message.condition)
+    }
+    // Before both were kept, there was only one of them
+    self.usesCondition = message.usesCondition || !hasValues
+    if message.hasCondition ? self.condition == nil : !hasValues {
+      var rest = message
+      rest.column = 0
+      self = ColumnFilter(unavailable: UnknownFields(rest))
     }
   }
 
   /// The message without the column
   fileprivate var message: ProtoView.Filter {
+    if let content = self.unavailable {
+      return content.message(ProtoView.Filter.self)
+    }
     // Equal filters give the same bytes
     func message(_ values: Set<FilterValue>) -> ProtoView.Values {
       return .with {
         $0.values = values.map(\.message).sorted { $0.data.lexicographicallyPrecedes($1.data) }
       }
     }
-    switch self {
-      case .only(let values):
-        return .with { $0.only = message(values) }
-      case .except(let values):
-        return .with { $0.except = message(values) }
-      case .condition(let condition):
-        return .with { $0.condition = condition.message }
-      case .unavailable(let content):
-        return content.message(ProtoView.Filter.self)
+    return .with {
+      switch self.values {
+        case .only(let values):
+          $0.only = message(values)
+        case .except(let values):
+          $0.except = message(values)
+      }
+      if let condition = self.condition {
+        $0.condition = condition.message
+      }
+      $0.usesCondition = self.usesCondition
     }
   }
 }
