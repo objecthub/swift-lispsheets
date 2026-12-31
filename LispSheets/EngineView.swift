@@ -63,8 +63,7 @@ nonisolated final class EngineView {
     self.input = input
     self.sheet = sheet
     self.last = previous?.last
-    var columns = Set(input.definition.filters.keys)
-    columns.formUnion(input.definition.activeInvariant?.columnIndices ?? [])
+    var columns = input.definition.usedColumns
     for area in input.mergedAreas.areas where columns.contains(where: area.columns.contains) {
       columns.insert(area.columns.lowerBound)
     }
@@ -250,9 +249,17 @@ nonisolated extension TableLoader {
     }
     let definition = view.input.definition
     let area = StyleArea(columns: nil, rows: definition.rows)
-    let found = content.dataRows(in: area) { pos in
+    let cellState = { (pos: CellPosition) in
       compute(pos)
       return view.sheet.state(at: pos, previous: nil)
+    }
+    var found = content.dataRows(in: area, state: cellState)
+    if let rows = found?.rows, found?.header == nil, content.layout.frozenRows == 0,
+       rows.count > 1, definition.usedColumns.contains(where: {
+         content.isHeader(rows.lowerBound, columns: $0...$0, state: cellState)
+       }) {
+      // Beside the header, there can be something else, e.g. a limit for the row invariant
+      found = (rows.lowerBound, (rows.lowerBound + 1)...rows.upperBound)
     }
     var state = ViewState()
     if let found {

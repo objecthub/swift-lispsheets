@@ -57,6 +57,11 @@ nonisolated struct SheetView: Identifiable, Hashable, Sendable {
     return self.rowInvariant.flatMap { $0.isOn && !$0.isEmpty ? $0 : nil }
   }
 
+  /// The columns with filters, and the arguments of the row invariant if it is on
+  var usedColumns: Set<Int> {
+    return Set(self.filters.keys).union(self.activeInvariant?.columnIndices ?? [])
+  }
+
   /// Does showing the view run code of the workbook?
   var runsCode: Bool {
     return self.activeInvariant != nil

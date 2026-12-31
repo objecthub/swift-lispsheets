@@ -36,6 +36,7 @@ struct SheetViewTests {
   /// Creates a workbook whose first sheet has the rows and one view, which is active.
   private func makeModel(_ rows: [[String]]? = nil,
                          initializer: String = "",
+                         frozenRows: Int = 0,
                          _ change: (inout SheetView) -> Void = { _ in }) async throws
       -> WorkbookModel {
     var workbook = Workbook()
@@ -47,6 +48,7 @@ struct SheetViewTests {
           Cell(try CellContent(input: input))
       }
     }
+    sheet.layout.frozenRows = frozenRows
     sheet.initializer.syntax = .lispkit
     sheet.initializer.source = initializer
     var view = SheetView(name: "Test")
@@ -282,7 +284,8 @@ struct SheetViewTests {
   // MARK: - Changes of the sheet
 
   @Test func followsColumns() async throws {
-    let model = try await self.makeModel {
+    // Without the numbers, only a frozen header can be told from the other rows
+    let model = try await self.makeModel(frozenRows: 1) {
       $0.filters = [0: .only([.init(text: "South")])]
       $0.rowInvariant = self.invariant("(p, a) => a > 100", 1, 2)
     }

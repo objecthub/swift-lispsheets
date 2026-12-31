@@ -234,9 +234,9 @@ nonisolated extension WorkbookSheet {
 
   /// Does a row look like the header of the ones below? It holds the names of the columns of a
   /// table, or only text, and there is something else than text directly below one of its cells.
-  private func isHeader(_ row: Int,
-                        columns: ClosedRange<Int>?,
-                        state: (CellPosition) -> CellState?) -> Bool {
+  func isHeader(_ row: Int,
+                columns: ClosedRange<Int>?,
+                state: (CellPosition) -> CellState?) -> Bool {
     let hasNames = self.tables.contains { table in
       guard case .region(let area) = table.source else {
         return false
