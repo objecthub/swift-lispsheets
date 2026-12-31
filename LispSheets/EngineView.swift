@@ -30,6 +30,7 @@ nonisolated final class EngineView {
       self.definition.name = ""
       self.definition.hiddenColumns = IndexRanges()
       self.definition.hiddenRows = IndexRanges()
+      self.definition.filters = definition.filters.mapValues(\.applied)
       self.frozenRows = sheet.layout.frozenRows
       self.mergedAreas = sheet.layout.mergedAreas
       self.tables = sheet.tables

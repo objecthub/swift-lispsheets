@@ -310,40 +310,83 @@ nonisolated struct FilterCondition: Hashable, Sendable {
   }
 }
 
-nonisolated enum ColumnFilter: Hashable, Sendable {
-  /// Only these values are shown, so new ones are hidden.
-  case only(Set<FilterValue>)
-  /// All other values are shown, also new ones. If the set is empty, all are.
-  case except(Set<FilterValue>)
-  case condition(FilterCondition)
-  /// A filter of a newer version of the app, which is kept as it is and shows all rows
-  case unavailable(UnknownFields)
+///
+/// The filter of a column: a choice of values and a condition. Only one of both is applied. The
+/// other one is kept, so that the user can switch between them.
+///
+nonisolated struct ColumnFilter: Hashable, Sendable {
 
-  static let all = ColumnFilter.except([])
+  nonisolated enum Values: Hashable, Sendable {
+    /// Only these values are shown, so new ones are hidden.
+    case only(Set<FilterValue>)
+    /// All other values are shown, also new ones. If the set is empty, all are.
+    case except(Set<FilterValue>)
+
+    func shows(_ value: FilterValue) -> Bool {
+      switch self {
+        case .only(let values):
+          return values.contains(value)
+        case .except(let values):
+          return !values.contains(value)
+      }
+    }
+
+    /// Returns the choice after some values were shown or hidden. Whether it shows or hides new
+    /// values stays as it is.
+    func setting(_ changed: Set<FilterValue>, isShown: Bool) -> Values {
+      switch self {
+        case .only(let values):
+          return .only(isShown ? values.union(changed) : values.subtracting(changed))
+        case .except(let values):
+          return .except(isShown ? values.subtracting(changed) : values.union(changed))
+      }
+    }
+  }
+
+  var values = Values.except([])
+  /// Nil until the user has entered one that makes sense
+  var condition: FilterCondition? = nil
+  /// Is the condition applied, rather than the choice of values?
+  var usesCondition = false
+  /// A filter of a newer version of the app, which is kept as it is and shows all rows
+  var unavailable: UnknownFields? = nil
+
+  static let all = ColumnFilter()
+
+  static func only(_ values: Set<FilterValue>) -> ColumnFilter {
+    return ColumnFilter(values: .only(values))
+  }
+
+  static func except(_ values: Set<FilterValue>) -> ColumnFilter {
+    return ColumnFilter(values: .except(values))
+  }
+
+  static func condition(_ condition: FilterCondition) -> ColumnFilter {
+    return ColumnFilter(condition: condition, usesCondition: true)
+  }
+
+  /// The filter without what is not applied
+  var applied: ColumnFilter {
+    if self.unavailable != nil {
+      return .all
+    } else if self.usesCondition {
+      return self.condition.map { .condition($0) } ?? .all
+    }
+    return ColumnFilter(values: self.values)
+  }
 
   func shows(_ value: FilterValue) -> Bool {
-    switch self {
-      case .only(let values):
-        return values.contains(value)
-      case .except(let values):
-        return !values.contains(value)
-      case .condition(let condition):
-        return value.meets(condition)
-      case .unavailable:
-        return true
+    if self.unavailable != nil {
+      return true
+    } else if self.usesCondition {
+      return self.condition.map { value.meets($0) } ?? true
     }
+    return self.values.shows(value)
   }
 
   /// Can the filter leave something out?
   var isActive: Bool {
-    switch self {
-      case .only, .condition:
-        return true
-      case .except(let values):
-        return !values.isEmpty
-      case .unavailable:
-        return false
-    }
+    return self.applied != .all
   }
 }
 

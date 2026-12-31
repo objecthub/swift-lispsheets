@@ -445,16 +445,17 @@ message View {
     repeated Value operands = 2;
   }
 
-  // A column with a filter
+  // A column with a filter: either `only` or `except`, and a condition. Only one of both is
+  // applied, and the other is kept.
   message Filter {
     uint32 column = 1;
-    oneof kind {
-      // Only these values are shown
-      Values only = 2;
-      // All values except for these are shown
-      Values except = 3;
-      Condition condition = 4;
-    }
+    // Only these values are shown
+    Values only = 2;
+    // All values except for these are shown
+    Values except = 3;
+    Condition condition = 4;
+    // Is the condition applied? It also is if there is neither `only` nor `except`.
+    bool uses_condition = 5;
   }
 
   string id = 1;

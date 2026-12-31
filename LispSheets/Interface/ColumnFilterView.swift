@@ -48,14 +48,13 @@ struct FunnelButton: View {
 
 ///
 /// The panel for the filter of a column in the active view: either a list of the values, or a
-/// condition
+/// condition. What the user has chosen on one side is kept while the other one is used.
 ///
 struct ColumnFilterView: View {
   let model: WorkbookModel
   let sheet: SheetSnapshot
   let column: Int
 
-  @State private var usesCondition: Bool
   @State private var comparison: FilterCondition.Comparison
   @State private var inputs: [String]
   /// Nil until the values are found
@@ -67,11 +66,7 @@ struct ColumnFilterView: View {
     self.model = model
     self.sheet = sheet
     self.column = column
-    var condition: FilterCondition? = nil
-    if case .condition(let current) = model.activeView(ofSheet: sheet.id)?.filters[column] {
-      condition = current
-    }
-    self._usesCondition = State(initialValue: condition != nil)
+    let condition = model.activeView(ofSheet: sheet.id)?.filters[column]?.condition
     self._comparison = State(initialValue: condition?.comparison ?? .equal)
     let inputs = condition?.operands.map(\.input) ?? []
     self._inputs = State(initialValue: inputs + Array(repeating: "", count: 2 - inputs.count))
@@ -81,7 +76,11 @@ struct ColumnFilterView: View {
     return self.model.activeView(ofSheet: self.sheet.id)?.filters[self.column] ?? .all
   }
 
-  private func set(_ filter: ColumnFilter, step: AnyHashable? = nil) {
+  private func change(step: AnyHashable? = nil, _ change: (inout ColumnFilter) -> Void) {
+    var filter = self.filter
+    change(&filter)
+    // The user replaces a filter that this version of the app does not know
+    filter.unavailable = nil
     guard let view = self.model.activeView(ofSheet: self.sheet.id), self.filter != filter else {
       return
     }
@@ -95,80 +94,48 @@ struct ColumnFilterView: View {
   }
 
   private var tab: Binding<Bool> {
-    return Binding { self.usesCondition } set: { usesCondition in
-      guard usesCondition != self.usesCondition else {
-        return
-      }
-      self.usesCondition = usesCondition
-      if usesCondition {
-        self.applyCondition()
-      } else if case .condition = self.filter {
-        self.set(.all)
+    return Binding { self.filter.usesCondition } set: { usesCondition in
+      if usesCondition != self.filter.usesCondition {
+        self.change { $0.usesCondition = usesCondition }
       }
     }
   }
 
   var body: some View {
-    #if os(macOS)
-    TabView(selection: self.tab) {
-      Tab(value: false) {
-        self.page(self.values)
-      } label: {
-        Text("Values")
-      }
-      Tab(value: true) {
-        self.page(self.condition)
-      } label: {
-        Text("Condition")
-      }
-    }
-    .padding()
-    // The panel would jump if its size depended on the tab
-    .frame(width: 300, height: 400)
-    .task {
-      await self.findEntries()
-    }
-    #else
-    // A `TabView` would have its tabs at the bottom
-    VStack(spacing: 10) {
+    VStack(alignment: .leading, spacing: 10) {
       Picker("Filter by", selection: self.tab) {
         Text("Values").tag(false)
         Text("Condition").tag(true)
       }
-      .pickerStyle(.segmented)
+      // Its highlight slides, unlike that of a segmented picker on macOS
+      .pickerStyle(.tabs)
       .labelsHidden()
-      if self.usesCondition {
-        self.page(self.condition)
-      } else {
-        self.page(self.values)
-      }
-    }
-    .padding()
-    .frame(minWidth: 300, minHeight: 380)
-    .presentationDetents([.medium, .large])
-    .task {
-      await self.findEntries()
-    }
-    #endif
-  }
-
-  private func page(_ content: some View) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
+      .buttonSizing(.flexible)
       Text(verbatim: ColumnTitles(model: self.model, sheet: self.sheet).title(of: self.column))
         .font(.headline)
         .lineLimit(1)
-      content
+      if self.filter.usesCondition {
+        self.condition
+      } else {
+        self.values
+      }
       if let error = self.error {
         Text(verbatim: error)
           .font(.caption)
           .foregroundStyle(.red)
       }
     }
+    .padding()
+    // The panel would jump if its size depended on the tab
     #if os(macOS)
-    // Inside of the box that belongs to the tabs
-    .padding(10)
+    .frame(width: 280, height: 390, alignment: .top)
+    #else
+    .frame(minWidth: 300, minHeight: 380, maxHeight: .infinity, alignment: .top)
+    .presentationDetents([.medium, .large])
     #endif
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .task {
+      await self.findEntries()
+    }
   }
 
   private func findEntries() async {
@@ -198,18 +165,18 @@ struct ColumnFilterView: View {
         .textFieldStyle(.roundedBorder)
       HStack {
         Button("All") {
-          self.set(self.searchText.isEmpty ? .all : self.setting(found, true))
+          self.set(found, isShown: true)
         }
         Button("None") {
-          self.set(self.searchText.isEmpty ? .only([]) : self.setting(found, false))
+          self.set(found, isShown: false)
         }
       }
       .buttonStyle(.borderless)
       ScrollView {
         LazyVStack(alignment: .leading, spacing: 4) {
           ForEach(found) { entry in
-            Toggle(isOn: Binding { self.filter.shows(entry.value) } set: { isOn in
-              self.set(self.setting([entry], isOn))
+            Toggle(isOn: Binding { self.filter.values.shows(entry.value) } set: { isOn in
+              self.change { $0.values = $0.values.setting([entry.value], isShown: isOn) }
             }) {
               HStack {
                 Text(verbatim: entry.label)
@@ -244,18 +211,13 @@ struct ColumnFilterView: View {
     }
   }
 
-  /// Returns the filter after the user has checked or unchecked some values. Whether it shows or
-  /// hides new values stays as it is.
-  private func setting(_ entries: [WorkbookModel.FilterEntry], _ isOn: Bool) -> ColumnFilter {
-    let changed = Set(entries.map(\.value))
-    if case .only(let values) = self.filter {
-      return .only(isOn ? values.union(changed) : values.subtracting(changed))
+  /// Checks or unchecks all values, or only those that the search has found.
+  private func set(_ found: [WorkbookModel.FilterEntry], isShown: Bool) {
+    self.change {
+      $0.values = !self.searchText.isEmpty ?
+        $0.values.setting(Set(found.map(\.value)), isShown: isShown) :
+        isShown ? .except([]) : .only([])
     }
-    var hidden: Set<FilterValue> = []
-    if case .except(let values) = self.filter {
-      hidden = values
-    }
-    return .except(isOn ? hidden.subtracting(changed) : hidden.union(changed))
   }
 
   // MARK: - Condition
@@ -298,13 +260,10 @@ struct ColumnFilterView: View {
     }
   }
 
-  /// Uses the condition as soon as it makes sense.
+  /// Uses the condition as soon as it makes sense. Until then, all rows are shown.
   private func applyCondition() {
-    // A text field can set its text again when it disappears with its tab
-    if self.usesCondition,
-       let condition = FilterCondition(self.comparison, inputs: self.inputs) {
-      self.set(.condition(condition),
-               step: [AnyHashable("condition"), AnyHashable(self.column)])
+    self.change(step: [AnyHashable("condition"), AnyHashable(self.column)]) {
+      $0.condition = FilterCondition(self.comparison, inputs: self.inputs)
     }
   }
 }

@@ -260,8 +260,7 @@ struct SidebarView: View {
       }
       ForEach(sheet.views) { view in
         self.row(.view(view.id, sheet.id), view.name,
-                 systemImage: "line.3.horizontal.decrease",
-                 hasError: self.model.error(of: view.id, ofSheet: sheet.id) != nil, depth: 1) {
+                 systemImage: "line.3.horizontal.decrease", depth: 1) {
           ViewStatus(model: self.model, view: view.id, sheet: sheet.id)
         }
         .contextMenu {
@@ -317,13 +316,12 @@ struct SidebarView: View {
   private func row(_ item: WorkbookItem,
                    _ title: String,
                    systemImage: String,
-                   hasError: Bool = false,
                    depth: Int = 0,
                    isExpanded: Bool? = nil,
                    toggle: @escaping () -> Void = {},
                    @ViewBuilder status: () -> some View) -> some View {
     let isRenamed = self.renamedItem == item
-    SidebarRow(title: title, systemImage: systemImage, hasError: hasError, depth: depth,
+    SidebarRow(title: title, systemImage: systemImage, depth: depth,
                highlight: item != self.item ? .none : self.assetID == nil ? .selected : .visible,
                isExpanded: isExpanded, toggle: toggle, select: {
       self.assetID = nil
@@ -529,8 +527,6 @@ struct SidebarRow<Status: View>: View {
 
   let title: String
   let systemImage: String
-  /// Is the title red?
-  let hasError: Bool
   let depth: Int
   let highlight: Highlight
   /// Nil if there is nothing below the row
@@ -545,7 +541,6 @@ struct SidebarRow<Status: View>: View {
 
   init(title: String,
        systemImage: String,
-       hasError: Bool,
        depth: Int,
        highlight: Highlight,
        isExpanded: Bool?,
@@ -555,7 +550,6 @@ struct SidebarRow<Status: View>: View {
        @ViewBuilder status: () -> Status) {
     self.title = title
     self.systemImage = systemImage
-    self.hasError = hasError
     self.depth = depth
     self.highlight = highlight
     self.isExpanded = isExpanded
@@ -605,7 +599,6 @@ struct SidebarRow<Status: View>: View {
     HStack(spacing: SidebarMetrics.spacing) {
       self.icon
       Text(verbatim: self.title)
-        .foregroundStyle(self.hasError ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
         .lineLimit(1)
         .truncationMode(.middle)
       Spacer(minLength: 0)

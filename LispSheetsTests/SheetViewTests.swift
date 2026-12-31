@@ -192,6 +192,58 @@ struct SheetViewTests {
     #expect(try self.shown(model) == [1, 6])
   }
 
+  @Test func keepsValuesAndCondition() async throws {
+    let model = try await self.makeModel { $0.filters[0] = .only([.init(text: "North")]) }
+    let id = self.sheet(model).id
+    let view = self.sheet(model).views[0].id
+    func change(_ change: (inout ColumnFilter) -> Void) async throws {
+      var filter = try #require(self.sheet(model).views[0].filters[0])
+      change(&filter)
+      try self.step {
+        try model.setFilter(filter, ofColumn: 0, view: view, sheet: id)
+      }
+      await model.waitUntilIdle()
+    }
+    let values = try self.shown(model)
+    // Without a condition, all rows are shown
+    try await change { $0.usesCondition = true }
+    #expect(try self.shown(model) == [1, 2, 3, 4, 5, 6])
+    let condition = try #require(FilterCondition(.startsWith, inputs: ["s"]))
+    try await change { $0.condition = condition }
+    #expect(try self.shown(model) == [1, 3, 6])
+    try await change { $0.usesCondition = false }
+    #expect(try self.shown(model) == values)
+    #expect(self.sheet(model).views[0].filters[0]?.condition == condition)
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(try self.shown(model) == [1, 3, 6])
+    #expect(self.sheet(model).views[0].filters[0]?.values == .only([.init(text: "North")]))
+    // The menu of a cell chooses values, but not on top of those that were not in use
+    self.undoManager.beginUndoGrouping()
+    try await model.filterRows(byValueAt: try self.position("A5"), hides: true, ofSheet: id)
+    self.undoManager.endUndoGrouping()
+    await model.waitUntilIdle()
+    let filter = try #require(self.sheet(model).views[0].filters[0])
+    #expect(filter.values == .except([.init(text: "East")]) && !filter.usesCondition)
+    #expect(filter.condition == condition)
+  }
+
+  @Test func readsFiltersOfOtherVersions() throws {
+    let condition = FilterCondition(.greater, .number(1))
+    var view = SheetView(name: "Test")
+    view.filters[0] = .condition(condition)
+    var message = view.message
+    // Once, there was either a choice of values or a condition
+    message.filters[0].clearExcept()
+    message.filters[0].usesCondition = false
+    #expect(try SheetView(message, layout: SheetLayout()).filters[0] == .condition(condition))
+    // A condition of a newer version
+    message.filters[0].condition.comparison = .UNRECOGNIZED(99)
+    let newer = try SheetView(message, layout: SheetLayout())
+    #expect(newer.filters[0]?.isActive == false)
+    #expect(newer.message == message)
+  }
+
   // MARK: - Row invariants
 
   @Test func appliesFunctions() async throws {
@@ -402,7 +454,9 @@ struct SheetViewTests {
       1: .except([.number(3.5), .date(CellDate(year: 2026, month: 12, day: 31))]),
       2: .condition(FilterCondition(.between, .number(1), .number(2))),
       3: .condition(FilterCondition(.isBlank)),
-      4: .all
+      4: .all,
+      5: ColumnFilter(values: .only([.number(1)]), condition: FilterCondition(.isBlank)),
+      6: ColumnFilter(values: .except([.blank]), usesCondition: true)
     ]
     var invariant = self.invariant("ok?", 3, 1, syntax: .lispkit)
     invariant.columns.append(.deleted("Old"))
