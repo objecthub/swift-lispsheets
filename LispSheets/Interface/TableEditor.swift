@@ -567,7 +567,7 @@ struct TableFields: View {
         })
         Text("""
           True, false or the rows that are not valid, e.g. \
-          table => duplicate-rows(table, "Name")
+          table => unique-column-values(table, "Name")
           """)
           .font(.caption)
           .foregroundStyle(.secondary)

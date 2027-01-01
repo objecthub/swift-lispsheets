@@ -598,7 +598,7 @@ struct WorkbookProceduresTests {
     ])
     workbook.sheets[0].tables = [
       TableDefinition(name: "T", tableInvariant: WholeTableInvariant(
-        predicate: "t => if C1 == 0 then duplicate-rows(t, 0) else sum(t.n) <= C1"),
+        predicate: "t => if C1 == 0 then unique-column-values(t, 0) else sum(t.n) <= C1"),
                       source: .region(try #require(CellArea("A1:A3"))))
     ]
     let model = try await self.makeModel(workbook)

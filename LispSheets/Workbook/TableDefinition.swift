@@ -134,7 +134,7 @@ nonisolated struct WholeTableInvariant: Hashable, Sendable {
   /// The rest is kept while it is off.
   var isOn = true
   /// It receives the table and returns true, false, or a list of the rows that violate the
-  /// invariant, e.g. `table => duplicate-rows(table, "Name")`.
+  /// invariant, e.g. `table => unique-column-values(table, "Name")`.
   var predicate: String
   var syntax: CSSyntax
   var unknown = UnknownFields()

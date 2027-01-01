@@ -305,7 +305,7 @@ nonisolated struct NameChange: Hashable, Sendable {
   }
 
   /// Does the table invariant of a table contain the old name? It receives the table, so it can use
-  /// the columns without the name of the table, e.g. in `duplicate-rows(table, "Q1")`.
+  /// the columns without the name of the table, e.g. in `unique-column-values(table, "Q1")`.
   func isMentioned(inInvariantOf table: TableDefinition, ofSheet sheet: String) -> Bool {
     let source = table.tableInvariant?.predicate
     if case .column(let own, let name) = self.kind, own == sheet, name == table.name, let source {

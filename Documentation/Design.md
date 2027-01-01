@@ -1087,7 +1087,7 @@ struct TableInvariant: Sendable {
 
 struct WholeTableInvariant: Sendable {
   var isOn: Bool
-  var predicate: String            // e.g. table => duplicate-rows(table, "Name")
+  var predicate: String            // e.g. table => unique-column-values(table, "Name")
   var syntax: CSSyntax
 }
 ```
@@ -1126,9 +1126,12 @@ after each change of the table and of anything else that the predicate reads.
 - **Marks only.** As for row invariants, the app never refuses an input. Otherwise, the user could not
   swap two names, since one of them appears twice in between.
 - **`table-valid?`** is false in all cases but the first one, also if each row is valid.
-- **One invariant.** Since it is code, it can check several conditions. `merge-invariant-results`
-  combines their results, and `duplicate-rows` finds values that appear more than once. Both are in
-  `(lispsheets workbook)`: see [Workbook.md](Workbook.md).
+- **One invariant.** Since it is code, it can check several conditions. `unique-column-values`
+  checks that no value appears more than once, and `merge-invariant-results` combines results. Both
+  are in `(lispsheets workbook)`: see [Workbook.md](Workbook.md).
+- **Equality by type.** The type of a column determines which of its values are the same, e.g. dates
+  that are the same point in time. Code gets this comparison as a procedure with `column-equality`. It
+  and `unique-column-values` compare the same keys, so they always agree.
 - **Names of columns** are text in the predicate. If the user renames a column, the app does not change
   them, but shows that the old name still appears there.
 - **The table itself.** The predicate cannot use the table by its name, such as `Data.Sales`. This is a
@@ -1539,7 +1542,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `rows-move!`, `columns-move!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `columns-hide!`, `columns-unhide!`, `hidden-columns`, `rows-hide!`, `rows-unhide!`, `hidden-rows`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
-| Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!`, `duplicate-rows`, `merge-invariant-results` |
+| Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!`, `unique-column-values`, `column-equality`, `merge-invariant-results` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |
 | Buttons | `button`, `button-cell`: see [Buttons in sheets](#buttons-in-sheets) |
 | Views | `add-view!`, `views`, `view-rows`, `remove-view!`: see [Sheet views](#sheet-views) |

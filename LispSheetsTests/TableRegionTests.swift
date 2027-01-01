@@ -315,7 +315,7 @@ struct TableRegionTests {
     let model = try await self.makeModel()
     let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
     var table = self.table(model)
-    table.tableInvariant = WholeTableInvariant(predicate: "t => duplicate-rows(t, \"item\")")
+    table.tableInvariant = WholeTableInvariant(predicate: "t => unique-column-values(t, \"item\")")
     try await self.step { try model.setTable(table, ofSheet: sheet) }
     await model.waitUntilIdle()
     #expect(model.tableState(id).invariantResult == .satisfied)
@@ -344,7 +344,7 @@ struct TableRegionTests {
     let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
     var table = self.table(model)
     // It does not contain the name of the table
-    table.tableInvariant = WholeTableInvariant(predicate: "t => duplicate-rows(t, \"item\")")
+    table.tableInvariant = WholeTableInvariant(predicate: "t => unique-column-values(t, \"item\")")
     try await self.step { try model.setTable(table, ofSheet: sheet) }
     try await self.step { try model.renameColumn("amount", to: "n", ofTable: id, sheet: sheet) }
     #expect(model.leftUses == [])
