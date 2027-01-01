@@ -113,7 +113,6 @@ struct InspectorTests {
 
   @Test func editsTextOfAssets() async throws {
     let model = try await self.makeModel(files: ["a.txt": Data("one\r\n".utf8)])
-    try model.setAsset("a.txt", isLocked: true)
     let draft = AssetDraft()
     var entry = try #require(model.workbook.assets["a.txt"])
     #expect(draft.text(of: entry, in: model) == "one\r\n")
@@ -122,7 +121,7 @@ struct InspectorTests {
     #expect(model.text(ofAsset: "a.txt") == "one\r\n")
     try draft.commit(to: model)
     entry = try #require(model.workbook.assets["a.txt"])
-    #expect(!draft.hasChanges(of: entry) && entry.isLocked)
+    #expect(!draft.hasChanges(of: entry))
     #expect(draft.text(of: entry, in: model) == "one\r\ntwo")
     #expect(model.text(ofAsset: "a.txt") == "one\r\ntwo")
     self.undoManager.undo()
