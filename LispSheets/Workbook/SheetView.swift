@@ -467,6 +467,22 @@ nonisolated extension WorkbookSheet {
                     .prefix(20))
   }
 
+  /// Returns the rows that a view is about, and the header if there is one. `rows` limits them, and
+  /// `usedColumns` are the columns whose values the view uses.
+  func dataRows(in rows: ClosedRange<Int>?,
+                usedColumns: Set<Int>,
+                state: (CellPosition) -> CellState?) -> (header: Int?, rows: ClosedRange<Int>)? {
+    let found = self.dataRows(in: StyleArea(columns: nil, rows: rows), state: state)
+    if let rows = found?.rows, found?.header == nil, self.layout.frozenRows == 0,
+       rows.count > 1, usedColumns.contains(where: {
+         self.isHeader(rows.lowerBound, columns: $0...$0, state: state)
+       }) {
+      // Beside the header, there can be something else, e.g. a limit for the row invariant
+      return (rows.lowerBound, (rows.lowerBound + 1)...rows.upperBound)
+    }
+    return found
+  }
+
   /// Returns the names of columns before they are deleted. Only the content of the document is
   /// known here, so a header that a formula computes is not found.
   func namesForDeletion() -> (Int) -> String {
@@ -476,8 +492,8 @@ nonisolated extension WorkbookSheet {
       }
       return CellState(value)
     }
-    let header = self.dataRows(in: StyleArea(columns: nil, rows: nil), state: state)?.header
     return { column in
+      let header = self.dataRows(in: nil, usedColumns: [column], state: state)?.header
       let text = self.headerText(column, header: header, state: state)
       return text.isEmpty ? "Column \(CellPosition.columnName(column))" : text
     }

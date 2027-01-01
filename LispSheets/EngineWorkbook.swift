@@ -67,14 +67,18 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The files that programs change directly
   let live: LiveAssets
 
-  /// The commands and change handlers that programs have added
+  /// The commands, change handlers and views that programs have added
   let hooks = ProgramHooks()
+
+  /// The environment of the formulas that find the rows of views for code
+  private let viewEnv: Env
 
   /// Refers to `hooks`, so that the garbage collector sees them
   private let hooksEnvironment: Environment
 
   /// Does the running program belong to the workbook or to a sheet? Nil if no program is running
-  /// that can add commands and change handlers, i.e. an initializer or a program that may write.
+  /// that can add commands, change handlers and views, i.e. an initializer or a program that may
+  /// write.
   private var scope: ProgramScope? = nil
 
   nonisolated enum ProgramScope {
@@ -120,6 +124,8 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     self.live = live
     self.assetCatalog = workbook.assets
     self.hooksEnvironment = Environment(in: self.engine.context)
+    self.viewEnv = try self.engine.cs.makeEnvironment(
+      importing: CSContext.defaultLibraries + [WorkbookProcedures.viewLibraryName])
     self.procedureCall = try ProcedureCall(self.engine)
     self.refreshesTables = workbook.settings.tableRefresh == .automatic
     self.loader = try TableLoader(self, procedureCall: self.procedureCall)
@@ -450,13 +456,14 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     return populate
   }
 
-  /// Throws if the running code must not add or remove commands and change handlers.
+  /// Throws if the running code must not add or remove commands, change handlers and views.
   func checkHooks() throws {
     if let run = self.writingRun {
       try run.checkWriting()
     } else if self.scope == nil {
       throw RuntimeError.custom("error", "only initializers, and programs that can change the " +
-                                  "workbook, can add or remove commands and change handlers", [])
+                                  "workbook, can add or remove commands, change handlers and " +
+                                  "views", [])
     }
   }
 
@@ -582,6 +589,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       self.assetsWritten(Set(run.changedAssets.keys))
     }
     self.reset(from: run.workbook, to: run.original)
+    self.viewsChanged(in: run.original)
   }
 
   /// Changes the sheets from the content of `old` to that of `new`.
@@ -762,6 +770,56 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     let isSame = old?.input.definition.id == input.definition.id
     self.views[id] = EngineView(input, sheet: sheet, previous: isSame ? old : nil)
     return true
+  }
+
+  /// Returns the formula for a query of a sheet (see `EngineSheet.position(ofView:)`).
+  func viewFormula(_ index: Int) throws -> CSFormula {
+    return try self.engine.cs.makeFormula("(compute-view \(index))",
+                                          options: SchemeEngine.options(.lispkit),
+                                          in: self.viewEnv)
+  }
+
+  /// Returns the names of the views of a sheet: those of the document, and then those of programs.
+  func viewNames(of sheet: EngineSheet, in workbook: Workbook) -> [String] {
+    return (workbook[sheet: sheet.id]?.views.map(\.name) ?? []) +
+      self.hooks.views.filter { $0.sheet == sheet.id }.map(\.name)
+  }
+
+  /// Returns what a view of a sheet consists of now, or for nil the names of all views.
+  func source(of name: String?, in sheet: EngineSheet) -> EngineSheet.ViewSource {
+    return self.source(of: name, in: sheet, self.currentDocument ?? Workbook())
+  }
+
+  private func source(of name: String?,
+                      in sheet: EngineSheet,
+                      _ workbook: Workbook) -> EngineSheet.ViewSource {
+    guard let name else {
+      return .names(self.viewNames(of: sheet, in: workbook))
+    }
+    let content = workbook[sheet: sheet.id]
+    let view = content?.views.first { $0.name == name } ??
+      self.hooks.views.first { $0.sheet == sheet.id && $0.name == name }?.definition
+    return .view(content.flatMap { content in view.map { EngineView.Input($0, in: content) } })
+  }
+
+  /// Makes the formulas pending that use views which are not the same anymore in `workbook`. Has to
+  /// be called after views or the layout of sheets have changed. Returns true if there are any.
+  @discardableResult
+  func viewsChanged(in workbook: Workbook) -> Bool {
+    var changes = EngineChanges()
+    for sheet in self.sheets {
+      changes.add(sheet.invalidateViewQueries { self.source(of: $0, in: sheet, workbook) },
+                  of: sheet)
+    }
+    self.invalidate(changes)
+    return !changes.isEmpty
+  }
+
+  /// Has to be called after a program has added or removed a view.
+  func programViewsChanged() {
+    if let document = self.currentDocument {
+      self.viewsChanged(in: document)
+    }
   }
 
   /// Returns the new expressions of the row invariants of `workbook` whose references are moved.

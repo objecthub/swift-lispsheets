@@ -55,6 +55,7 @@ This one, written in Scheme, adds a command to the menu Commands:
 - **Sorting** by one or several columns.
 - **Sheet views** show only some rows and columns of a sheet. Each view has a name, defines the rows
   by filters on columns and by a function in CS or LispKit, and has its own hidden rows and columns.
+  Formulas can compute with the rows of a view, and programs can add views.
 - **Finding and replacing** in a sheet, a selection or the whole workbook, also with regular
   expressions.
 - **Columns and rows** can be inserted, deleted, moved, hidden and frozen. Rows adapt their height
@@ -181,7 +182,8 @@ The next two sections explain how the app works inside.
 - **Sheet views.** `SheetView` is the definition of a view. `EngineView` finds the rows in the
   background, like the result of a formula, and `WorkbookModel.activeViews` holds them for the
   interface. A `SheetSnapshot` contains the sheet with these rows hidden. `VisibleRows` lets
-  commands work with the visible rows as if they were next to each other.
+  commands work with the visible rows as if they were next to each other. Formulas get the rows of
+  any view through `View.sld`, and `EngineSheet` keeps them like the results of formulas.
 - **Finding.** `CellSearch` has the rules, which programs use, too, and `CellFinder` the state of
   the find bar.
 - **Row heights.** `RowHeights` measures the rows that adapt to their content. These heights are not

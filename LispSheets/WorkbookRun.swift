@@ -49,6 +49,10 @@ nonisolated final class WorkbookRun {
   /// dependents takes time.
   private var written: [SheetID: Set<CellPosition>] = [:]
 
+  /// Has the program changed something besides cells since the last `flush`? This can be the layout
+  /// or the views of a sheet, on which the rows of views depend.
+  private var hasChangedSheets = false
+
   /// The assets that the program has changed, by their keys (see `AssetCatalog.key`). The data is
   /// nil if the program has deleted the asset.
   private(set) var changedAssets: [String: Data?] = [:]
@@ -108,6 +112,10 @@ nonisolated final class WorkbookRun {
       self.written = [:]
       self.engine.invalidate(written)
     }
+    if self.hasChangedSheets {
+      self.hasChangedSheets = false
+      self.engine.viewsChanged(in: self.workbook)
+    }
   }
 
   // MARK: - Writing
@@ -147,6 +155,7 @@ nonisolated final class WorkbookRun {
                                 [.makeString(sheet.name)])
     }
     self.hasChanges = true
+    self.hasChangedSheets = true
     try change(&self.workbook.sheets[index])
   }
 
@@ -361,6 +370,7 @@ nonisolated final class WorkbookRun {
     let old = self.workbook
     self.hasChanges = true
     self.hasMovedCells = true
+    self.hasChangedSheets = true
     self.workbook.setPredicates(self.engine.predicates(in: old, after: plan, ofSheet: sheet.id))
     self.workbook.move(plan, ofSheet: sheet.id,
                        sources: self.engine.sources(after: plan, ofSheet: sheet.id))

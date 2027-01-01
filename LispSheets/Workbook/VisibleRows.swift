@@ -223,13 +223,13 @@ nonisolated enum HiddenRowsError: LocalizedError, Equatable {
   var errorDescription: String? {
     switch self {
       case .selection:
-        return "The view hides some of the selected rows. Show all rows first."
+        return "The view hides some of the selected rows. Choose “No View” first."
       case .target:
-        return "The view hides rows in this place. Show all rows first."
+        return "The view hides rows in this place. Choose “No View” first."
       case .columns:
-        return "Whole columns can only be pasted while all rows are visible. Show all rows first."
+        return "The view hides rows, so whole columns cannot be pasted. Choose “No View” first."
       case .mergedCell:
-        return "The view hides rows of a merged cell. Show all rows first."
+        return "The view hides rows of a merged cell. Choose “No View” first."
     }
   }
 }

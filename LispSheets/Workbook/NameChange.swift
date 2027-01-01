@@ -8,7 +8,8 @@ import LispKit
 import LispKitCS
 
 ///
-/// A new name of a sheet or a table. Formulas follow, but the text of programs stays as it is.
+/// A new name of a sheet, a table or a view. Formulas follow, but the text of programs stays as it
+/// is.
 ///
 nonisolated struct NameChange: Hashable, Sendable {
 
@@ -16,11 +17,23 @@ nonisolated struct NameChange: Hashable, Sendable {
     case sheet
     /// A table of the sheet with this name
     case table(sheet: String)
+    /// A view of the sheet with this name
+    case view(sheet: String)
   }
 
   let kind: Kind
   let old: String
   let new: String
+
+  /// The name of the sheet to which the table or view belongs
+  var sheet: String? {
+    switch self.kind {
+      case .sheet:
+        return nil
+      case .table(let sheet), .view(let sheet):
+        return sheet
+    }
+  }
 
   /// Returns the source of a formula with the new name. `isOwnSheet` tells that the formula belongs
   /// to the sheet of the table, so that `self` is this sheet.
@@ -28,7 +41,12 @@ nonisolated struct NameChange: Hashable, Sendable {
   /// For a sheet, this replaces each use of the name as a variable, e.g. in `Data.A1`,
   /// `Data.Sales` or `f(Data)`, and for a table each use after the name of its sheet. A formula
   /// that has a local variable of this name still works, since the variable gets the new name, too.
+  /// For a view, see `ViewReference`.
   func source(from source: String, syntax: CSSyntax, isOwnSheet: Bool) -> String {
+    if case .view(let sheet) = self.kind {
+      return ViewReference.renaming(self.old, ofSheet: sheet, to: self.new, in: source, syntax,
+                                    isOwnSheet: isOwnSheet)
+    }
     // Most formulas do not contain the name. In quotes, these characters have a backslash.
     guard source.contains(self.old) || self.old.contains(where: { "`|\\".contains($0) }) else {
       return source
@@ -83,6 +101,8 @@ nonisolated struct NameChange: Hashable, Sendable {
         // `x.Data.Sales` is something else
         return isOwnSheet && tokens[index - 2].isKeyword("self") ||
           tokens[index - 2].isIdent(sheet) && !(index > 2 && tokens[index - 3].isPunct("."))
+      case .view:
+        return false
     }
   }
 
@@ -222,15 +242,21 @@ nonisolated struct NameChange: Hashable, Sendable {
           return sheet + "." + self.new
         }
         return nil
+      case .view:
+        return nil
     }
   }
 
   // MARK: - Programs
 
   /// Does code contain the old name as a whole word? This does not tell what the word means there.
+  /// Names of views are always in quotes.
   func isMentioned(in source: String?) -> Bool {
     guard let source else {
       return false
+    }
+    if case .view = self.kind {
+      return source.contains(ViewReference.quoted(self.old))
     }
     func isPart(_ char: Character?) -> Bool {
       return char.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" } ?? false
@@ -290,11 +316,11 @@ nonisolated enum CodeName {
 
 nonisolated extension Workbook {
 
-  /// Changes the name in all formulas and row invariants. The sheet or table itself must have its
-  /// new name already.
+  /// Changes the name in all formulas and row invariants. The sheet, table or view itself must have
+  /// its new name already.
   mutating func renameUses(_ change: NameChange) {
     for index in self.sheets.indices {
-      let isOwnSheet = change.kind == .table(sheet: self.sheets[index].name)
+      let isOwnSheet = change.sheet == self.sheets[index].name
       var sources: [CellPosition: CellContent] = [:]
       for (pos, cell) in self.sheets[index].cells {
         if case .formula(let source, let syntax) = cell.content {
@@ -319,11 +345,17 @@ nonisolated extension Workbook {
   /// Returns where the old name still appears: in the code of programs and tables, and in quotes in
   /// formulas. `data` returns the data of an asset.
   func uses(after change: NameChange, data: (String) -> Data?) -> [NameUse] {
-    let quoted = "\"\(change.old)\""
+    // Text with the name of a view often means something else
+    let isLeft = { (source: String) -> Bool in
+      if case .view = change.kind {
+        return ViewReference.isMentioned(change.old, in: source)
+      }
+      return source.contains("\"\(change.old)\"")
+    }
     var uses = self.sheets.flatMap { sheet in
       sheet.cells.filter { _, cell in
         if case .formula(let source, _) = cell.content {
-          return source.contains(quoted)
+          return isLeft(source)
         }
         return false
       }.keys.sorted().map { NameUse.cell(sheet.id, $0) }
@@ -333,7 +365,7 @@ nonisolated extension Workbook {
           change.isMentioned(in: table.invariant?.predicate) {
         uses.append(.tableCode(sheet.id, table.id))
       }
-      for view in sheet.views where view.rowInvariant?.predicate.contains(quoted) ?? false {
+      for view in sheet.views where view.rowInvariant.map({ isLeft($0.predicate) }) ?? false {
         uses.append(.viewCode(sheet.id, view.id))
       }
     }

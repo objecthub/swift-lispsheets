@@ -22,13 +22,17 @@
           ;; Dates
           today now date year month day weekday days-between add-months
           ;; Lookup
-          lookup match-index cell-at)
+          lookup match-index cell-at
+          ;; Views
+          filtered)
 
   (import (except (lispkit base) min max)
           (prefix (only (lispkit base) min max) base-)
           (lispkit gvector)
           (lispkit date-time)
-          (lispkit cs))
+          (lispkit cs)
+          (only (lispsheets workbook native) cells-in-rows)
+          (only (lispsheets workbook view) view-rows))
 
   (begin
 
@@ -523,5 +527,19 @@
                 (cell-ref (cell-range-sheet range) (+ column1 column) (+ row1 row))
                 (error "cell-at: $0 has no cell at row $1 and column $2"
                        range row column))))))
+
+    ;; Views
+
+    ;; Returns the values of the cells of a range that are in the rows which a view of its sheet
+    ;; shows, including void for blanks. Only these cells are read.
+    (define (filtered range name)
+      (if (not (cell-range? range))
+          (error "filtered: $0 is not a range" range))
+      (if (not (cell-range-column1 range))
+          ;; New columns belong to the range, too
+          (range-ref (cell-range-sheet range) #f (cell-range-row1 range)
+                     #f (cell-range-row2 range)))
+      (map (lambda (cell) (apply cell-ref cell))
+           (cells-in-rows range (view-rows name (cell-range-sheet range)))))
   )
 )

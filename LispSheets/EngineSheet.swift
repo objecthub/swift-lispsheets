@@ -76,6 +76,9 @@ nonisolated final class EngineSheet: CSSheet {
   private unowned let workbook: EngineWorkbook
   private var contents: [CellPosition: Content] = [:]
 
+  /// What code has asked about views (see `ViewQuery`)
+  private var viewQueries: [ViewQuery] = []
+
   /// The tables in the order of the document
   private(set) var tables: [EngineTable] = []
 
@@ -114,7 +117,7 @@ nonisolated final class EngineSheet: CSSheet {
   override func cell(column: Int, row: Int) throws -> CSCell {
     let pos = CellPosition(column: column, row: row)
     let run = self.workbook.writingRun
-    if let run, case .some(.formula(_, let result)) = self.contents[pos] {
+    if let run, case .some(.formula(_, let result)) = self.content(at: pos) {
       if result == nil {
         // The formula may read an asset
         try? run.takeOverFiles()
@@ -123,7 +126,7 @@ nonisolated final class EngineSheet: CSSheet {
         run.flush()
       }
     }
-    switch self.contents[pos] {
+    switch self.content(at: pos) {
       case .none:
         return .value(.void)
       case .value(let value, _):
@@ -134,6 +137,10 @@ nonisolated final class EngineSheet: CSSheet {
         // If a table has to be loaded, the evaluation should end soon
         guard !self.workbook.loader.isWaiting else {
           throw self.workbook.loader.waitingError
+        }
+        if let index = pos.viewQuery {
+          self.viewQueries[index].source = self.workbook.source(of: self.viewQueries[index].name,
+                                                                in: self)
         }
         run?.beginFormula(at: pos, of: self.id)
         self.workbook.computing.begin(pos, of: self.id)
@@ -178,7 +185,10 @@ nonisolated final class EngineSheet: CSSheet {
       return
     }
     self.workbook.writingRun?.endFormula(at: pos, of: self.id)
-    if case .some(.formula(let formula, _)) = self.contents[pos] {
+    let result = self.withViewNames(result)
+    if let index = pos.viewQuery {
+      self.viewQueries[index].result = result
+    } else if case .some(.formula(let formula, _)) = self.contents[pos] {
       self.contents[pos] = .formula(formula, result)
       if case .object(let value) = result.value, let object = value as? NativeObject {
         // Code may have changed the object since its picture was made
@@ -196,7 +206,7 @@ nonisolated final class EngineSheet: CSSheet {
       return
     }
     self.markedTag = gc.tag
-    for content in self.contents.values {
+    for content in Array(self.contents.values) + self.viewQueries.map(\.content) {
       switch content {
         case .value:
           // No code has access to the value
@@ -213,6 +223,86 @@ nonisolated final class EngineSheet: CSSheet {
           gc.markLater(.error(error))
       }
     }
+  }
+
+  // MARK: - Views
+
+  ///
+  /// What code has asked about the views of the sheet: which rows one of them shows, or the names
+  /// of all. This is the result of a formula that is kept like a cell outside of the sheet. It is
+  /// computed when code needs it, stays until something changes that it depends on, and can be a
+  /// part of a circular reference.
+  ///
+  private struct ViewQuery {
+    /// The name of the view, or nil for the names of all views. There may be no such view.
+    let name: String?
+    let formula: CSFormula
+    var result: CSFormulaResult? = nil
+    /// What the result was computed for
+    var source: ViewSource? = nil
+
+    var content: Content {
+      return .formula(self.formula, self.result)
+    }
+  }
+
+  /// What the document and the programs define for a query
+  nonisolated enum ViewSource: Hashable {
+    case names([String])
+    /// Nil if there is no view with the name
+    case view(EngineView.Input?)
+  }
+
+  private func content(at pos: CellPosition) -> Content? {
+    return pos.viewQuery.map { self.viewQueries[$0].content } ?? self.contents[pos]
+  }
+
+  /// Returns the position whose value tells which rows a view shows, or for nil the names of all
+  /// views.
+  func position(ofView name: String?) throws -> CellPosition {
+    if let index = self.viewQueries.firstIndex(where: { $0.name == name }) {
+      return CellPosition(viewQuery: index)
+    }
+    let index = self.viewQueries.count
+    self.viewQueries.append(ViewQuery(name: name, formula: try self.workbook.viewFormula(index)))
+    return CellPosition(viewQuery: index)
+  }
+
+  /// Returns the name in a query and what it was started for.
+  func viewQuery(_ index: Int) -> (name: String?, source: ViewSource?)? {
+    return self.viewQueries.indices.contains(index) ?
+      (self.viewQueries[index].name, self.viewQueries[index].source) : nil
+  }
+
+  /// Makes the queries pending whose result was computed for something else than `source` returns
+  /// for their name. Returns their positions.
+  func invalidateViewQueries(_ source: (String?) -> ViewSource) -> Set<CellPosition> {
+    let changed = self.viewQueries.indices.filter {
+      self.viewQueries[$0].result != nil &&
+        self.viewQueries[$0].source != source(self.viewQueries[$0].name)
+    }
+    for index in changed {
+      self.viewQueries[index].result = nil
+    }
+    return Set(changed.map { CellPosition(viewQuery: $0) })
+  }
+
+  /// Circular references contain the positions of queries, which the user does not know.
+  private func withViewNames(_ result: CSFormulaResult) -> CSFormulaResult {
+    guard let error = result.error, error.message.hasPrefix("circular reference: ") else {
+      return result
+    }
+    var message = error.message
+    for sheet in self.workbook.sheets {
+      for (index, query) in sheet.viewQueries.enumerated().reversed() {
+        message.replace(CellPosition(viewQuery: index).description, with: query.name ?? "views")
+      }
+    }
+    guard message != error.message else {
+      return result
+    }
+    return CSFormulaResult(value: nil, error: .custom("error", "$,0", [.makeString(message)]),
+                           dependencies: result.dependencies)
   }
 
   // MARK: - Content
@@ -318,6 +408,9 @@ nonisolated final class EngineSheet: CSSheet {
         self.changed.insert(pos)
       }
     }
+    for index in self.viewQueries.indices {
+      self.viewQueries[index].result = nil
+    }
   }
 
   /// Makes the formulas pending that read something of `changes`, and returns their positions.
@@ -331,6 +424,13 @@ nonisolated final class EngineSheet: CSSheet {
       }
     }
     self.changed.formUnion(invalidated)
+    for index in self.viewQueries.indices {
+      if let result = self.viewQueries[index].result,
+         result.dependencies.contains(where: { changes.affect($0) }) {
+        self.viewQueries[index].result = nil
+        invalidated.insert(CellPosition(viewQuery: index))
+      }
+    }
     return invalidated
   }
 
@@ -339,14 +439,20 @@ nonisolated final class EngineSheet: CSSheet {
   func invalidate(dependingOn changes: EngineChanges,
                   index: FormulaIndex) -> Set<CellPosition> {
     var invalidated: Set<CellPosition> = []
+    var queries: Set<CellPosition> = []
     for pos in index.takeFormulas(dependingOn: changes) {
-      if case .formula(let formula, .some) = self.contents[pos] {
+      if let query = pos.viewQuery {
+        if self.viewQueries[query].result != nil {
+          self.viewQueries[query].result = nil
+          queries.insert(pos)
+        }
+      } else if case .formula(let formula, .some) = self.contents[pos] {
         self.contents[pos] = .formula(formula, nil)
         invalidated.insert(pos)
       }
     }
     self.changed.formUnion(invalidated)
-    return invalidated
+    return invalidated.union(queries)
   }
 
   /// Returns an index of the formulas that have results.
@@ -355,6 +461,11 @@ nonisolated final class EngineSheet: CSSheet {
     for (pos, content) in self.contents {
       if case .formula(_, .some(let result)) = content {
         index.add(pos, dependencies: result.dependencies)
+      }
+    }
+    for (query, content) in self.viewQueries.enumerated() {
+      if let result = content.result {
+        index.add(CellPosition(viewQuery: query), dependencies: result.dependencies)
       }
     }
     return index
@@ -571,6 +682,28 @@ nonisolated final class EngineSheet: CSSheet {
 
   // MARK: - State for the interface
 
+  /// Returns what a formula has read for the user, except for queries of views.
+  private static func dependencies(of result: CSFormulaResult) -> [String] {
+    return result.dependencies.filter { dependency in
+      if case .cell(_, let column, let row) = dependency {
+        return CellPosition(column: column, row: row).viewQuery == nil
+      }
+      return true
+    }.map(\.description)
+  }
+
+  /// Returns the views whose rows a formula has asked for.
+  private static func views(of result: CSFormulaResult) -> Set<ViewUse> {
+    var views: Set<ViewUse> = []
+    for case .cell(let sheet, let column, let row) in result.dependencies {
+      if let index = CellPosition(column: column, row: row).viewQuery,
+         let sheet = sheet as? EngineSheet, let name = sheet.viewQuery(index)?.name {
+        views.insert(ViewUse(sheet: sheet.id, name: name))
+      }
+    }
+    return views
+  }
+
   /// Returns the cells whose state may have changed since the last call.
   func takeChanges() -> Set<CellPosition> {
     let changed = self.changed
@@ -597,22 +730,26 @@ nonisolated final class EngineSheet: CSSheet {
                          image: previous?.image,
                          button: previous?.button,
                          dependencies: previous?.dependencies ?? [],
+                         views: previous?.views ?? [],
                          isPending: true)
       case .formula(let formula, .some(let result)):
         if let image = result.value.flatMap({ self.image(of: $0) }) {
-          return CellState(image: image, dependencies: result.dependencies.map(\.description))
+          return CellState(image: image, dependencies: EngineSheet.dependencies(of: result),
+                           views: EngineSheet.views(of: result))
         }
         if case .object(let object) = result.value, let button = object as? ButtonObject {
           return CellState(text: String(button.title.prefix(CellState.maxLength)),
                            button: button.button,
-                           dependencies: result.dependencies.map(\.description))
+                           dependencies: EngineSheet.dependencies(of: result),
+                           views: EngineSheet.views(of: result))
         }
         return CellState(text: result.value.map { self.display($0, formula.syntax) } ?? "",
                          value: result.value.flatMap { PlainValue($0) },
                          boolean: result.value.flatMap { $0.boolean },
                          result: result.value.flatMap { EngineSheet.copy(of: $0) },
                          error: result.error?.message,
-                         dependencies: result.dependencies.map(\.description))
+                         dependencies: EngineSheet.dependencies(of: result),
+                         views: EngineSheet.views(of: result))
     }
   }
 
@@ -658,6 +795,22 @@ nonisolated final class EngineSheet: CSSheet {
 }
 
 ///
+/// A view that a formula uses, by the name that it asked for. There may be no such view.
+///
+nonisolated struct ViewUse: Hashable, Sendable {
+  let sheet: SheetID
+  let name: String
+}
+
+///
+/// Cells whose formulas use a view
+///
+nonisolated struct ViewUser: Hashable, Sendable {
+  let sheet: SheetID
+  let area: CellArea
+}
+
+///
 /// What the interface shows of a cell besides its style. States are copies, so they can be
 /// shown while the engine evaluates code.
 ///
@@ -697,6 +850,10 @@ nonisolated struct CellState: Hashable, Sendable {
   /// What the formula read, e.g. `Data.A1`
   var dependencies: [String] = []
 
+  /// The views whose rows the formula used. While `isPending` is true, these are the last known
+  /// ones.
+  var views: Set<ViewUse> = []
+
   /// Does the formula need to be computed?
   var isPending = false
 }
@@ -708,6 +865,20 @@ nonisolated extension CellState {
     self.init(text: String(value.displayText().prefix(CellState.maxLength)),
               value: PlainValue(value), boolean: value.boolean,
               looksLikeValue: value.looksLikeValue)
+  }
+}
+
+nonisolated extension CellPosition {
+
+  /// The position for a query of views (see `EngineSheet`), outside of all rows and columns
+  fileprivate init(viewQuery index: Int) {
+    self.init(column: CellPosition.maxColumn + 1 + index, row: CellPosition.maxRow + 1)
+  }
+
+  /// The index of the query at this position; nil for the cells of a sheet
+  var viewQuery: Int? {
+    return self.row > CellPosition.maxRow && self.column > CellPosition.maxColumn ?
+      self.column - CellPosition.maxColumn - 1 : nil
   }
 }
 

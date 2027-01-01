@@ -5,6 +5,7 @@
 
 import Foundation
 import LispKit
+import LispKitCS
 
 ///
 /// A procedure that may write and that the app calls after the user has edited cells, defined with
@@ -34,7 +35,39 @@ nonisolated struct ChangeHandler {
 }
 
 ///
-/// The commands and change handlers that programs have added. They are not part of the document.
+/// A view of a sheet that a program has defined with `add-view!`. The app shows its rows like those
+/// of other views.
+///
+nonisolated struct ProgramView: Hashable, Sendable {
+  let sheet: SheetID
+  let name: String
+
+  /// The definition, whose row invariant stands for the procedure (see
+  /// `ProgramHooks.procedure(ofView:)`). It is different for each procedure that was added.
+  let definition: SheetView
+
+  var id: ViewID {
+    return self.definition.id
+  }
+
+  init(sheet: SheetID, name: String, columns: [Int], version: Int) {
+    self.sheet = sheet
+    self.name = name
+    // The view stays the same when the programs run again
+    var definition = SheetView(id: ViewID(uncheckedName: "\(sheet.name)/\(name)"), name: name)
+    var invariant = RowInvariant()
+    invariant.isOn = true
+    invariant.columns = columns.map { .column($0) }
+    invariant.predicate = "procedure \(version)"
+    invariant.syntax = .lispkit
+    definition.rowInvariant = invariant
+    self.definition = definition
+  }
+}
+
+///
+/// The commands, change handlers and views that programs have added. They are not part of the
+/// document.
 ///
 /// The object has to be reachable for LispKit's garbage collector, which would otherwise clear
 /// what the procedures refer to.
@@ -48,6 +81,8 @@ nonisolated final class ProgramHooks: NativeObject {
     var commands: [(command: WorkbookCommand, procedure: Procedure)] = []
     /// In the order in which they are called
     var handlers: [ChangeHandler] = []
+    /// In the order of the menu
+    var views: [(view: ProgramView, procedure: Procedure)] = []
   }
 
   private var state = State()
@@ -71,6 +106,9 @@ nonisolated final class ProgramHooks: NativeObject {
         gc.markLater(handler.range)
         gc.markLater(.procedure(handler.procedure))
       }
+      for (_, procedure) in state.views {
+        gc.markLater(.procedure(procedure))
+      }
     }
   }
 
@@ -89,6 +127,7 @@ nonisolated final class ProgramHooks: NativeObject {
   func removeAll(ofSheet id: SheetID) {
     self.state.commands.removeAll { $0.command.sheet == id }
     self.state.handlers.removeAll { $0.area.sheet == id }
+    self.state.views.removeAll { $0.view.sheet == id }
   }
 
   // MARK: - Commands
@@ -141,6 +180,39 @@ nonisolated final class ProgramHooks: NativeObject {
       return false
     }
     self.state.handlers.remove(at: index)
+    return true
+  }
+
+  // MARK: - Views
+
+  var views: [ProgramView] {
+    return self.state.views.map(\.view)
+  }
+
+  func procedure(ofView id: ViewID) -> Procedure? {
+    return self.state.views.first { $0.view.id == id }?.procedure
+  }
+
+  /// Adds a view, or replaces the one with the same name. `columns` are the arguments of the
+  /// procedure, which is true for the rows that the view shows.
+  func addView(_ name: String, ofSheet sheet: SheetID, columns: [Int], _ procedure: Procedure) {
+    self.lastID += 1
+    let view = ProgramView(sheet: sheet, name: name, columns: columns, version: self.lastID)
+    if let index = self.state.views.firstIndex(where: { $0.view.id == view.id }) {
+      self.state.views[index] = (view, procedure)
+    } else {
+      self.state.views.append((view, procedure))
+    }
+  }
+
+  /// Returns false if no program has added such a view.
+  func removeView(_ name: String, ofSheet sheet: SheetID) -> Bool {
+    guard let index = self.state.views.firstIndex(where: {
+      $0.view.sheet == sheet && $0.view.name == name
+    }) else {
+      return false
+    }
+    self.state.views.remove(at: index)
     return true
   }
 }
