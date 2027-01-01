@@ -23,7 +23,8 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Values in cells and typed input | Implemented |
 | Document app: opening, saving, undo, trust | Implemented |
 | Tables: sources, types, invariants, refresh, definitions in the app | Implemented |
-| Editing the records of CSV and SQLite tables in the app | Not implemented |
+| [Tables in a sheet](#working-with-tables): creating them from cells, outline, growing, renaming columns | Implemented |
+| [New table view, editing files and databases as tables](#working-with-tables) | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Console for expressions and errors | Implemented on macOS |
 | [Buttons in sheets](#buttons-in-sheets) | Implemented |
@@ -1074,9 +1075,10 @@ struct TableDefinition: Identifiable, Sendable {
   var source: TableSource
 }
 
-enum ColumnType { case integer, double, boolean, string, date, data, array, object }
+enum ColumnType { case automatic, integer, double, boolean, string, date, data, array, object }
 
 struct TableInvariant: Sendable {
+  var isOn: Bool                   // it is kept while it is off
   var columns: [String]
   var predicate: String            // e.g. (amount, units) => amount >= 0 and units > 0
   var syntax: CSSyntax
@@ -1103,7 +1105,8 @@ and the invariant does not receive it. The name `valid?` is reserved, so a sourc
 name needs another name, for example with `AS` in a query.
 
 **Columns.** A table without declared columns has all columns of its source, with the types that fit
-most of the values. The app offers to take them over into the definition. A declared column that
+most of the values. A declared column can also have the type `automatic`, which means the same: the
+type is found each time the table is loaded. The app shows the found type. A declared column that
 the source does not have is an error, except in JSON and YAML, where objects may lack keys. Columns
 of the source that are not declared are ignored.
 
@@ -1164,7 +1167,7 @@ source it does not know, and shows the table as unavailable.
 
 ### Working with tables
 
-*This section is a proposal. None of it is implemented.*
+*The part "Tables in a sheet" is implemented. The rest of this section is a proposal.*
 
 Every table is edited where its rows are stored: in the cells of the sheet, in the file, or in the
 database. There is no second copy. There is a [mockup](https://claude.ai/artifact/DNNE3WRHDeDthm1UCUgfmk).
@@ -1184,11 +1187,12 @@ YAML files stay read only, since writing them could lose comments and layout.
 
 - **Creating.** "New Table from Selection…" is in the context menu of the cells if several are
   selected, and in the menu Insert. A small dialog asks for the name and whether the first row
-  contains the names of the columns, and shows the columns with the types that it has found. Without
+  contains the names of the columns, and shows the columns with the types that it has found. They
+  stay automatic until the user chooses a type. Without
   such a row, the columns are called `column1`, `column2` and so on, and get other names in the
   inspector. The cells do not change.
 - **Outline.** A thin line in a muted color surrounds each table. If the active cell is in the table,
-  a tag with its name is above it, and a handle at the lower right corner changes its area. A click on
+  a tag with its name is above it, or beside it at the top of the sheet, and a handle at the lower right corner changes its area. A click on
   the tag selects the table. A value that does not fit the type of its column has an orange
   background, and rows that are not valid have a mark at the outline. Nothing else of the sheet looks
   different, and the outline is not printed or copied.
@@ -1197,10 +1201,12 @@ YAML files stay read only, since writing them could lose comments and layout.
   table can open the table, change the type of the column, and remove the table. The cells stay.
 - **Growing.** A value that the user types or pastes into the empty row directly below a table extends
   the table by this row, in the same undo step. Formulas do not, so a row with totals can follow. A
-  column is added with the handle, or by inserting one inside the table.
+  column is added with the handle, or by inserting one inside the table. Until such a column has a
+  name or content, it does not belong to the table. Programs do not extend tables by writing cells.
 - **Names of columns.** If the user changes the cell with the name of a column, the column gets the
   new name in the definition and the row invariant, and in formulas that mention it after the table,
   such as `Data.Sales.amount`. The app shows where else the old name appears.
+  If names only change their places, or if a formula computes them, nothing is renamed.
 - **No overlap.** Two new tables cannot share cells. Workbooks that already have such tables still
   work.
 
@@ -1263,12 +1269,13 @@ YAML files stay read only, since writing them could lose comments and layout.
   would discard what the program has written.
 - **Not in the app:** changing the schema. Programs can do this.
 
-**Format.** A column gets an optional width and the name of its source column if it differs, a
-region the information that it has no row with names, and a parameter of a query can be a formula.
+**Format.** A region has the information that it has no row with names, and an invariant that it is
+off. A column gets an optional width and the name of its source column if it differs, and a parameter
+of a query can be a formula.
 
 **Steps.** Each one is a pull request:
 
-1. Tables in a sheet: creating, outline, inspector, growing, renaming columns
+1. Tables in a sheet: creating, outline, inspector, growing, renaming columns (implemented)
 2. The new table view with column widths, the mapping of columns, and editing tables that are
    regions
 3. Editing CSV, TSV and JSON files
@@ -2045,7 +2052,7 @@ The design works around these; small additions to LispKitCS would remove the wor
 
 ## Order of implementation
 
-All steps are done, except for editing the records of CSV and SQLite tables in the app.
+All steps are done, except for the later steps of [working with tables](#working-with-tables).
 
 1. **Model and bundle:** `Workbook` and `WorkbookBundle` with tests for round trips, partial writes,
    unknown content and damaged files.

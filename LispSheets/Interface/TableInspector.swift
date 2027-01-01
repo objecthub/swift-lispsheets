@@ -67,8 +67,8 @@ struct TableInspector: View {
         }
       }
       .disabled(!self.isEditable)
-      // Cells are always up to date, unless tables are only loaded on request
-      if !self.table.source.isRegion || self.model.workbook.settings.tableRefresh == .manual {
+      // A table always follows the cells of its sheet
+      if !self.table.source.isRegion {
         self.refreshSection
       }
       Section {
