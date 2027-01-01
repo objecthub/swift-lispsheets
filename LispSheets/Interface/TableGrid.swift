@@ -169,7 +169,7 @@ private struct TableFooter: View {
         #if os(iOS)
         self.editMenu(isReadOnly: obstacle != nil)
         #endif
-        Text("\(self.content.rowCount) rows")
+        Text(self.content.rowCount == 1 ? "1 row" : "\(self.content.rowCount) rows")
           .foregroundStyle(.secondary)
         if invalidCount > 0 || self.state.filter != nil {
           Text("\(invalidCount) not valid")
@@ -262,7 +262,9 @@ struct TableGrid: View {
   @State private var scrollPosition = ScrollPosition()
   @State private var visible = CGRect(x: 0, y: 0, width: 800, height: 600)
   @State private var resizing: (column: Int, width: CGFloat)? = nil
-  @State private var renamed: String? = nil
+  @State private var renames = false
+  /// The column that gets `newName`
+  @State private var renamed = ""
   @State private var newName = ""
   @FocusState private var isFocused: Bool
   #if os(iOS)
@@ -365,19 +367,13 @@ struct TableGrid: View {
       self.isFocused = true
       #endif
     }
-    .alert("Rename Column", isPresented: Binding { self.renamed != nil } set: { isPresented in
-      if !isPresented {
-        self.renamed = nil
-      }
-    }) {
+    .alert("Rename Column", isPresented: self.$renames) {
       TextField("Name", text: self.$newName)
       Button("Cancel", role: .cancel) {}
-      Button("Rename") { [renamed = self.renamed, newName = self.newName] in
-        if let renamed {
-          self.attempt {
-            try self.state.model.renameColumn(renamed, to: newName, ofTable: self.table.id,
-                                              sheet: self.state.sheetID)
-          }
+      Button("Rename") {
+        self.attempt {
+          try self.state.model.renameColumn(self.renamed, to: self.newName, ofTable: self.table.id,
+                                            sheet: self.state.sheetID)
         }
       }
     } message: {
@@ -456,6 +452,7 @@ struct TableGrid: View {
       Button("Rename…") {
         self.newName = column.name
         self.renamed = column.name
+        self.renames = true
       }
       .disabled(!self.state.isEditable)
       Button("Fit Width") {
