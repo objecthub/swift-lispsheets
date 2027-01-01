@@ -100,7 +100,8 @@ nonisolated final class DatabaseReader {
   /// Returns the rows of a table or view.
   func rows(ofTable name: String) throws -> TableRows {
     guard !name.isEmpty else {
-      throw TableError("Choose a table of the database.")
+      throw TableError(try self.tableNames().isEmpty ? "The database has no tables." :
+                                                       "Choose a table of the database.")
     }
     let table = DatabaseReader.quoted(name)
     let keys = try self.keyColumns(ofTable: name)

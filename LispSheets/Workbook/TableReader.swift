@@ -37,6 +37,11 @@ nonisolated enum TableReader {
     }
   }
 
+  /// Returns the names of the assets from which tables can be read, sorted.
+  static func suitableAssets(_ assets: AssetCatalog) -> [String] {
+    return assets.entries.map(\.name).filter { TableReader.source(forAsset: $0) != nil }
+  }
+
   // MARK: - CSV
 
   static func csv(_ data: Data, delimiter: String, hasHeader: Bool) throws -> TableRows {

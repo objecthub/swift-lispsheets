@@ -1006,7 +1006,7 @@ formula bar and in other text fields, the commands apply to the text.
   the asset. Clearing the cell does not, since programs may use it.
 - **Image files** can also be dropped onto a cell, or chosen with Insert Image. An image can also be
   dragged from the list of the assets; the cell then gets the formula that loads it. Other files
-  cannot be dropped onto cells; they are imported as tables with New Table from File.
+  cannot be dropped onto cells; tables can be made from them in the list of the assets.
 - **Sizes.** Columns do not grow when an image is pasted. A double-click on the border between two
   names fits them to the image. Automatic rows make room for the image in the width of its column.
 - **Undo and change handlers.** Pasting is one undo step, and also moving cells. Change handlers
@@ -1233,6 +1233,23 @@ database. There is no second copy. There is a [mockup](https://claude.ai/artifac
 
 The type of a column belongs to the definition of the table, so it can be changed for every source.
 YAML files stay read only, since writing them could lose comments and layout.
+
+**Tables from assets**
+
+- **Files first.** The user adds the files of a workbook to its assets, by dropping them or with "Add
+  Files…", and then makes tables from them. "New Table from File" is in the context menu of CSV, TSV,
+  JSON, YAML and SQLite files in the assets. The menu Insert, the menus of the sidebar and the one of
+  the panel Tables have a submenu "Table from Asset" with the paths of all such files.
+- **No copy.** The table refers to the file, which does not change, so this also works with locked
+  files. Several tables can use the same file, each with its own delimiter and columns.
+- **Result.** There is no dialog. The sheet that is visible, or was last, gets the table with the name
+  of the file, and the app opens it. The inspector has the delimiter and the other settings. Of a
+  database, it is the first table, and the user can choose another one in the inspector.
+- **Changes of the file.** If the file is renamed, moved or replaced, its tables follow. Before a file
+  that tables use is deleted, the app asks. The tables then show an error until the file is back.
+  Deleting a table keeps its file unless the user chooses "Delete Table and File".
+- **Import.** "Table from File…" stays for files that are not in the workbook yet. It adds the file
+  to the assets and makes the table in one step.
 
 **Tables in a sheet**
 

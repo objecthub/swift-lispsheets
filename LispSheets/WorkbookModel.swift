@@ -3478,14 +3478,7 @@ final class WorkbookModel {
     guard AssetCatalog.isValid(asset) else {
       throw WorkbookBundle.BundleError.invalidAssetName(asset)
     }
-    guard var source = TableReader.source(forAsset: asset) else {
-      throw ModelError.unknownFileType(fileName)
-    }
-    if case .sqliteTable = source {
-      source = .sqliteTable(asset: asset, table: try DatabaseReader(data).tableNames().first ?? "")
-    }
-    let baseName = (fileName as NSString).deletingPathExtension
-    let table = TableDefinition(name: self.newTableName(baseName, sheet: id), source: source)
+    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id) { data }
     let index = try self.checkTable(table, sheet: id)
     let entry = self.assets.add(data, name: asset)
     self.change("Import Table") { workbook in
@@ -3493,6 +3486,37 @@ final class WorkbookModel {
       workbook.sheets[index].tables.append(table)
     }
     return table.id
+  }
+
+  /// Adds a table with the content of an asset to a sheet, like `importTable`. The asset does not
+  /// change, and several tables can use it. Returns the identifier of the table.
+  @discardableResult
+  func addTable(fromAsset name: String, toSheet id: SheetID) throws -> TableID {
+    guard let asset = self.workbook.assets[name]?.name else {
+      throw ModelError.unknownAsset(name)
+    }
+    let fileName = (asset as NSString).lastPathComponent
+    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id) {
+      try self.assets.data(ofAsset: asset)
+    }
+    try self.addTable(table, toSheet: id)
+    return table.id
+  }
+
+  /// Returns the definition of a new table that is read from an asset. `data` returns its content.
+  private func newTable(fromAsset asset: String,
+                        fileName: String,
+                        sheet id: SheetID,
+                        data: () throws -> Data) throws -> TableDefinition {
+    guard var source = TableReader.source(forAsset: asset) else {
+      throw ModelError.unknownFileType(fileName)
+    }
+    if case .sqliteTable = source {
+      let names = try DatabaseReader(try data()).tableNames()
+      source = .sqliteTable(asset: asset, table: names.first ?? "")
+    }
+    let baseName = (fileName as NSString).deletingPathExtension
+    return TableDefinition(name: self.newTableName(baseName, sheet: id), source: source)
   }
 
   /// Returns a name for a new table that is similar to `name` and that formulas can use.

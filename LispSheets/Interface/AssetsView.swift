@@ -31,6 +31,9 @@ struct AssetsView: View {
   let close: () -> Void
   #endif
 
+  /// Adds a table that is read from the asset with this name.
+  let addTable: (String) -> Void
+
   /// Puts what the user has typed into the selected cell. Otherwise, the formula bar would take the
   /// focus back from the field for a name.
   let commit: () -> Void
@@ -658,6 +661,12 @@ struct AssetsView: View {
   @ViewBuilder
   private func menu(for node: AssetNode) -> some View {
     Group {
+      if let name = node.entry?.name, TableReader.source(forAsset: name) != nil {
+        Button("New Table from File", systemImage: "tablecells") {
+          self.addTable(name)
+        }
+        Divider()
+      }
       Button(node.isFolder ? "Rename Folder" : "Rename File", systemImage: "pencil") {
         self.rename(node.id)
       }

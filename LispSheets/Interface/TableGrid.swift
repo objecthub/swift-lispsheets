@@ -535,8 +535,10 @@ struct TableGrid: View {
     func width(_ text: String, _ font: PlatformFont) -> CGFloat {
       return (text as NSString).size(withAttributes: [.font: font]).width
     }
-    let header = width(column.name, .systemFont(ofSize: CellText.defaultFontSize, weight: .semibold))
-    let values = longest.map { width($0, .systemFont(ofSize: CellText.defaultFontSize)) }.max() ?? 0
+    // The rows have the same font. Its size depends on the platform and on the settings.
+    let font = PlatformFont.preferredFont(forTextStyle: .callout)
+    let header = width(column.name, .systemFont(ofSize: font.pointSize, weight: .semibold))
+    let values = longest.map { width($0, font) }.max() ?? 0
     return min(max(header, values, TableGrid.minWidth).rounded(.up) + 16, TableGrid.maxWidth)
   }
 

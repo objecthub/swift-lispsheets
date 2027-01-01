@@ -119,7 +119,7 @@ final class TableGridState {
     if let width = self.automaticWidths[name] {
       return width
     }
-    let width = min(max(TableGrid.fittingWidth(ofColumn: index, content, rowCount: 50), 72), 280)
+    let width = min(max(TableGrid.fittingWidth(ofColumn: index, content, rowCount: 50), 80), 280)
     if content.rowCount > 0 {
       self.automaticWidths[name] = width
     }

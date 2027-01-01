@@ -209,7 +209,8 @@ struct WorkbookView: View {
         self.commandMenu
         Menu("Insert", systemImage: "plus") {
           WorkbookInsertButtons(isTypingFormula: self.isTypingFormula,
-                                canInsertIntoCells: self.showsSheet) {
+                                canInsertIntoCells: self.showsSheet,
+                                assets: self.model.workbook.assets) {
             self.perform($0)
           }
         }
@@ -684,6 +685,7 @@ struct WorkbookView: View {
       perform: self.isEditable ? { self.perform($0) } : nil,
       isTypingFormula: self.isTypingFormula,
       canInsertIntoCells: self.isEditable && self.showsSheet,
+      assets: self.model.workbook.assets,
       goBack: self.canGoBack && !self.isTypingFormula ? { self.goBack() } : nil,
       goForward: self.canGoForward && !self.isTypingFormula ? { self.goForward() } : nil,
       run: isIdle && self.model.isTrusted && !self.isTypingFormula ? { self.run() } : nil,
@@ -736,6 +738,10 @@ struct WorkbookView: View {
           self.targetID = sheet.id
           self.importsTable = true
         }
+      case .addTableFromAsset(let name, let id):
+        if let sheet = self.target(id) {
+          self.addTable(fromAsset: name, sheet)
+        }
       case .addTableFromCells(let id):
         if let sheet = self.target(id) {
           self.addTable(fromCellsOf: sheet)
@@ -783,14 +789,6 @@ struct WorkbookView: View {
     }
   }
 
-  /// The sheet for a new table. A table belongs to a sheet, so there is an error without one.
-  private func target(_ id: SheetID?) -> SheetSnapshot? {
-    let sheet = id.flatMap { self.model.snapshot(ofSheet: $0) } ?? self.sheet
-    if sheet == nil {
-      self.error = String(localized: "Tables belong to sheets. Add a sheet first.")
-    }
-    return sheet
-  }
   #else
   private var layout: some View {
     VStack(spacing: 0) {
@@ -894,6 +892,22 @@ struct WorkbookView: View {
       }
     }
     .id(table.id)
+  }
+
+  /// The sheet for a new table. A table belongs to a sheet, so there is an error without one.
+  private func target(_ id: SheetID?) -> SheetSnapshot? {
+    let sheet = id.flatMap { self.model.snapshot(ofSheet: $0) } ?? self.sheet
+    if sheet == nil {
+      self.error = String(localized: "Tables belong to sheets. Add a sheet first.")
+    }
+    return sheet
+  }
+
+  /// Adds a table that is read from an asset, and shows it.
+  private func addTable(fromAsset name: String, _ sheet: SheetSnapshot) {
+    self.attempt {
+      self.openTable(try self.model.addTable(fromAsset: name, toSheet: sheet.id), sheet: sheet.id)
+    }
   }
 
   /// Opens the dialog for making the selected cells a table.
@@ -1334,6 +1348,10 @@ struct WorkbookView: View {
           }
         }, close: {
           self.panel = nil
+        }, addTable: { name in
+          if self.commit(), let sheet = self.target(nil) {
+            self.addTable(fromAsset: name, sheet)
+          }
         }, commit: {
           _ = self.commit(takesFocus: false)
         }, focus: self.$focus)

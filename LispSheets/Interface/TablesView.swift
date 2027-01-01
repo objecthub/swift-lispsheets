@@ -133,6 +133,11 @@ struct TablesView: View {
         Button("Import File…") {
           self.importsFile = true
         }
+        AssetTableMenu(title: "New Table from Asset", assets: self.model.workbook.assets) { name in
+          self.perform {
+            self.tableID = try self.model.addTable(fromAsset: name, toSheet: self.sheet.id)
+          }
+        }
         Button("New Table from Cells…") {
           self.perform {
             self.newTable = EditedTable(

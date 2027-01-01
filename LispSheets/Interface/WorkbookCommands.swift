@@ -16,6 +16,7 @@ struct WorkbookMenu {
   var isTypingFormula = false
   /// Is a sheet visible that can get an image or a button?
   var canInsertIntoCells = false
+  var assets = AssetCatalog()
   var goBack: (() -> Void)? = nil
   var goForward: (() -> Void)? = nil
   var run: (() -> Void)? = nil
@@ -37,7 +38,8 @@ struct InsertCommands: Commands {
   var body: some Commands {
     CommandMenu("Insert") {
       WorkbookInsertButtons(isTypingFormula: self.menu?.isTypingFormula ?? false,
-                            canInsertIntoCells: self.menu?.canInsertIntoCells ?? false) { action in
+                            canInsertIntoCells: self.menu?.canInsertIntoCells ?? false,
+                            assets: self.menu?.assets ?? AssetCatalog()) { action in
         self.menu?.perform?(action)
       }
       .disabled(self.menu?.perform == nil)
@@ -52,6 +54,7 @@ struct WorkbookInsertButtons: View {
   /// Is the user typing a formula? It stays open while a sheet is added.
   let isTypingFormula: Bool
   let canInsertIntoCells: Bool
+  let assets: AssetCatalog
   let perform: (WorkbookAction) -> Void
 
   var body: some View {
@@ -69,6 +72,9 @@ struct WorkbookInsertButtons: View {
   private var otherItems: some View {
     Button("Table from File…") {
       self.perform(.importTable())
+    }
+    AssetTableMenu(title: "Table from Asset", assets: self.assets) {
+      self.perform(.addTableFromAsset($0))
     }
     Button("Table from Cells…") {
       self.perform(.addTableFromCells())

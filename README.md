@@ -68,7 +68,8 @@ This one, written in Scheme, adds a command to the menu Commands:
 
 - **Tables** get their rows from CSV, TSV, JSON, YAML and SQLite files, from SQL queries, from an
   area of a sheet or from a program. Their columns have types, and a predicate can define which rows
-  are valid. Formulas and programs use them as data frames.
+  are valid. Formulas and programs use them as data frames. A table from a file is made in the
+  context menu of the file in the assets, or by importing a file.
 - **Assets** are files that are stored in the workbook, in folders if needed. Formulas, tables and
   programs can use them, and programs can write them. The user can lock them against changes by
   programs.
