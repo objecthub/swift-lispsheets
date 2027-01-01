@@ -43,6 +43,8 @@ struct WorkbookView: View {
   /// What can have the keyboard focus
   enum Field {
     case grid
+    /// The rows of a table
+    case table
     /// The formula bar, or the text field in a cell. SwiftUI does not know when they have the
     /// focus; see `CellInput.isFormulaActive`.
     case formula
@@ -466,7 +468,12 @@ struct WorkbookView: View {
         if let sheet = self.model.snapshot(ofSheet: sheetID),
            let table = sheet.tables.first(where: { $0.id == id }) {
           TableContentView(model: self.model, table: table, sheet: sheetID,
-                           sheetName: sheet.name, isEditable: self.canChange)
+                           sheetName: sheet.name, isEditable: self.canChange,
+                           focus: self.$focus) {
+            if self.focus != .table {
+              self.requestFocus(.table)
+            }
+          }
             .id(id)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(Rectangle())
@@ -1119,6 +1126,9 @@ struct WorkbookView: View {
     }
     if item.isSheet && isClick {
       self.requestFocus(.grid)
+    } else if case .table(let id, _) = item, isClick,
+              self.model.tableState(id).content != nil {
+      self.requestFocus(.table)
     } else {
       self.requestFocus(.sidebar)
     }
@@ -1327,7 +1337,11 @@ struct WorkbookView: View {
         if let sheet = self.sheet {
           TablesView(model: self.model, sheet: sheet, selection: self.selection(sheet),
                      isEditable: self.isEditable, tableID: self.$tableID,
-                     edits: self.tableEdits) {
+                     edits: self.tableEdits, focus: self.$focus, requestFocus: {
+            if self.focus != .table {
+              self.requestFocus(.table)
+            }
+          }) {
             self.panel = nil
           }
           .id(sheet.id)
@@ -1987,14 +2001,14 @@ struct WorkbookView: View {
       return
     }
     if self.focus == .sidebar || self.focus == .position, let request = self.focusRequest,
-       [.grid, .find, .replacement].contains(request.field),
+       [.grid, .table, .find, .replacement].contains(request.field),
        request.time.duration(to: .now) < .seconds(0.5) {
       // They can get the focus when the grid of another sheet disappears, also one after the other
       self.focus = request.field
       return
     }
     switch self.focus {
-      case .grid, .formula, .position, .program, .asset, .find, .replacement:
+      case .grid, .table, .formula, .position, .program, .asset, .find, .replacement:
         // The inspector belongs to what has the focus
         self.assetID = self.item?.assetID
       case .format, .sidebar, .itemName, .console, nil:
@@ -2011,7 +2025,7 @@ struct WorkbookView: View {
         self.commitForConsole()
       case .program, .format, .itemName, .position, .sidebar, .asset, .find, .replacement:
         _ = self.commit(takesFocus: false)
-      case .grid, .formula:
+      case .grid, .table, .formula:
         break
       case nil:
         if self.cellInput.isFormulaActive {
@@ -2208,11 +2222,11 @@ struct WorkbookView: View {
 
   /// Does the menu Edit apply to the cells? It is nil if it applies to the formula bar, which on
   /// iOS can be active without the grid losing the focus.
-  private var cellAction: ((CellAction) -> Void)? {
+  private var cellCommands: CellCommands? {
     if self.isTypingFormula || self.cellInput.isFormulaActive && !self.cellInput.isBrowsing {
       return nil
     }
-    return { self.perform($0) }
+    return CellCommands(isEditable: self.isEditable) { self.perform($0) }
   }
 
   /// Edits the active cell. On macOS, this happens in the cell itself. If there is a draft, the
@@ -2425,7 +2439,8 @@ struct WorkbookView: View {
     .focusable()
     .focusEffectDisabled()
     .focused(self.$focus, equals: .grid)
-    .focusedValue(\.cellAction, self.cellAction)
+    .modifier(GridCommands(key: \.cellCommands, commands: self.cellCommands,
+                           isOtherFocused: self.focus != nil && self.focus != .grid))
     .onKeyPress(keys: [.upArrow, .downArrow, .leftArrow, .rightArrow, .tab, .backTab, .return],
                 phases: [.down, .repeat]) { press in
       if self.isOpening && !self.isFieldFocused && press.key == .return &&

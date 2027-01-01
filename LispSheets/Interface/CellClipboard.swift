@@ -301,8 +301,8 @@ private struct PasteSpecialItems: View {
 /// otherwise to the text that is being edited, as usual.
 ///
 struct ClipboardCommands: Commands {
-  @FocusedValue(\.cellAction) private var cellAction
-  @FocusedValue(\.tableAction) private var tableAction
+  @FocusedValue(\.cellCommands) private var cellCommands
+  @FocusedValue(\.tableCommands) private var tableCommands
 
   var body: some Commands {
     CommandGroup(replacing: .pasteboard) {
@@ -314,10 +314,10 @@ struct ClipboardCommands: Commands {
         .keyboardShortcut("v")
       Menu("Paste special") {
         PasteSpecialItems(hasShortcut: true) { action in
-          self.cellAction?(action)
+          self.cellCommands?.perform(action)
         }
       }
-      .disabled(self.cellAction == nil)
+      .disabled(!(self.cellCommands?.isEditable ?? false))
       self.button("Delete", .clear, ClipboardCommands.deleteText)
       self.button("Select All", .selectAll, ClipboardCommands.selectAllText)
         .keyboardShortcut("a")
@@ -334,17 +334,18 @@ struct ClipboardCommands: Commands {
 
   private func fillButton(_ title: LocalizedStringKey, _ command: FillCommand) -> some View {
     Button(title) {
-      self.cellAction?(.fill(command))
+      self.cellCommands?.perform(.fill(command))
     }
-    .disabled(self.cellAction == nil)
+    .disabled(!(self.cellCommands?.isEditable ?? false))
   }
 
   private func button(_ title: LocalizedStringKey,
                       _ action: CellAction,
                       _ textAction: Selector) -> some View {
-    Button(title) {
-      if let perform = self.cellAction ?? self.tableAction {
-        perform(action)
+    let commands = self.cellCommands ?? self.tableCommands
+    return Button(title) {
+      if let commands {
+        commands.perform(action)
       } else {
         #if os(macOS)
         NSApp.sendAction(textAction, to: nil, from: nil)
@@ -353,6 +354,8 @@ struct ClipboardCommands: Commands {
         #endif
       }
     }
+    // Text fields decide on their own
+    .disabled(!(commands?.allows(action) ?? true))
   }
 
   #if os(macOS)
@@ -375,46 +378,145 @@ struct ClipboardCommands: Commands {
 /// The menu Insert. On macOS, it has more items (see `WorkbookCommands.swift`).
 ///
 struct InsertCommands: Commands {
-  @FocusedValue(\.cellAction) private var cellAction
+  @FocusedValue(\.cellCommands) private var cellCommands
 
   var body: some Commands {
     CommandMenu("Insert") {
-      Button("Image…") {
-        self.cellAction?(.insertImage)
+      Group {
+        Button("Image…") {
+          self.cellCommands?.perform(.insertImage)
+        }
+        Button("Checkboxes") {
+          self.cellCommands?.perform(.insertCheckboxes)
+        }
+        Button("Table from Selection…") {
+          self.cellCommands?.perform(.newTable)
+        }
       }
-      .disabled(self.cellAction == nil)
-      Button("Checkboxes") {
-        self.cellAction?(.insertCheckboxes)
+      .disabled(!(self.cellCommands?.isEditable ?? false))
+    }
+  }
+}
+#endif
+
+///
+/// What the menus can do with the selected cells of a sheet, or with the selected values of a table
+///
+struct CellCommands {
+  /// Can the selected cells be changed?
+  let isEditable: Bool
+  /// Is there something to copy?
+  var hasContent = true
+  let perform: (CellAction) -> Void
+
+  func allows(_ action: CellAction) -> Bool {
+    switch action {
+      case .copy:
+        return self.hasContent
+      case .cut, .clear:
+        return self.isEditable && self.hasContent
+      case .selectAll, .cancelCut:
+        return true
+      default:
+        return self.isEditable
+    }
+  }
+}
+
+///
+/// Offers the commands of a grid to the menus. SwiftUI does not always know that a grid has the
+/// focus, for example after a click in the sidebar, although the grid gets the keys. Therefore, the
+/// menus also use them while nothing else has the focus.
+///
+struct GridCommands: ViewModifier {
+  let key: WritableKeyPath<FocusedValues, CellCommands?>
+  let commands: CellCommands?
+  /// Does something else have the focus, as far as the window knows?
+  let isOtherFocused: Bool
+
+  #if os(macOS)
+  @State private var isTextFocused = false
+  #endif
+
+  func body(content: Content) -> some View {
+    #if os(macOS)
+    content
+      .focusedValue(self.key, self.commands)
+      .focusedSceneValue(self.key,
+                         self.isOtherFocused || self.isTextFocused ? nil : self.commands)
+      .background {
+        TextFocusReader(isTextFocused: self.$isTextFocused)
       }
-      .disabled(self.cellAction == nil)
-      Button("Table from Selection…") {
-        self.cellAction?(.newTable)
+    #else
+    content.focusedValue(self.key, self.commands)
+    #endif
+  }
+}
+
+#if os(macOS)
+///
+/// Notices whether any text field of the window has the focus, for example one of the inspector.
+/// Cut, Copy and Paste then belong to it.
+///
+private struct TextFocusReader: NSViewRepresentable {
+  @Binding var isTextFocused: Bool
+
+  final class ReaderView: NSView {
+    var changed: (Bool) -> Void = { _ in }
+    private var observation: NSKeyValueObservation? = nil
+
+    override func viewDidMoveToWindow() {
+      super.viewDidMoveToWindow()
+      self.observation = self.window?.observe(\.firstResponder, options: [.initial, .new]) {
+        [weak self] window, _ in
+        MainActor.assumeIsolated {
+          let isText = window.firstResponder is NSText
+          // Not while the views are being updated
+          Task {
+            self?.changed(isText)
+          }
+        }
       }
-      .disabled(self.cellAction == nil)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+      return nil
+    }
+  }
+
+  func makeNSView(context: Context) -> ReaderView {
+    return ReaderView()
+  }
+
+  func updateNSView(_ view: ReaderView, context: Context) {
+    view.changed = { isText in
+      if self.isTextFocused != isText {
+        self.isTextFocused = isText
+      }
     }
   }
 }
 #endif
 
 extension FocusedValues {
-  private struct CellActionKey: FocusedValueKey {
-    typealias Value = (CellAction) -> Void
+  private struct CellCommandsKey: FocusedValueKey {
+    typealias Value = CellCommands
   }
 
-  private struct TableActionKey: FocusedValueKey {
-    typealias Value = (CellAction) -> Void
+  private struct TableCommandsKey: FocusedValueKey {
+    typealias Value = CellCommands
   }
 
   /// Cuts, copies, pastes, deletes or selects values while the table view has the focus. It has none
   /// of the other actions.
-  var tableAction: ((CellAction) -> Void)? {
-    get { self[TableActionKey.self] }
-    set { self[TableActionKey.self] = newValue }
+  var tableCommands: CellCommands? {
+    get { self[TableCommandsKey.self] }
+    set { self[TableCommandsKey.self] = newValue }
   }
 
   /// Performs an action with the selected cells while the grid has the focus
-  var cellAction: ((CellAction) -> Void)? {
-    get { self[CellActionKey.self] }
-    set { self[CellActionKey.self] = newValue }
+  var cellCommands: CellCommands? {
+    get { self[CellCommandsKey.self] }
+    set { self[CellCommandsKey.self] = newValue }
   }
 }

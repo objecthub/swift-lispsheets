@@ -473,6 +473,96 @@ struct TableViewTests {
     #expect(try self.input("A3", model) == nil && self.input("B3", model) == nil)
   }
 
+  @Test func copiesIntoASheet() async throws {
+    let model = try await self.makeModel(
+      file: "name,number,half,date,flag\na,1,0.5,2026-01-02,true\nb,2,1.5,2026-01-03,false\n",
+      TableDefinition(name: "Sales", source: .csv(asset: "sales.csv")))
+    let grid = self.grid(model)
+    let start = CellPosition(column: 0, row: 0)
+    let area = GridSelection(CellPosition(column: 1, row: 0))
+      .extended(to: CellPosition(column: 4, row: 1))
+    let sheet = model.workbook.sheets[0].id
+    for (selection, columns, rows) in [(area, 1...4, 0...1),
+                                       (GridSelection(CellPosition(column: 0, row: 1), .rows),
+                                        0...4, 1...1),
+                                       (GridSelection(CellPosition(column: 2, row: 0), .columns),
+                                        2...2, 0...1),
+                                       (GridSelection(start, .sheet), 0...4, 0...1)] {
+      grid.select(selection)
+      #expect(grid.commands?.allows(.copy) == true)
+      // As another window gets them
+      let clip = try CellClip(encoded: try #require(grid.clip()).encoded())
+      self.undoManager.beginUndoGrouping()
+      _ = try await model.paste(clip, .all, into: StyleArea(columns: 0...0, rows: 0...0),
+                                ofSheet: sheet)
+      await model.waitUntilIdle()
+      let content = try #require(model.tableState(self.table(model).id).content)
+      if columns == 1...4 {
+        // Numbers, dates and booleans do not become text
+        for (name, input) in [("A1", "1"), ("B1", "0.5"), ("C1", "2026-01-02"), ("D1", "TRUE")] {
+          let content = model.workbook.sheets[0].cells[try self.position(name)]?.content
+          guard case .value(let value, _) = content,
+                case .value(let typed, _) = try CellContent(input: input) else {
+            Issue.record("\(name) has no value")
+            continue
+          }
+          #expect(value == typed)
+        }
+      }
+      for column in columns {
+        for row in rows {
+          let pos = CellPosition(column: column - columns.lowerBound, row: row - rows.lowerBound)
+          let value = content.original(row: row, column: column)
+          #expect(model.workbook.sheets[0].cells[pos]?.content == value.cellContent)
+        }
+      }
+      self.undoManager.endUndoGrouping()
+      await self.undo(model)
+    }
+  }
+
+  private func check(_ grid: TableGridState,
+                     copies: Bool,
+                     changes: Bool,
+                     pastes: Bool,
+                     location: SourceLocation = #_sourceLocation) throws {
+    let commands = try #require(grid.commands, sourceLocation: location)
+    #expect(commands.allows(.copy) == copies, sourceLocation: location)
+    #expect(commands.allows(.cut) == changes, sourceLocation: location)
+    #expect(commands.allows(.clear) == changes, sourceLocation: location)
+    #expect(commands.allows(.paste(.all)) == pastes, sourceLocation: location)
+    #expect(commands.allows(.selectAll), sourceLocation: location)
+  }
+
+  @Test func menusKnowWhatIsPossible() async throws {
+    // Files cannot be edited
+    let file = try await self.makeModel(
+      file: "a,b\n1,2\n", TableDefinition(name: "Sales", source: .csv(asset: "sales.csv")))
+    try self.check(self.grid(file), copies: true, changes: false, pastes: false)
+    let model = try await self.makeRegion(
+      ["A1": "a", "B1": "b", "A2": "x", "B2": "=1 + 1"], "A1:B2")
+    let grid = self.grid(model)
+    self.select(grid, 0, 0)
+    try self.check(grid, copies: true, changes: true, pastes: true)
+    // A formula can only be changed in the sheet
+    self.select(grid, 1, 0)
+    try self.check(grid, copies: true, changes: false, pastes: false)
+    // The line for a new row has nothing to copy
+    self.select(grid, 0, 1)
+    try self.check(grid, copies: false, changes: false, pastes: true)
+    // While the user is typing, the commands belong to the text field
+    grid.edit("y")
+    #expect(grid.commands == nil)
+    grid.cancel()
+    grid.isEditable = false
+    self.select(grid, 0, 0)
+    try self.check(grid, copies: true, changes: false, pastes: false)
+    // The same for a sheet of a workbook that cannot be edited
+    let sheet = CellCommands(isEditable: false) { _ in }
+    #expect(sheet.allows(.copy) && sheet.allows(.selectAll))
+    #expect(!sheet.allows(.cut) && !sheet.allows(.clear) && !sheet.allows(.paste(.all)))
+  }
+
   @Test func showsInvalidRowsOnly() async throws {
     let model = try await self.makeRegion(
       ["A1": "a", "A2": "1", "A3": "x", "A4": "3", "A5": "y"], "A1:A5",

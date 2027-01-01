@@ -19,6 +19,9 @@ struct TablesView: View {
   /// The table that is shown; nil for the first one
   @Binding var tableID: TableID?
   let edits: TableEdits
+  @FocusState.Binding var focus: WorkbookView.Field?
+  /// Gives the rows of the table the focus
+  let requestFocus: () -> Void
   let close: () -> Void
 
   @Environment(\.horizontalSizeClass) private var sizeClass
@@ -62,7 +65,8 @@ struct TablesView: View {
       .padding(.horizontal)
       if let table = self.table {
         TableContentView(model: self.model, table: table, sheet: self.sheet.id,
-                         sheetName: self.sheet.name, isEditable: self.isEditable)
+                         sheetName: self.sheet.name, isEditable: self.isEditable,
+                         focus: self.$focus, requestFocus: self.requestFocus)
           .id(table.id)
       } else {
         ContentUnavailableView {

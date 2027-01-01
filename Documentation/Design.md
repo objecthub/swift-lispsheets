@@ -1301,6 +1301,8 @@ YAML files stay read only, since writing them could lose comments and layout.
   the table. If a table cannot be edited, the reason is there. Errors are above the rows.
 - **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste. Pasting
   more rows than the table has adds rows. Pasting more columns is refused, and nothing is cut off.
+  Values, rows, columns or the whole table can also be copied into a sheet, where they stay numbers,
+  dates and so on. Cut, Paste and Delete are disabled if the selected values cannot be changed.
 - **iPhone and iPad** have the same view in the panel Tables.
 
 **Editing a region in the table view**

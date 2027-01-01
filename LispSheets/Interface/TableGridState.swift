@@ -354,6 +354,26 @@ final class TableGridState {
 
   // MARK: - Clipboard
 
+  /// What the menus can do with the selected values; nil while the user is typing
+  var commands: CellCommands? {
+    guard self.text == nil else {
+      return nil
+    }
+    let editor = self.editor
+    // A single value can be a formula. If there are more, the editor says what is not possible.
+    let isEditable = self.selection.isSingleCell ?
+      editor.obstacle(at: self.position(self.selection.active)) == nil : editor.obstacle == nil
+    return CellCommands(isEditable: isEditable, hasContent: self.hasSelectedRows) {
+      self.perform($0)
+    }
+  }
+
+  /// Are there selected rows besides the line for a new one?
+  private var hasSelectedRows: Bool {
+    return self.selectedLines.lowerBound < self.recordCount &&
+      !(self.content?.columns.isEmpty ?? true)
+  }
+
   func perform(_ action: CellAction) {
     switch action {
       case .cut:

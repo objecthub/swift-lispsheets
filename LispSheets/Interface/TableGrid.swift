@@ -23,6 +23,9 @@ struct TableContentView: View {
   let sheet: SheetID
   let sheetName: String
   let isEditable: Bool
+  @FocusState.Binding var focus: WorkbookView.Field?
+  /// Gives the rows the focus
+  let requestFocus: () -> Void
 
   @State private var grid: TableGridState
 
@@ -30,12 +33,16 @@ struct TableContentView: View {
        table: TableDefinition,
        sheet: SheetID,
        sheetName: String,
-       isEditable: Bool) {
+       isEditable: Bool,
+       focus: FocusState<WorkbookView.Field?>.Binding,
+       requestFocus: @escaping () -> Void) {
     self.model = model
     self.table = table
     self.sheet = sheet
     self.sheetName = sheetName
     self.isEditable = isEditable
+    self._focus = focus
+    self.requestFocus = requestFocus
     self._grid = State(initialValue: TableGridState(model: model, table: table.id, sheet: sheet,
                                                     isEditable: isEditable))
   }
@@ -58,7 +65,8 @@ struct TableContentView: View {
         }
       }
       if let content = state.content {
-        TableGrid(state: self.grid, content: content, table: self.table)
+        TableGrid(state: self.grid, content: content, table: self.table, focus: self.$focus,
+                  requestFocus: self.requestFocus)
       } else {
         Spacer(minLength: 0)
       }
@@ -253,7 +261,7 @@ private struct TableFooter: View {
       .disabled(self.state.selectedRows.isEmpty)
     }
     #if os(iOS)
-    self.editMenu(isReadOnly: obstacle != nil)
+    self.editMenu
     #endif
     Text(content.rowCount == 1 ? "1 row" : "\(content.rowCount) rows")
       .foregroundStyle(.secondary)
@@ -278,9 +286,9 @@ private struct TableFooter: View {
   }
 
   #if os(iOS)
-  private func editMenu(isReadOnly: Bool) -> some View {
+  private var editMenu: some View {
     Menu("Edit", systemImage: "ellipsis.circle") {
-      TableEditItems(state: self.state, isReadOnly: isReadOnly)
+      TableEditItems(state: self.state)
     }
   }
   #endif
@@ -291,31 +299,26 @@ private struct TableFooter: View {
 ///
 private struct TableEditItems: View {
   let state: TableGridState
-  let isReadOnly: Bool
 
   var body: some View {
-    Button("Cut") {
-      self.state.perform(.cut)
-    }
-    .disabled(self.isReadOnly)
-    Button("Copy") {
-      self.state.perform(.copy)
-    }
-    Button("Paste") {
-      self.state.perform(.paste(.all))
-    }
-    .disabled(self.isReadOnly)
-    Button("Delete Values") {
-      self.state.perform(.clear)
-    }
-    .disabled(self.isReadOnly)
+    self.button("Cut", .cut)
+    self.button("Copy", .copy)
+    self.button("Paste", .paste(.all))
+    self.button("Delete Values", .clear)
     Divider()
     Button(self.state.selectedRows.count > 1 ? "Delete Rows" : "Delete Row") {
       Task {
         await self.state.deleteRows()
       }
     }
-    .disabled(self.isReadOnly || self.state.selectedRows.isEmpty)
+    .disabled(self.state.editor.obstacle != nil || self.state.selectedRows.isEmpty)
+  }
+
+  private func button(_ title: LocalizedStringKey, _ action: CellAction) -> some View {
+    Button(title) {
+      self.state.perform(action)
+    }
+    .disabled(!(self.state.commands?.allows(action) ?? false))
   }
 }
 
@@ -338,6 +341,10 @@ struct TableGrid: View {
   let state: TableGridState
   let content: TableContent
   let table: TableDefinition
+  /// The focus of the whole window. With a state of its own, the grid would not notice when
+  /// something else gets the focus.
+  @FocusState.Binding var focus: WorkbookView.Field?
+  let requestFocus: () -> Void
 
   @State private var scrollPosition = ScrollPosition()
   @State private var visible = CGRect(x: 0, y: 0, width: 800, height: 600)
@@ -346,7 +353,6 @@ struct TableGrid: View {
   /// The column that gets `newName`
   @State private var renamed = ""
   @State private var newName = ""
-  @FocusState private var isFocused: Bool
   #if os(iOS)
   @FocusState private var isTyping: Bool
   #endif
@@ -401,7 +407,7 @@ struct TableGrid: View {
           }
           .onTapGesture {
             self.state.perform(.selectAll)
-            self.isFocused = true
+            self.requestFocus()
           }
           .accessibilityLabel("Select All")
         self.header(geometry, columns)
@@ -430,11 +436,12 @@ struct TableGrid: View {
     }
     .focusable()
     .focusEffectDisabled()
-    .focused(self.$isFocused)
-    .focusedValue(\.tableAction, self.state.text == nil ? { self.state.perform($0) } : nil)
+    .focused(self.$focus, equals: .table)
+    .modifier(GridCommands(key: \.tableCommands, commands: self.state.commands,
+                           isOtherFocused: self.focus != nil && self.focus != .table))
     .modifier(TableKeys(state: self.state))
     .onChange(of: self.state.focusRequest) {
-      self.isFocused = true
+      self.requestFocus()
     }
     .onChange(of: self.state.selection) { old, new in
       self.scroll(to: new.end == old.end ? new.active : new.end, geometry)
@@ -447,7 +454,10 @@ struct TableGrid: View {
     }
     .onAppear {
       #if os(macOS)
-      self.isFocused = true
+      // With the arrow keys, the user can go through the sidebar
+      if self.focus != .sidebar && self.focus != .itemName {
+        self.requestFocus()
+      }
       #endif
     }
     .alert("Rename Column", isPresented: self.$renames) {
@@ -676,7 +686,7 @@ struct TableGrid: View {
     let old = self.state.selection
     self.state.select(self.isShiftPressed && old.kind == .rows ? old.extended(to: pos) :
                         GridSelection(pos, .rows))
-    self.isFocused = true
+    self.requestFocus()
   }
 
   private var isShiftPressed: Bool {
@@ -789,7 +799,7 @@ struct TableGrid: View {
                                  (selection.columns?.contains(pos.column) ?? true)) {
       self.state.select(GridSelection(pos))
     }
-    return TableEditItems(state: self.state, isReadOnly: self.state.editor.obstacle != nil)
+    return TableEditItems(state: self.state)
   }
   #endif
 
@@ -801,7 +811,7 @@ struct TableGrid: View {
       return
     }
     let old = self.state.selection
-    self.isFocused = true
+    self.requestFocus()
     if self.isShiftPressed {
       self.state.select(old.extended(to: pos))
       return
