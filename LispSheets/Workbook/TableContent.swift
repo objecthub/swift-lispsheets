@@ -16,6 +16,12 @@ nonisolated struct TableContent: Hashable, Sendable {
   /// The values of each column. All columns have `rowCount` values.
   let values: [[TableValue]]
 
+  /// The rows with values that do not fit the type of a column, by the positions of the columns
+  let misfits: [Int: Set<Int>]
+
+  /// Which column of the source each column comes from, counted from 0; nil if the source has none
+  let sourceColumns: [Int?]
+
   /// Is a row valid? Without an invariant, it is if all its values fit the types.
   private(set) var valid: [Bool]
 
@@ -29,21 +35,22 @@ nonisolated struct TableContent: Hashable, Sendable {
   }
 
   /// Converts what a source contains to the types of `columns`. If there are none, the table has
-  /// the columns of the source, with the types that fit best. Values that do not fit the type of
-  /// their column are missing in the table, and their rows are not valid.
+  /// the columns of the source. Columns with an automatic type get the one that fits best. Values
+  /// that do not fit the type of their column are missing in the table, and their rows are not
+  /// valid.
   init(_ source: TableRows, columns: [TableColumn]) throws {
-    if columns.isEmpty {
-      self.columns = try source.inferredColumns()
-    } else {
-      self.columns = columns
-    }
+    let columns = columns.isEmpty ? source.automaticColumns : columns
+    var resolved: [TableColumn] = []
+    var misfits: [Int: Set<Int>] = [:]
+    var sourceColumns: [Int?] = []
     var names: Set<String> = []
     var valid = Array(repeating: true, count: source.rows.count)
     for row in source.incompleteRows {
       valid[row] = false
     }
     var values: [[TableValue]] = []
-    for (position, column) in self.columns.enumerated() {
+    for (position, column) in columns.enumerated() {
+      var column = column
       guard !column.name.isEmpty else {
         throw TableError("A column has no name.")
       }
@@ -57,7 +64,13 @@ nonisolated struct TableContent: Hashable, Sendable {
         throw TableError("The column “\(column.name)” has a type that needs a newer version of " +
                            "LispSheets.")
       }
-      guard let index = try source.index(of: column.name, position: position) else {
+      let index = try source.index(of: column.name, position: position)
+      if column.type == .automatic {
+        column.type = index.map { source.type(ofColumn: $0) } ?? .string
+      }
+      resolved.append(column)
+      sourceColumns.append(index)
+      guard let index else {
         values.append(Array(repeating: .missing, count: source.rows.count))
         continue
       }
@@ -66,9 +79,13 @@ nonisolated struct TableContent: Hashable, Sendable {
           return value
         }
         valid[row] = false
+        misfits[position, default: []].insert(row)
         return .missing
       })
     }
+    self.columns = resolved
+    self.misfits = misfits
+    self.sourceColumns = sourceColumns
     self.values = values
     self.valid = valid
   }
@@ -138,6 +155,39 @@ nonisolated struct TableRows: Hashable, Sendable {
     self.format = format
   }
 
+  /// Creates rows from cells of a sheet, of which `value` returns the values. Empty rows at the end
+  /// are left out, so an area can have space for more. An empty column needs no name; it does not
+  /// belong to the table.
+  init(region area: CellArea,
+       hasNames: Bool,
+       contents: some Collection<CellPosition>,
+       value: (CellPosition) throws -> TableValue) throws {
+    let last = contents.lazy.filter { area.contains($0) }.map(\.row).max()
+    guard last != nil || !hasNames else {
+      throw TableError("The cells \(area) are empty.")
+    }
+    var rows = try last.map { last in
+      try (area.rows.lowerBound...last).map { row in
+        try area.columns.map { try value(CellPosition(column: $0, row: row)) }
+      }
+    } ?? []
+    guard hasNames else {
+      self.init(names: (1...area.columns.count).map { TableColumn.placeholderName($0) }, rows: rows)
+      self.hasPlaceholderNames = true
+      return
+    }
+    let first = rows.removeFirst()
+    let names = first.map { $0.string ?? "" }
+    for (index, name) in names.enumerated() where name.isEmpty {
+      guard first[index] == .missing, names.contains(where: { !$0.isEmpty }),
+            rows.allSatisfy({ $0[index] == .missing }) else {
+        let pos = CellPosition(column: area.columns.lowerBound + index, row: area.rows.lowerBound)
+        throw TableError("The cell \(pos) has to contain the name of a column.")
+      }
+    }
+    self.init(names: names, rows: rows)
+  }
+
   /// Creates rows from objects or mappings. The columns are in the order in which their names
   /// appear first.
   init(objects: [[(key: String, value: TableValue)]], format: Format) {
@@ -181,11 +231,16 @@ nonisolated struct TableRows: Hashable, Sendable {
     return index
   }
 
-  /// The columns of the source, except for a column `valid?`, which comes from another table
-  fileprivate func inferredColumns() throws -> [TableColumn] {
-    return self.names.indices.filter { self.names[$0] != TableColumn.validName }.map { index in
-      TableColumn(self.names[index], self.types?[index] ?? self.inferredType(ofColumn: index))
+  /// The columns of the source, except for empty ones without a name and for a column `valid?`,
+  /// which comes from another table
+  fileprivate var automaticColumns: [TableColumn] {
+    return self.names.filter { !$0.isEmpty && $0 != TableColumn.validName }.map {
+      TableColumn($0, .automatic)
     }
+  }
+
+  fileprivate func type(ofColumn index: Int) -> ColumnType {
+    return self.types?[index] ?? self.inferredType(ofColumn: index)
   }
 
   private func inferredType(ofColumn index: Int) -> ColumnType {

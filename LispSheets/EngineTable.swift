@@ -67,7 +67,7 @@ nonisolated final class EngineTable {
 
   /// Does loading the table run code of the workbook, or read cells?
   var dependsOnWorkbook: Bool {
-    return self.definition.source.asset == nil || self.definition.invariant != nil
+    return self.definition.source.asset == nil || self.definition.activeInvariant != nil
   }
 
   /// Has to be called when something changed that the table was loaded from.
@@ -247,9 +247,9 @@ nonisolated final class TableLoader {
   /// Loads a table for a program that may write. In contrast to a formula, it cannot be repeated,
   /// and no other code can run now.
   private func loadWithoutCode(_ table: EngineTable) throws -> DataFrame {
-    var needsCode = table.definition.invariant != nil
+    var needsCode = table.definition.activeInvariant != nil
     switch table.definition.source {
-      case .region(let area):
+      case .region(let area, _):
         needsCode = needsCode || table.sheet.hasPendingCells(in: area)
       case .program:
         needsCode = true
@@ -308,7 +308,7 @@ nonisolated final class TableLoader {
     do {
       let rows = try self.rows(of: table, &dependencies, job)
       var content = try TableContent(rows, columns: table.definition.columns)
-      if let invariant = table.definition.invariant {
+      if let invariant = table.definition.activeInvariant {
         if runsCode {
           table.invariantError = try self.check(invariant, of: table, &content, &dependencies, job)
         } else {
@@ -361,11 +361,11 @@ nonisolated final class TableLoader {
         return try self.database(asset, isCancelled).rows(ofTable: name)
       case .sqliteQuery(let asset, let query, let parameters):
         return try self.database(asset, isCancelled).rows(query, parameters: parameters)
-      case .region(let area):
+      case .region(let area, let hasNames):
         dependencies.append(.range(table.sheet, column1: area.columns.lowerBound,
                                    row1: area.rows.lowerBound, column2: area.columns.upperBound,
                                    row2: area.rows.upperBound))
-        return try table.sheet.rows(of: area, job)
+        return try table.sheet.rows(of: area, hasNames: hasNames, job)
       case .program(let source, let syntax):
         return try self.rows(ofProgram: source, syntax, in: table.sheet, &dependencies, job)
       case .other:
@@ -506,7 +506,7 @@ nonisolated extension DataFrame {
         return make(Double.self)
       case .boolean:
         return make(Bool.self)
-      case .string, .other:
+      case .string, .automatic, .other:
         return make(String.self)
       case .date:
         return make(Date.self)

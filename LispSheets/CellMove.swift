@@ -212,7 +212,7 @@ nonisolated extension WorkbookSheet {
   /// Moves the tables whose region was moved within this sheet.
   mutating func moveTables(_ move: CellMove) {
     for (index, table) in self.tables.enumerated() {
-      guard case .region(let area) = table.source,
+      guard case .region(let area, let hasNames) = table.source,
             move.area.contains(CellPosition(column: area.columns.lowerBound,
                                             row: area.rows.lowerBound)),
             move.area.contains(CellPosition(column: area.columns.upperBound,
@@ -222,7 +222,8 @@ nonisolated extension WorkbookSheet {
       self.tables[index].source = .region(CellArea(
         columns: (area.columns.lowerBound + move.columns)...(
           area.columns.upperBound + move.columns),
-        rows: (area.rows.lowerBound + move.rows)...(area.rows.upperBound + move.rows)))
+        rows: (area.rows.lowerBound + move.rows)...(area.rows.upperBound + move.rows)),
+                                          hasNames: hasNames)
     }
   }
 }

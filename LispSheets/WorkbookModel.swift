@@ -80,6 +80,10 @@ final class WorkbookModel {
     case unknownTable
     case invalidTableName(String)
     case duplicateTableName(String)
+    case overlappingTables(String)
+    case invalidColumnName(String)
+    case duplicateColumnName(String)
+    case computedColumnName(String)
     case unknownFileType(String)
     case unknownCommand(String)
     case programIsWriting
@@ -136,6 +140,14 @@ final class WorkbookModel {
           return "“\(name)” cannot be the name of a table."
         case .duplicateTableName(let name):
           return "The sheet already has a table “\(name)”."
+        case .overlappingTables(let name):
+          return "Some of these cells belong to the table “\(name)”. Tables cannot overlap."
+        case .invalidColumnName(let name):
+          return "“\(name)” cannot be the name of a column."
+        case .duplicateColumnName(let name):
+          return "The table already has a column “\(name)”."
+        case .computedColumnName(let name):
+          return "The name “\(name)” is the result of a formula. Change the formula in the sheet."
         case .unknownFileType(let name):
           return "“\(name)” is not a CSV, TSV, JSON, YAML or SQLite file."
         case .unknownCommand(let name):
@@ -1207,7 +1219,7 @@ final class WorkbookModel {
       for (id, cells) in cells {
         self.keepRows(of: cells.keys, ofSheet: id)
       }
-      self.replaceCells(cells, actionName,
+      self.editCells(cells, actionName,
                         edit: edited.isEmpty ? nil : Edit(edited, actionName: actionName,
                                                           previous: self.revision))
     }
@@ -1255,7 +1267,48 @@ final class WorkbookModel {
       cell.content = content
       cells[pos] = cell
     }
-    self.replaceCells([id: cells], actionName, edit: edit)
+    self.editCells([id: cells], actionName, edit: edit)
+  }
+
+  /// Replaces cells that the user has edited (see `replaceCells`). Tables of the sheets follow (see
+  /// `WorkbookSheet.tableUpdate`) in the same undo step.
+  private func editCells(_ cells: [SheetID: [CellPosition: Cell]],
+                         _ actionName: String,
+                         edit: Edit?) {
+    var tables: [SheetID: [TableDefinition]] = [:]
+    var renames: [NameChange] = []
+    for (id, cells) in cells {
+      if let sheet = self.workbook[sheet: id], sheet.concernsTables(cells.keys),
+         let update = sheet.tableUpdate(for: Set(cells.keys), content: { pos in
+           (cells[pos] ?? sheet.cells[pos])?.content
+         }) {
+        tables[id] = update.tables
+        renames += update.nameChanges(ofSheet: sheet.name)
+      }
+    }
+    guard !renames.isEmpty else {
+      self.replaceCells(cells, tables: tables, actionName, edit: edit)
+      return
+    }
+    // Formulas in all sheets can use the columns
+    var workbook = self.workbook
+    for (id, cells) in cells {
+      guard let index = workbook.sheets.firstIndex(where: { $0.id == id }) else {
+        continue
+      }
+      for (pos, cell) in cells {
+        workbook.sheets[index].cells[pos] = cell.isEmpty ? nil : cell
+        if cell.content != nil {
+          workbook.sheets[index].layout.grow(toContain: StyleArea(pos))
+        }
+      }
+      workbook.sheets[index].tables = tables[id] ?? workbook.sheets[index].tables
+    }
+    for change in renames {
+      workbook.renameUses(change)
+    }
+    self.change(actionName, to: self.revision(of: workbook), edit: edit)
+    self.findUses(after: renames)
   }
 
   /// Returns what the user has entered into a cell while a change handler is running; nil if there
@@ -1272,13 +1325,15 @@ final class WorkbookModel {
       self.handlerAreas.contains { $0.sheet == id && $0.contains(pos) })
   }
 
-  /// Replaces cells. An empty cell removes what is there. Unlike `change`, this does
-  /// not keep a copy of the whole sheet for undo. `edit` is given for an edit of the user that can
-  /// call change handlers.
+  /// Replaces cells, and the tables of the sheets in `tables`. An empty cell removes what is there.
+  /// Unlike `change`, this does not keep a copy of the whole sheet for undo. `edit` is given for
+  /// an edit of the user that can call change handlers.
   private func replaceCells(_ cells: [SheetID: [CellPosition: Cell]],
+                            tables: [SheetID: [TableDefinition]] = [:],
                             _ actionName: String,
                             edit: Edit? = nil) {
     var old: [SheetID: [CellPosition: Cell]] = [:]
+    var oldTables: [SheetID: [TableDefinition]] = [:]
     for (id, cells) in cells {
       guard let index = self.workbook.sheets.firstIndex(where: { $0.id == id }) else {
         continue
@@ -1291,6 +1346,11 @@ final class WorkbookModel {
           // Meanwhile, a program can have deleted the last rows
           sheet.layout.grow(toContain: StyleArea(pos))
         }
+      }
+      if let tables = tables[id], tables != sheet.tables {
+        oldTables[id] = sheet.tables
+        sheet.tables = tables
+        self.editedTables.insert(id)
       }
       self.isReplacingCells = true
       self.workbook.sheets[index] = sheet
@@ -1313,11 +1373,11 @@ final class WorkbookModel {
       edit.version = self.version
       self.edits.append(edit)
       self.registerUndo(of: edit) { model in
-        model.replaceCells(old, actionName)
+        model.replaceCells(old, tables: oldTables, actionName)
       }
     } else {
       self.registerUndo(actionName) { model in
-        model.replaceCells(old, actionName)
+        model.replaceCells(old, tables: oldTables, actionName)
       }
     }
     self.interruptRecalculation()
@@ -1655,7 +1715,8 @@ final class WorkbookModel {
   }
 
   /// `edited` tells in which cells the user has changed the content. Formulas elsewhere can only
-  /// have got new references, which does not concern the change handlers.
+  /// have got new references, which does not concern the change handlers. Tables follow (see
+  /// `WorkbookSheet.tableUpdate`), except for those that have moved.
   private func commitPaste(_ workbook: Workbook,
                            _ actionName: String,
                            edited: [(sheet: SheetID, area: StyleArea)]) {
@@ -1663,6 +1724,8 @@ final class WorkbookModel {
     guard workbook != self.workbook else {
       return
     }
+    var workbook = workbook
+    let renames = self.updateTables(of: &workbook, edited: edited)
     var contents: [SheetID: [CellPosition: CellContent?]] = [:]
     for (id, area) in edited {
       let old = self.workbook[sheet: id]?.cells ?? [:]
@@ -1683,6 +1746,35 @@ final class WorkbookModel {
       }, ofSheet: id)
     }
     self.change(actionName, to: self.revision(of: workbook), edit: edit)
+    if !renames.isEmpty {
+      self.findUses(after: renames)
+    }
+  }
+
+  /// Returns the new names of columns.
+  private func updateTables(of workbook: inout Workbook,
+                            edited: [(sheet: SheetID, area: StyleArea)]) -> [NameChange] {
+    var renames: [NameChange] = []
+    for id in Set(edited.map(\.sheet)) {
+      guard let index = workbook.sheets.firstIndex(where: { $0.id == id }),
+            let old = self.workbook[sheet: id], old.tables.contains(where: \.source.isRegion),
+            old.tables == workbook.sheets[index].tables else {
+        continue
+      }
+      let cells = workbook.sheets[index].cells
+      let areas = edited.filter { $0.sheet == id }.map(\.area)
+      let positions = Set(old.cells.keys).union(cells.keys).filter { pos in
+        areas.contains { $0.contains(pos) } && old.cells[pos]?.content != cells[pos]?.content
+      }
+      if let update = old.tableUpdate(for: positions, content: { cells[$0]?.content }) {
+        workbook.sheets[index].tables = update.tables
+        renames += update.nameChanges(ofSheet: old.name)
+      }
+    }
+    for change in renames {
+      workbook.renameUses(change)
+    }
+    return renames
   }
 
   // MARK: - Filling cells
@@ -2603,7 +2695,16 @@ final class WorkbookModel {
   }
 
   private func findUses(after change: NameChange) {
-    self.leftUses = self.workbook.uses(after: change) { try? self.assets.data(ofAsset: $0) }
+    self.findUses(after: [change])
+  }
+
+  private func findUses(after changes: [NameChange]) {
+    var uses: [NameUse] = []
+    for change in changes {
+      uses += self.workbook.uses(after: change) { try? self.assets.data(ofAsset: $0) }
+        .filter { !uses.contains($0) }
+    }
+    self.leftUses = uses
   }
 
   /// Moves a sheet, a table, a view, a program or a library before the one that is now at position
@@ -3109,6 +3210,119 @@ final class WorkbookModel {
     }
   }
 
+  // MARK: - Tables in cells
+
+  /// Returns the content of a table in cells as it would be with the last results, e.g. before it is
+  /// created.
+  func preview(of table: TableDefinition, ofSheet id: SheetID) throws -> TableContent {
+    guard case .region(let area, let hasNames) = table.source else {
+      throw ModelError.unknownTable
+    }
+    let cells = self.workbook[sheet: id]?.cells ?? [:]
+    let contents = cells.lazy.filter { $0.value.content != nil }.map(\.key)
+    let rows = try TableRows(region: area, hasNames: hasNames, contents: contents) { pos in
+      switch cells[pos]?.content {
+        case nil:
+          return .missing
+        case .value(let value, _):
+          return value.withExpr { expr, _ in TableValue(expr) }
+        default:
+          return self.states[id]?[pos]?.result?.withExpr { expr, _ in TableValue(expr) } ??
+            .unsupported
+      }
+    }
+    return try TableContent(rows, columns: table.columns)
+  }
+
+  private func region(_ id: TableID, ofSheet sheet: SheetID) throws -> TableDefinition {
+    guard let table = self.workbook[sheet: sheet]?.tables.first(where: { $0.id == id }),
+          table.source.isRegion else {
+      throw ModelError.unknownTable
+    }
+    return table
+  }
+
+  /// Gives a table other cells. Its columns keep their types.
+  func setArea(_ area: CellArea, ofTable id: TableID, sheet sheetID: SheetID) throws {
+    let table = try self.region(id, ofSheet: sheetID)
+    let sheet = self.workbook.sheets[try self.index(of: sheetID)]
+    let source = TableSource.region(area, hasNames: table.source.nameRow != nil)
+    try self.setTable(sheet.table(table, with: source, from: sheet), ofSheet: sheetID)
+  }
+
+  /// Tells whether the first row of a table has the names of its columns.
+  func setHasNames(_ hasNames: Bool, ofTable id: TableID, sheet sheetID: SheetID) throws {
+    let table = try self.region(id, ofSheet: sheetID)
+    let sheet = self.workbook.sheets[try self.index(of: sheetID)]
+    try self.setTable(sheet.table(table, hasNames: hasNames), ofSheet: sheetID)
+  }
+
+  /// Chooses the type of a column. The other columns keep their types.
+  func setType(_ type: ColumnType,
+               ofColumn name: String,
+               table id: TableID,
+               sheet sheetID: SheetID) throws {
+    var table = try self.region(id, ofSheet: sheetID)
+    if table.columns.isEmpty {
+      table.columns = try self.preview(of: table, ofSheet: sheetID).columns.map {
+        TableColumn($0.name, .automatic)
+      }
+    }
+    guard let index = table.columns.firstIndex(where: { $0.name == name }) else {
+      throw ModelError.unknownTable
+    }
+    table.columns[index].type = type
+    let sheet = self.workbook.sheets[try self.index(of: sheetID)]
+    try self.setTable(sheet.simplified(table), ofSheet: sheetID)
+  }
+
+  /// Renames a column. If its name is in a cell, this is an edit of the cell. Formulas follow.
+  func renameColumn(_ name: String,
+                    to newName: String,
+                    ofTable id: TableID,
+                    sheet sheetID: SheetID) throws {
+    guard name != newName else {
+      return
+    }
+    var table = try self.region(id, ofSheet: sheetID)
+    let names = try self.preview(of: table, ofSheet: sheetID).columns.map(\.name)
+    guard !newName.allSatisfy(\.isWhitespace), newName != TableColumn.validName else {
+      throw ModelError.invalidColumnName(newName)
+    }
+    guard !names.contains(newName) else {
+      throw ModelError.duplicateColumnName(newName)
+    }
+    let index = try self.index(of: sheetID)
+    let sheet = self.workbook.sheets[index]
+    if let row = table.source.nameRow, let area = table.source.area {
+      guard let pos = area.columns.lazy.map({ CellPosition(column: $0, row: row) })
+        .first(where: { sheet.typedName(at: $0) == name }) else {
+        throw ModelError.computedColumnName(name)
+      }
+      try self.setContents([pos: .value(CellValue(newName))], sheet: sheetID, "Rename Column")
+      return
+    }
+    table.columns = table.positionalColumns
+    guard let column = table.columns.firstIndex(where: { $0.name == name }),
+          let position = sheet.tables.firstIndex(where: { $0.id == id }) else {
+      throw ModelError.unknownTable
+    }
+    try self.checkUndamaged(.sheet(sheetID))
+    table.columns[column].name = newName
+    if let columns = table.invariant?.columns {
+      table.invariant?.columns = columns.map { $0 == name ? newName : $0 }
+    }
+    let change = NameChange(kind: .column(sheet: sheet.name, table: table.name), old: name,
+                            new: newName)
+    self.change("Rename Column") { workbook in
+      workbook.sheets[index].tables[position] = table
+      workbook.renameUses(change)
+    }
+    self.findUses(after: change)
+  }
+
+  // MARK: - Files of tables
+
   /// Is the asset of a table only used by this table?
   func isOnlyUser(_ table: TableDefinition) -> Bool {
     guard let asset = table.source.asset, self.workbook.assets[asset] != nil else {
@@ -3197,6 +3411,12 @@ final class WorkbookModel {
       $0.id != table.id && $0.name == table.name
     }) else {
       throw ModelError.duplicateTableName(table.name)
+    }
+    // Older documents can have tables that overlap
+    let old = self.workbook.sheets[index].tables.first { $0.id == table.id }
+    if let area = table.source.area, area != old?.source.area,
+       let other = self.workbook.sheets[index].table(overlapping: area, except: table.id) {
+      throw ModelError.overlappingTables(other.name)
     }
     return index
   }

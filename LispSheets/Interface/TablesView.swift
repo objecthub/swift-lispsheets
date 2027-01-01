@@ -16,13 +16,16 @@ struct TablesView: View {
   let sheet: SheetSnapshot
   let selection: GridSelection
   let isEditable: Bool
+  /// The table that is shown; nil for the first one
+  @Binding var tableID: TableID?
+  let edits: TableEdits
   let close: () -> Void
 
   @Environment(\.horizontalSizeClass) private var sizeClass
-  @State private var tableID: TableID? = nil
   @State private var importsFile = false
-  /// The definition that the user is editing, which may be new
-  @State private var edited: TableDefinition? = nil
+  /// The new table whose definition the user is editing
+  @State private var newTable: EditedTable? = nil
+  @State private var editsTable = false
   @State private var error: String? = nil
 
   var body: some View {
@@ -47,7 +50,7 @@ struct TablesView: View {
           .lineLimit(1)
           .frame(maxWidth: .infinity, alignment: .leading)
           Button("Edit") {
-            self.edited = table
+            self.editsTable = true
           }
           .disabled(!self.isEditable)
         } else {
@@ -75,9 +78,37 @@ struct TablesView: View {
     .fileImporter(isPresented: self.$importsFile, allowedContentTypes: [.data]) { result in
       self.importFile(result)
     }
-    .sheet(item: self.$edited) { table in
-      TableEditor(model: self.model, sheet: self.sheet, table: table) { table in
-        self.tableID = table.id
+    .sheet(item: self.$newTable) { edited in
+      if edited.table.source.isRegion {
+        NewTableView(model: self.model, edited: edited) { table in
+          self.tableID = table.id
+        }
+      } else {
+        TableEditor(model: self.model, sheet: self.sheet, table: edited.table) { table in
+          self.tableID = table.id
+        }
+      }
+    }
+    .sheet(isPresented: self.$editsTable) {
+      if let table = self.table {
+        NavigationStack {
+          TableInspector(model: self.model, table: table, sheet: self.sheet.id,
+                         sheetName: self.sheet.name, isEditable: self.isEditable,
+                         edits: self.edits) {
+            self.editsTable = false
+            self.delete(table)
+          }
+          .id(table.id)
+          .navigationTitle("Edit Table")
+          .navigationBarTitleDisplayMode(.inline)
+          .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+              Button("Done") {
+                self.editsTable = false
+              }
+            }
+          }
+        }
       }
     }
     .alert("The tables could not be changed.",
@@ -102,10 +133,15 @@ struct TablesView: View {
           self.importsFile = true
         }
         Button("New Table from Cells…") {
-          self.edited = self.model.newTable(from: self.selection, of: self.sheet)
+          self.perform {
+            self.newTable = EditedTable(
+              table: try self.model.newTable(from: self.selection, sheet: self.sheet.id),
+              sheet: self.sheet.id)
+          }
         }
         Button("New Table from Program…") {
-          self.edited = self.model.newProgramTable(inSheet: self.sheet.id)
+          self.newTable = EditedTable(table: self.model.newProgramTable(inSheet: self.sheet.id),
+                                      sheet: self.sheet.id)
         }
       }
       .disabled(!self.isEditable)
@@ -124,7 +160,7 @@ struct TablesView: View {
       if let table = self.table {
         Divider()
         Group {
-          Button("Delete Table", role: .destructive) {
+          Button(table.source.isRegion ? "Remove Table" : "Delete Table", role: .destructive) {
             self.delete(table)
           }
           if self.model.isOnlyUser(table) {
@@ -166,17 +202,6 @@ struct TablesView: View {
 #endif
 
 extension WorkbookModel {
-
-  /// Returns the definition of a new table with the selected cells. If only one is selected, it is
-  /// the region around it.
-  func newTable(from selection: GridSelection, of sheet: SheetSnapshot) -> TableDefinition {
-    let pos = selection.active
-    let selected = selection.isSingleCell ? nil : selection.area
-    let region = selected ?? sheet.value.region(around: pos) ??
-      CellArea(columns: pos.column...pos.column, rows: pos.row...pos.row)
-    return TableDefinition(name: self.newTableName("Table", sheet: sheet.id),
-                           source: .region(region))
-  }
 
   /// Returns the definition of a new table that a program computes.
   func newProgramTable(inSheet id: SheetID) -> TableDefinition {
@@ -376,6 +401,8 @@ extension ColumnType {
 
   var title: LocalizedStringKey {
     switch self {
+      case .automatic:
+        return "Automatic"
       case .integer:
         return "Integer"
       case .double:

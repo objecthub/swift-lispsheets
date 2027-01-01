@@ -7,11 +7,12 @@ import LispKitCS
 import SwiftUI
 
 ///
-/// What the inspector shows of a sheet: the format of the selected cells or, only while a view is
-/// active, the definition of this view
+/// What the inspector shows of a sheet: the format of the selected cells, the definition of the
+/// table to which the active cell belongs, or the one of the active view
 ///
 enum SheetInspectorTab: Hashable {
   case format
+  case table
   case view
 }
 
@@ -435,7 +436,7 @@ private struct ColumnItems: View {
 /// Rows that the user can drag into another order by a handle at the start. A form on macOS does
 /// not support this by itself.
 ///
-private struct ReorderableRows<Row: View>: View {
+struct ReorderableRows<Row: View>: View {
   let count: Int
   /// Called with the old and the new index of a row
   let move: (Int, Int) -> Void

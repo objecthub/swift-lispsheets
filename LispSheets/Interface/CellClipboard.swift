@@ -152,6 +152,9 @@ enum CellAction {
   case selectAll
   /// Leaves the cells that were cut where they are
   case cancelCut
+  /// Makes the selected cells a table
+  case newTable
+  case table(TableID, TableCommand)
 }
 
 ///
@@ -171,6 +174,7 @@ struct CellMenu: View {
   let hasTextLikeValues: () -> Bool
   var sortMenu: SortMenu? = nil
   var filterMenu: FilterMenu? = nil
+  var tableMenu: TableMenu? = nil
   let perform: (CellAction) -> Void
 
   var body: some View {
@@ -246,6 +250,7 @@ struct CellMenu: View {
       }
       self.filterMenu
     }
+    self.tableMenu
   }
 }
 
@@ -379,6 +384,10 @@ struct InsertCommands: Commands {
       .disabled(self.cellAction == nil)
       Button("Checkboxes") {
         self.cellAction?(.insertCheckboxes)
+      }
+      .disabled(self.cellAction == nil)
+      Button("Table from Selection…") {
+        self.cellAction?(.newTable)
       }
       .disabled(self.cellAction == nil)
     }

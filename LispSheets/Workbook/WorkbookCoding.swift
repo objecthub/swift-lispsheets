@@ -695,6 +695,7 @@ nonisolated extension TableDefinition {
       let code = message.invariant.predicate
       self.invariant = TableInvariant(columns: message.invariant.columns, predicate: code.source,
                                       syntax: try CSSyntax(code.syntax))
+      self.invariant?.isOn = !message.invariant.off
       self.invariant?.unknown = UnknownFields(message.invariant.withUnknownFields)
     } else {
       self.invariant = nil
@@ -718,12 +719,14 @@ nonisolated extension TableDefinition {
       var invariantMessage = invariant.unknown.message(ProtoTable.Invariant.self)
       invariantMessage.columns = invariant.columns
       invariantMessage.predicate = ProtoCode(invariant.predicate, invariant.syntax)
+      invariantMessage.off = !invariant.isOn
       message.invariant = invariantMessage
     }
     var source = self.unknownSource.message(ProtoTableSource.self)
     if let kind = self.source.message {
       source.kind = kind
     }
+    source.regionWithoutNames = self.source.isRegion && self.source.nameRow == nil
     message.source = source
     return message
   }
@@ -732,7 +735,8 @@ nonisolated extension TableDefinition {
 nonisolated extension ColumnType {
 
   private static let messages: [(ColumnType, ProtoTable.ColumnType)] = [
-    (.integer, .integer), (.double, .double), (.boolean, .boolean), (.string, .string),
+    (.automatic, .unspecified), (.integer, .integer), (.double, .double),
+    (.boolean, .boolean), (.string, .string),
     (.date, .date), (.data, .data), (.array, .array), (.object, .object)
   ]
 
@@ -767,7 +771,7 @@ nonisolated extension TableSource {
         guard let area = CellArea(name) else {
           throw FormatError("“\(name)” is not an area")
         }
-        self = .region(area)
+        self = .region(area, hasNames: !message.regionWithoutNames)
       case .program(let code):
         self = .program(code.source, syntax: try CSSyntax(code.syntax))
       case nil:
@@ -799,7 +803,7 @@ nonisolated extension TableSource {
           $0.query = query
           $0.parameters = parameters.map(\.message)
         })
-      case .region(let area):
+      case .region(let area, _):
         return .region(area.description)
       case .program(let source, let syntax):
         return .program(ProtoCode(source, syntax))

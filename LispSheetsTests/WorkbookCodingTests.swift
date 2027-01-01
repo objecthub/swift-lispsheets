@@ -302,7 +302,8 @@ struct WorkbookCodingTests {
     .csv(asset: "a.tsv", delimiter: "\t", hasHeader: false), .json(asset: "a.json"),
     .yaml(asset: "a.yaml"), .sqliteTable(asset: "a.sqlite", table: "orders"),
     .sqliteQuery(asset: "a.sqlite", query: "SELECT 1 WHERE ?", parameters: [CellValue("x")]),
-    .region(CellArea(columns: 0...3, rows: 0...19)), .program("(f)", syntax: .lispkit)
+    .region(CellArea(columns: 0...3, rows: 0...19)),
+    .region(CellArea(columns: 0...3, rows: 0...19), hasNames: false), .program("(f)", syntax: .lispkit)
   ]
 
   @Test(arguments: sources)

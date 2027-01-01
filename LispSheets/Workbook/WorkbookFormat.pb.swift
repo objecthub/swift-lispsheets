@@ -1696,6 +1696,8 @@ nonisolated struct ProtoTable: Sendable {
 
   nonisolated enum ColumnType: SwiftProtobuf.Enum, Swift.CaseIterable {
     typealias RawValue = Int
+
+    /// The type that fits the values best
     case unspecified // = 0
     case integer // = 1
     case double // = 2
@@ -1786,6 +1788,9 @@ nonisolated struct ProtoTable: Sendable {
     var hasPredicate: Bool {self._predicate != nil}
     /// Clears the value of `predicate`. Subsequent reads from it will return its default value.
     mutating func clearPredicate() {self._predicate = nil}
+
+    /// Is it not applied?
+    var off: Bool = false
 
     var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -2237,6 +2242,9 @@ nonisolated struct ProtoTableSource: Sendable {
     }
     set {kind = .program(newValue)}
   }
+
+  /// Has the region no row with the names of the columns?
+  var regionWithoutNames: Bool = false
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4569,7 +4577,7 @@ nonisolated extension ProtoTable.Column: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension ProtoTable.Invariant: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = ProtoTable.protoMessageName + ".Invariant"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}columns\0\u{1}predicate\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}columns\0\u{1}predicate\0\u{1}off\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4579,6 +4587,7 @@ nonisolated extension ProtoTable.Invariant: SwiftProtobuf.Message, SwiftProtobuf
       switch fieldNumber {
       case 1: try { try decoder.decodeRepeatedStringField(value: &self.columns) }()
       case 2: try { try decoder.decodeSingularMessageField(value: &self._predicate) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.off) }()
       default: break
       }
     }
@@ -4595,12 +4604,16 @@ nonisolated extension ProtoTable.Invariant: SwiftProtobuf.Message, SwiftProtobuf
     try { if let v = self._predicate {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 2)
     } }()
+    if self.off != false {
+      try visitor.visitSingularBoolField(value: self.off, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: ProtoTable.Invariant, rhs: ProtoTable.Invariant) -> Bool {
     if lhs.columns != rhs.columns {return false}
     if lhs._predicate != rhs._predicate {return false}
+    if lhs.off != rhs.off {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -4993,7 +5006,7 @@ nonisolated extension ProtoView.Filter: SwiftProtobuf.Message, SwiftProtobuf._Me
 
 nonisolated extension ProtoTableSource: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".TableSource"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}csv\0\u{3}json_asset\0\u{3}yaml_asset\0\u{3}sqlite_table\0\u{3}sqlite_query\0\u{1}region\0\u{1}program\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}csv\0\u{3}json_asset\0\u{3}yaml_asset\0\u{3}sqlite_table\0\u{3}sqlite_query\0\u{1}region\0\u{1}program\0\u{3}region_without_names\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5077,6 +5090,7 @@ nonisolated extension ProtoTableSource: SwiftProtobuf.Message, SwiftProtobuf._Me
           self.kind = .program(v)
         }
       }()
+      case 8: try { try decoder.decodeSingularBoolField(value: &self.regionWithoutNames) }()
       default: break
       }
     }
@@ -5118,11 +5132,15 @@ nonisolated extension ProtoTableSource: SwiftProtobuf.Message, SwiftProtobuf._Me
     }()
     case nil: break
     }
+    if self.regionWithoutNames != false {
+      try visitor.visitSingularBoolField(value: self.regionWithoutNames, fieldNumber: 8)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: ProtoTableSource, rhs: ProtoTableSource) -> Bool {
     if lhs.kind != rhs.kind {return false}
+    if lhs.regionWithoutNames != rhs.regionWithoutNames {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -491,31 +491,15 @@ nonisolated final class EngineSheet: CSSheet {
       .map(\.definition.name))
   }
 
-  /// Returns the rows of a region whose first row holds the names of the columns. Pending formulas
-  /// in it are computed. Empty rows at the end are left out, so a region can have space for more.
-  func rows(of area: CellArea, _ job: EvaluationJob?) throws -> TableRows {
-    let last = self.contents.keys.lazy.filter { area.contains($0) }.map(\.row).max()
-    guard let last else {
-      throw TableError("The cells \(area) are empty.")
-    }
-    var rows = try (area.rows.lowerBound...last).map { row in
-      try area.columns.map { column in
-        let pos = CellPosition(column: column, row: row)
-        self.compute(pos, job)
-        if job?.isCancelled ?? false {
-          throw CancellationError()
-        }
-        return self.tableValue(at: pos)
+  /// Returns the rows of a region (see `TableRows.init`). Pending formulas in it are computed.
+  func rows(of area: CellArea, hasNames: Bool, _ job: EvaluationJob?) throws -> TableRows {
+    return try TableRows(region: area, hasNames: hasNames, contents: self.contents.keys) { pos in
+      self.compute(pos, job)
+      if job?.isCancelled ?? false {
+        throw CancellationError()
       }
+      return self.tableValue(at: pos)
     }
-    let names = try zip(area.columns, rows.removeFirst()).map { column, value in
-      guard let name = value.string, !name.isEmpty else {
-        throw TableError("The cell \(CellPosition(column: column, row: area.rows.lowerBound)) " +
-                           "has to contain the name of a column.")
-      }
-      return name
-    }
-    return TableRows(names: names, rows: rows)
   }
 
   private func tableValue(at pos: CellPosition) -> TableValue {

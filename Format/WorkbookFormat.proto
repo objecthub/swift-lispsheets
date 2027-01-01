@@ -352,6 +352,7 @@ message Borders {
 
 message Table {
   enum ColumnType {
+    // The type that fits the values best
     COLUMN_TYPE_UNSPECIFIED = 0;
     COLUMN_TYPE_INTEGER = 1;
     COLUMN_TYPE_DOUBLE = 2;
@@ -372,6 +373,8 @@ message Table {
     // The names of the columns that the predicate receives
     repeated string columns = 1;
     Code predicate = 2;
+    // Is it not applied?
+    bool off = 3;
   }
 
   string id = 1;
@@ -501,6 +504,8 @@ message TableSource {
     string region = 6;
     Code program = 7;
   }
+  // Has the region no row with the names of the columns?
+  bool region_without_names = 8;
 }
 
 // cache/<id>.pb: the last shown results of the formulas of a sheet

@@ -238,10 +238,10 @@ nonisolated extension WorkbookSheet {
                 columns: ClosedRange<Int>?,
                 state: (CellPosition) -> CellState?) -> Bool {
     let hasNames = self.tables.contains { table in
-      guard case .region(let area) = table.source else {
+      guard let area = table.source.area else {
         return false
       }
-      return area.rows.lowerBound == row && columns?.overlaps(area.columns) ?? true
+      return table.source.nameRow == row && columns?.overlaps(area.columns) ?? true
     }
     if hasNames {
       return true
@@ -333,8 +333,8 @@ nonisolated struct SortPlan {
       }
     }
     for table in sheet.tables {
-      if case .region(let region) = table.source, self.columns?.overlaps(region.columns) ?? true,
-         let target = self.targets[region.rows.lowerBound], target != region.rows.lowerBound {
+      if let region = table.source.area, self.columns?.overlaps(region.columns) ?? true,
+         let row = table.source.nameRow, let target = self.targets[row], target != row {
         throw SortError.tableNames(table.name)
       }
     }
