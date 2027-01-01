@@ -367,6 +367,15 @@ message Table {
   message Column {
     string name = 1;
     ColumnType type = 2;
+    // What the column is called in the source; empty if it has the same name there
+    string source_name = 3;
+  }
+
+  // The width of a column in the table view
+  message ColumnWidth {
+    // The name of the column
+    string column = 1;
+    double width = 2;
   }
 
   message Invariant {
@@ -393,6 +402,8 @@ message Table {
   Invariant invariant = 4;
   TableSource source = 5;
   TableInvariant table_invariant = 6;
+  // The other columns have the default width
+  repeated ColumnWidth column_widths = 7;
 }
 
 // A view of a sheet

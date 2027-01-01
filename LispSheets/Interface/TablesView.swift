@@ -19,6 +19,9 @@ struct TablesView: View {
   /// The table that is shown; nil for the first one
   @Binding var tableID: TableID?
   let edits: TableEdits
+  @FocusState.Binding var focus: WorkbookView.Field?
+  /// Gives the rows of the table the focus
+  let requestFocus: () -> Void
   let close: () -> Void
 
   @Environment(\.horizontalSizeClass) private var sizeClass
@@ -38,6 +41,7 @@ struct TablesView: View {
           Spacer()
           Button("Done", action: self.close)
         }
+        .padding(.horizontal)
       }
       HStack {
         if let table = self.table {
@@ -58,8 +62,11 @@ struct TablesView: View {
         }
         self.menu
       }
+      .padding(.horizontal)
       if let table = self.table {
-        TableContentView(model: self.model, table: table, sheetName: self.sheet.name)
+        TableContentView(model: self.model, table: table, sheet: self.sheet.id,
+                         sheetName: self.sheet.name, isEditable: self.isEditable,
+                         focus: self.$focus, requestFocus: self.requestFocus)
           .id(table.id)
       } else {
         ContentUnavailableView {
@@ -74,7 +81,8 @@ struct TablesView: View {
         }
       }
     }
-    .padding()
+    // The rows use the full width
+    .padding(.top)
     .fileImporter(isPresented: self.$importsFile, allowedContentTypes: [.data]) { result in
       self.importFile(result)
     }
@@ -131,6 +139,11 @@ struct TablesView: View {
       Group {
         Button("Import File…") {
           self.importsFile = true
+        }
+        AssetTableMenu(title: "New Table from Asset", assets: self.model.workbook.assets) { name in
+          self.perform {
+            self.tableID = try self.model.addTable(fromAsset: name, toSheet: self.sheet.id)
+          }
         }
         Button("New Table from Cells…") {
           self.perform {
@@ -221,181 +234,6 @@ extension WorkbookModel {
       return try Data(contentsOf: url)
     }.value
     return try self.importTable(from: data, fileName: url.lastPathComponent, toSheet: id)
-  }
-}
-
-///
-/// The rows of a table. Rows that are not valid are marked.
-///
-struct TableContentView: View {
-  let model: WorkbookModel
-  let table: TableDefinition
-  let sheetName: String
-
-  @State private var showsInvalidOnly = false
-
-  private static let columnWidth: CGFloat = 120
-  private static let numberWidth: CGFloat = 64
-
-  var body: some View {
-    let state = self.model.tableState(self.table.id)
-    VStack(alignment: .leading, spacing: 8) {
-      if let error = state.error {
-        self.message(error)
-      } else if let error = state.invariantError {
-        self.message(String(localized: "The row invariant has failed: \(error)"))
-      }
-      if let error = state.tableInvariantError {
-        self.message(String(localized: "The table invariant has failed: \(error)"))
-      } else if state.isViolatedAsWhole {
-        Label("The table violates its table invariant",
-              systemImage: "exclamationmark.triangle.fill")
-          .font(.callout)
-          .foregroundStyle(.orange)
-      }
-      if state.isUnchecked {
-        self.note("Invariants are checked when you trust the workbook.")
-      }
-      TableCheckStatus(model: self.model, table: self.table)
-        .font(.callout)
-      if state.isOutdated {
-        HStack {
-          self.note("The source has changed.")
-          Button("Refresh") {
-            Task {
-              try? await self.model.refreshTables(self.table.id)
-            }
-          }
-        }
-      }
-      if state.isPending {
-        self.pendingNote
-      }
-      if let content = state.content {
-        self.rows(content)
-      } else {
-        Spacer()
-      }
-      Text(verbatim: self.table.reference(inSheet: self.sheetName))
-        .font(.caption.monospaced())
-        .foregroundStyle(.secondary)
-        .textSelection(.enabled)
-    }
-  }
-
-  @ViewBuilder
-  private var pendingNote: some View {
-    if !self.model.isTrusted {
-      self.note("The table is loaded when you trust the workbook.")
-    } else if self.model.activity == .idle {
-      self.note("The table is not loaded.")
-    } else {
-      ProgressView()
-        .controlSize(.small)
-    }
-  }
-
-  private func message(_ text: String) -> some View {
-    Text(verbatim: text)
-      .font(.callout)
-      .foregroundStyle(.red)
-      .textSelection(.enabled)
-  }
-
-  private func note(_ text: LocalizedStringKey) -> some View {
-    Label(text, systemImage: "info.circle")
-      .font(.caption)
-      .foregroundStyle(.secondary)
-  }
-
-  @ViewBuilder
-  private func rows(_ content: TableContent) -> some View {
-    let invalid = content.invalidRows
-    HStack {
-      Text("\(content.rowCount) rows, \(invalid.count) not valid")
-        .font(.caption)
-        .foregroundStyle(.secondary)
-      Spacer()
-      if !invalid.isEmpty {
-        Toggle("Not Valid Only", isOn: self.$showsInvalidOnly)
-          .font(.caption)
-          .fixedSize()
-      }
-    }
-    let rows = self.showsInvalidOnly && !invalid.isEmpty ? invalid : Array(0..<content.rowCount)
-    ScrollView(.horizontal) {
-      VStack(alignment: .leading, spacing: 0) {
-        self.header(content)
-        Divider()
-        ScrollView(.vertical) {
-          LazyVStack(alignment: .leading, spacing: 0) {
-            ForEach(rows, id: \.self) { row in
-              self.row(row, content)
-              Divider()
-            }
-          }
-        }
-      }
-      .frame(width: TableContentView.numberWidth +
-               CGFloat(content.columns.count) * TableContentView.columnWidth)
-    }
-    .border(.separator)
-  }
-
-  private func header(_ content: TableContent) -> some View {
-    HStack(spacing: 0) {
-      Color.clear
-        .frame(width: TableContentView.numberWidth, height: 1)
-      ForEach(content.columns, id: \.name) { column in
-        VStack(alignment: column.type.isNumber ? .trailing : .leading) {
-          Text(verbatim: column.name)
-            .fontWeight(.semibold)
-          Text(column.type.title)
-            .font(.caption2)
-            .foregroundStyle(.secondary)
-        }
-        .lineLimit(1)
-        .padding(4)
-        .frame(width: TableContentView.columnWidth, alignment: column.type.isNumber ? .trailing
-                                                                                    : .leading)
-      }
-    }
-    .font(.callout)
-    .background(.bar)
-  }
-
-  /// Rows are numbered from 0, as in formulas.
-  private func row(_ row: Int, _ content: TableContent) -> some View {
-    HStack(spacing: 0) {
-      HStack(spacing: 2) {
-        if !content.valid[row] {
-          Image(systemName: "exclamationmark.triangle.fill")
-            .foregroundStyle(.orange)
-            .accessibilityLabel("Not valid")
-        }
-        Text(verbatim: "\(row)")
-          .foregroundStyle(.secondary)
-      }
-      .font(.caption)
-      .padding(4)
-      .frame(width: TableContentView.numberWidth, alignment: .trailing)
-      ForEach(content.columns.indices, id: \.self) { column in
-        let value = content.values[column][row]
-        Text(verbatim: String(value.text.prefix(CellState.maxLength)))
-          .lineLimit(1)
-          .padding(4)
-          .frame(width: TableContentView.columnWidth, alignment: value.isNumber ? .trailing
-                                                                               : .leading)
-      }
-    }
-    .font(.callout)
-    .background(content.valid[row] ? .clear : Color.orange.opacity(0.12))
-  }
-}
-
-private extension TableValue {
-  var isNumber: Bool {
-    return self.type?.isNumber ?? false
   }
 }
 

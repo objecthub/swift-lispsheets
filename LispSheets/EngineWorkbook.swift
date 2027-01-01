@@ -916,6 +916,21 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
   }
 
+  /// Returns the row invariants of views that change when rows of a table are deleted. If one of them
+  /// cannot follow, it stays as it is.
+  func predicates(in workbook: Workbook,
+                  after removal: TableRowRemoval,
+                  ofSheet id: SheetID) -> [SheetID: [ViewID: String]] {
+    guard let changed = self.sheet(id) else {
+      return [:]
+    }
+    return self.predicates(in: workbook) { formula, sheet in
+      (try? formula.source(ofSheet: changed.name, isInSheet: sheet === changed) {
+        try removal.moved($0)
+      }) ?? nil
+    }
+  }
+
   // MARK: - Formulas
 
   /// Makes all formulas pending, and the views, since they can use the same definitions. So can
@@ -958,6 +973,18 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
     return Dictionary(uniqueKeysWithValues: self.sheets.map {
       ($0.id, $0.sources(after: moves, from: source.name, to: target.name))
+    })
+  }
+
+  /// Returns the new sources of the formulas that change when rows of a table are deleted, for their
+  /// old positions. This changes nothing. Throws an error if a formula cannot follow.
+  func sources(after removal: TableRowRemoval,
+               ofSheet id: SheetID) throws -> [SheetID: [CellPosition: String]] {
+    guard let changed = self.sheet(id) else {
+      return [:]
+    }
+    return Dictionary(uniqueKeysWithValues: try self.sheets.map {
+      ($0.id, try $0.sources(after: removal, of: changed))
     })
   }
 

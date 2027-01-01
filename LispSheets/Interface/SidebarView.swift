@@ -20,6 +20,8 @@ enum WorkbookAction {
   case move(WorkbookItem, Int)
   /// Without a sheet, it is the one that was visible last.
   case importTable(SheetID? = nil)
+  /// Adds a table that is read from the asset with this name.
+  case addTableFromAsset(String, SheetID? = nil)
   case addTableFromCells(SheetID? = nil)
   case addTableFromProgram(SheetID? = nil)
   case deleteTable(TableID, SheetID, includingAsset: Bool)
@@ -171,6 +173,8 @@ struct SidebarView: View {
             if let last = self.items(self.sheets, self.programs).last {
               self.open(last, false)
             }
+          }, addTable: {
+            self.perform(.addTableFromAsset($0))
           }, commit: self.commit, focus: self.$focus)
             .disabled(self.isTypingFormula)
         }
@@ -381,6 +385,9 @@ struct SidebarView: View {
   private func tableButtons(_ sheet: SheetID?) -> some View {
     Button("New Table from File…") {
       self.perform(.importTable(sheet))
+    }
+    AssetTableMenu(title: "New Table from Asset", assets: self.model.workbook.assets) {
+      self.perform(.addTableFromAsset($0, sheet))
     }
     Button("New Table from Cells…") {
       self.perform(.addTableFromCells(sheet))

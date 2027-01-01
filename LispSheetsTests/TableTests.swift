@@ -590,6 +590,120 @@ struct TableTests {
     }
   }
 
+  @Test func findsAssetsForTables() {
+    let names = ["b.tsv", "Data/a.CSV", "c.tab", "d.json", "e.yml", "f.yaml", "g.sqlite", "h.db",
+                 "notes.txt", "image.png", "csv", "Data.csv/readme"]
+    let assets = AssetCatalog(names.map { AssetCatalog.Entry(name: $0) })
+    #expect(TableReader.suitableAssets(assets) ==
+              ["b.tsv", "c.tab", "d.json", "Data/a.CSV", "e.yml", "f.yaml", "g.sqlite", "h.db"])
+    #expect(TableReader.suitableAssets(AssetCatalog()).isEmpty)
+  }
+
+  /// The user adds files to the assets first, and then makes tables from them.
+  @Test func makesTablesFromAssets() async throws {
+    let model = WorkbookModel(codeTrust: try self.makeTrust())
+    let undo = UndoManager()
+    undo.groupsByEvent = false
+    model.undoManager = undo
+    func change<T>(_ change: () throws -> T) async throws -> T {
+      undo.beginUndoGrouping()
+      let result = Result { try change() }
+      undo.endUndoGrouping()
+      await model.waitUntilIdle()
+      return try result.get()
+    }
+    let sheet = try await change { try model.addSheet(named: "Sheet1") }
+    let file = ImportedFile(path: "sales 2026.tsv", data: Data("name\tamount\nA\t1\nB\t2\n".utf8))
+    _ = try await change { try model.addAssets([file], toFolder: "Data") }
+    let path = "Data/sales 2026.tsv"
+    try await change { try model.setAsset(path, isLocked: true) }
+    let assets = model.workbook.assets
+
+    // Neither a folder nor a lock matters, and the file is not copied
+    let id = try await change { try model.addTable(fromAsset: path, toSheet: sheet) }
+    #expect(undo.undoActionName == "Add Table")
+    #expect(model.workbook.assets == assets)
+    let table = try #require(model.workbook.sheets[0].tables.first)
+    #expect(table.id == id && table.name == "sales_2026")
+    #expect(table.source == .csv(asset: path, delimiter: "\t"))
+    #expect(model.tableState(id).content?.columns.map(\.name) == ["name", "amount"])
+    #expect(model.tableState(id).content?.rowCount == 2)
+
+    // Another table can use the same file, and differ in how it reads it
+    let other = try await change { try model.addTable(fromAsset: path, toSheet: sheet) }
+    #expect(model.workbook.sheets[0].tables.map(\.name) == ["sales_2026", "sales_20262"])
+    var changed = model.workbook.sheets[0].tables[1]
+    changed.source = .csv(asset: path, delimiter: ",", hasHeader: false)
+    try await change { try model.setTable(changed, ofSheet: sheet) }
+    #expect(model.tableState(other).content?.rowCount == 3)
+    #expect(model.tableState(other).content?.columns.count == 1)
+    #expect(model.tableState(id).content?.rowCount == 2)
+    #expect(!model.isOnlyUser(table))
+
+    // Both follow the file
+    _ = try await change { try model.moveAsset(at: "Data", to: "Files") }
+    _ = try await change { try model.moveAsset(at: "Files/sales 2026.tsv", to: "s.tsv") }
+    #expect(model.workbook.sheets[0].tables.map(\.source.asset) == ["s.tsv", "s.tsv"])
+    #expect(model.tableState(id).content?.rowCount == 2)
+    try await change {
+      try model.replaceAsset("s.tsv", with: Data("name\tamount\nA\t1\n".utf8))
+    }
+    #expect(model.tableState(id).content?.rowCount == 1)
+    #expect(model.tableState(other).content?.rowCount == 2)
+
+    // Without the file, the tables say so until it is back
+    #expect(model.uses(ofAssets: ["s.tsv"]) == [.table(sheet, id), .table(sheet, other)])
+    try await change { try model.removeAsset(at: "s.tsv") }
+    #expect(model.tableState(id).error?.contains("s.tsv") ?? false)
+    undo.undo()
+    await model.waitUntilIdle()
+    #expect(model.tableState(id).error == nil)
+    #expect(model.tableState(id).content?.rowCount == 1)
+
+    // The file stays if its tables are deleted
+    try await change { try model.removeTable(id, ofSheet: sheet, includingAsset: false) }
+    try await change { try model.removeTable(other, ofSheet: sheet, includingAsset: false) }
+    #expect(model.workbook.sheets[0].tables.isEmpty)
+    #expect(model.workbook.assets["s.tsv"] != nil)
+  }
+
+  @Test func findsDelimitersOfNewTables() async throws {
+    let model = WorkbookModel(codeTrust: try self.makeTrust())
+    let sheet = try model.addSheet(named: "Sheet1")
+    let data = Data("name;price\nA;1,5\n".utf8)
+    _ = try model.addAssets([ImportedFile(path: "a.csv", data: data)], toFolder: "")
+    try model.addTable(fromAsset: "a.csv", toSheet: sheet)
+    let id = try model.importTable(from: Data("a|b\n1|2\n".utf8), fileName: "b.tsv", toSheet: sheet)
+    #expect(model.workbook.sheets[0].tables.map(\.source) ==
+              [.csv(asset: "a.csv", delimiter: ";"), .csv(asset: "b.tsv", delimiter: "|")])
+    // The delimiter belongs to the table, and a new file does not change it
+    try model.replaceAsset("b.tsv", with: Data("a,b\n1,2\n".utf8))
+    await model.waitUntilIdle()
+    #expect(model.workbook.sheets[0].tables[1].source == .csv(asset: "b.tsv", delimiter: "|"))
+    #expect(model.tableState(id).content?.columns.map(\.name) == ["a,b"])
+  }
+
+  @Test func explainsUnsuitableAssets() async throws {
+    let model = WorkbookModel(codeTrust: try self.makeTrust())
+    let sheet = try model.addSheet(named: "Sheet1")
+    // An empty file is a database without tables
+    _ = try model.addAssets([ImportedFile(path: "empty.sqlite", data: Data()),
+                             ImportedFile(path: "bad.json", data: Data("{".utf8)),
+                             ImportedFile(path: "notes.txt", data: Data("x".utf8))], toFolder: "")
+    #expect(throws: WorkbookModel.ModelError.unknownFileType("notes.txt")) {
+      try model.addTable(fromAsset: "notes.txt", toSheet: sheet)
+    }
+    #expect(throws: WorkbookModel.ModelError.unknownAsset("x.csv")) {
+      try model.addTable(fromAsset: "x.csv", toSheet: sheet)
+    }
+    #expect(model.workbook.sheets[0].tables.isEmpty)
+    let bad = try model.addTable(fromAsset: "bad.json", toSheet: sheet)
+    let empty = try model.addTable(fromAsset: "empty.sqlite", toSheet: sheet)
+    await model.waitUntilIdle()
+    #expect(model.tableState(bad).error != nil)
+    #expect(model.tableState(empty).error?.contains("The database has no tables.") ?? false)
+  }
+
   @Test func savesAssets() async throws {
     let trust = try self.makeTrust()
     let document = WorkbookDocument(codeTrust: trust)

@@ -482,7 +482,7 @@ nonisolated final class EngineSheet: CSSheet {
   func setTables(_ definitions: [TableDefinition]) -> Set<String> {
     let old = self.tables
     self.tables = definitions.map { definition in
-      old.first { $0.definition == definition } ?? EngineTable(definition, sheet: self)
+      old.first { $0.definition.hasSameContent(as: definition) } ?? EngineTable(definition, sheet: self)
     }
     let new = Set(self.tables.map { ObjectIdentifier($0) })
     let previous = Set(old.map { ObjectIdentifier($0) })
@@ -578,6 +578,28 @@ nonisolated final class EngineSheet: CSSheet {
     for (pos, content) in self.contents {
       if case .formula(let formula, _) = content {
         sources[pos] = formula.source(after: plan, ofSheet: sheet.name, isInSheet: self === sheet)
+      }
+    }
+    return sources
+  }
+
+  /// Returns the new sources of the formulas that change when rows of a table in `sheet` are deleted,
+  /// for their old positions. The sheet itself does not change. Throws an error if a formula cannot
+  /// follow.
+  func sources(after removal: TableRowRemoval,
+               of sheet: EngineSheet) throws -> [CellPosition: String] {
+    var sources: [CellPosition: String] = [:]
+    for (pos, content) in self.contents {
+      if case .formula(let formula, _) = content,
+         self !== sheet || removal.target(of: pos) != nil {
+        do {
+          sources[pos] = try formula.source(ofSheet: sheet.name, isInSheet: self === sheet) {
+            try removal.moved($0)
+          }
+        } catch let conflict as TableRowRemoval.Conflict {
+          let name = self === sheet ? pos.description : self.name + "." + pos.description
+          throw TableRowRemoval.RemovalError.formula(name, conflict.reference)
+        }
       }
     }
     return sources

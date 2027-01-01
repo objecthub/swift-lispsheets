@@ -147,9 +147,23 @@ nonisolated struct CellValue: Hashable, @unchecked Sendable {
         return left == right
       case (.fixnum(let left), .fixnum(let right)):
         return left == right
+      case (.flonum(let left), .flonum(let right)) where left != right && !left.isNaN &&
+           !right.isNaN:
+        return false
+      case (.flonum(let left), .flonum(let right)) where left.bitPattern == right.bitPattern:
+        return true
+      case (.true, .true), (.false, .false):
+        return true
+      case (.true, .false), (.false, .true):
+        return false
       default:
         if let objects = left.objects, objects === right.objects {
           return true
+        }
+        // Encoding is slow, and a sheet can have many dates
+        if let left = left.date, let right = right.date,
+           (left.year, left.month, left.day) != (right.year, right.month, right.day) {
+          return false
         }
         return left.encoded == right.encoded
     }

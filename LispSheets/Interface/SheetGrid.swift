@@ -180,7 +180,7 @@ struct SheetGrid: View {
           self.select(GridSelection(self.selection.active, .sheet), false)
         } label: {
           Rectangle()
-            .fill(.bar)
+            .fill(SheetGrid.headerFill)
         }
         .buttonStyle(.plain)
         .frame(width: self.rowHeaderWidth)
@@ -646,10 +646,25 @@ struct SheetGrid: View {
   }
 
   #if os(macOS)
-  private static let outside = Color(nsColor: .underPageBackgroundColor)
+  static let outside = Color(nsColor: .underPageBackgroundColor)
   #else
-  private static let outside = Color(uiColor: .secondarySystemBackground)
+  static let outside = Color(uiColor: .secondarySystemBackground)
   #endif
+
+  /// The background of the names of columns and the numbers of rows, here and in the table view. A
+  /// material would be white in a white window.
+  static let headerFill: Color = {
+    #if os(macOS)
+    return Color(nsColor: NSColor(name: nil) { appearance in
+      let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+      return NSColor(white: isDark ? 0.17 : 0.955, alpha: 1)
+    })
+    #else
+    return Color(uiColor: UIColor { traits in
+      UIColor(white: traits.userInterfaceStyle == .dark ? 0.13 : 0.955, alpha: 1)
+    })
+    #endif
+  }()
 
   /// The button after the last name for adding columns or rows
   private func addButton(_ kind: GridSelection.Kind) -> some View {
@@ -680,7 +695,8 @@ struct SheetGrid: View {
                          isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
       .lineLimit(1)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
-      .background(isSelected ? AnyShapeStyle(.tint.opacity(0.2)) : AnyShapeStyle(.bar))
+      .background(isSelected ? AnyShapeStyle(.tint.opacity(0.2)) :
+                    AnyShapeStyle(SheetGrid.headerFill))
       .border(.separator, width: 0.5)
       .accessibilityLabel(Text(verbatim: name))
       .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -2385,10 +2401,10 @@ private struct CellDrop: DropDelegate {
 /// Opens a menu that depends on where the user clicks. The modifier `contextMenu` cannot do this,
 /// and one for each visible cell makes scrolling slower.
 ///
-private struct ContextMenuArea: NSViewRepresentable {
+struct ContextMenuArea<Content: View>: NSViewRepresentable {
 
   final class MenuView: NSView {
-    var content: ((CGPoint) -> CellMenu)? = nil
+    var content: ((CGPoint) -> Content)? = nil
 
     override var isFlipped: Bool {
       return true
@@ -2410,7 +2426,7 @@ private struct ContextMenuArea: NSViewRepresentable {
     }
   }
 
-  let content: (CGPoint) -> CellMenu
+  let content: (CGPoint) -> Content
 
   func makeNSView(context: Context) -> MenuView {
     return MenuView()
@@ -2426,7 +2442,7 @@ private struct ContextMenuArea: NSViewRepresentable {
 /// Shows where the user can drag the border between two names. On macOS, it is visible while the
 /// pointer is over it.
 ///
-private struct ResizeHandle: View {
+struct ResizeHandle: View {
   let isColumn: Bool
   let isDragged: Bool
 
@@ -2475,7 +2491,7 @@ private struct HeaderButtonStyle: ButtonStyle {
         Rectangle()
           .fill(.primary.opacity(isPressed ? 0.2 : self.isHovered ? 0.08 : 0))
       }
-      .background(.bar)
+      .background(SheetGrid.headerFill)
       .border(.separator, width: 0.5)
       .contentShape(Rectangle())
       .onHover { isHovered in

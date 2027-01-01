@@ -37,7 +37,58 @@ nonisolated enum TableReader {
     }
   }
 
+  /// Returns the names of the assets from which tables can be read, sorted.
+  static func suitableAssets(_ assets: AssetCatalog) -> [String] {
+    return assets.entries.map(\.name).filter { TableReader.source(forAsset: $0) != nil }
+  }
+
   // MARK: - CSV
+
+  /// Delimiters that are common. If a file fits several ones equally well, the first one is taken: a
+  /// comma is often part of numbers and text, and the others rarely are.
+  static let delimiters = ["\t", "|", ";", ","]
+
+  /// How much of a file is read to find its delimiter
+  private static let sampleSize = (bytes: 1 << 18, records: 200)
+
+  /// Finds out which delimiter a file has: the one with which nearly all of its first records have
+  /// the same number of fields, and more than one. Returns `standard` if there is none.
+  static func delimiter(of data: Data, standard: String) -> String {
+    var sample = data.prefix(TableReader.sampleSize.bytes)
+    if sample.count < data.count, let end = sample.lastIndex(of: UInt8(ascii: "\n")) {
+      sample = sample[...end]
+    }
+    var best: (delimiter: String, share: Double)? = nil
+    for delimiter in TableReader.delimiters {
+      guard let records = try? TableReader.records(Data(sample), delimiter: delimiter,
+                                                   maxCount: TableReader.sampleSize.records) else {
+        continue
+      }
+      var counts: [Int: Int] = [:]
+      for record in records {
+        counts[record.count, default: 0] += 1
+      }
+      guard let (fieldCount, count) = counts.max(by: { ($0.value, $0.key) < ($1.value, $1.key) }),
+            fieldCount > 1 else {
+        continue
+      }
+      let share = Double(count) / Double(records.count)
+      if share >= 0.8 && share > best?.share ?? 0 {
+        best = (delimiter, share)
+      }
+    }
+    return best?.delimiter ?? standard
+  }
+
+  /// Throws an error if fields cannot be separated by `delimiter`.
+  static func checkDelimiter(_ delimiter: String) throws {
+    guard delimiter.count == 1 else {
+      throw TableError("The delimiter has to be a single character.")
+    }
+    guard delimiter != "\"" && !delimiter.contains(where: \.isNewline) else {
+      throw TableError("Quotation marks and line breaks cannot be delimiters.")
+    }
+  }
 
   static func csv(_ data: Data, delimiter: String, hasHeader: Bool) throws -> TableRows {
     var records = try TableReader.records(data, delimiter: delimiter)
@@ -66,18 +117,21 @@ nonisolated enum TableReader {
       }
     }
     var result = TableRows(names: names, rows: rows, format: .text)
-    result.hasPlaceholderNames = !hasHeader
+    result.columns.hasPlaceholderNames = !hasHeader
+    result.origins = .records
     result.incompleteRows = incomplete
     return result
   }
 
   /// Splits a file into its lines and fields. Fields in quotes can contain delimiters and line
-  /// breaks, and `""` for a quote. Empty lines are skipped.
-  private static func records(_ data: Data, delimiter: String) throws -> [[String]] {
-    guard delimiter.utf8.count == 1, let separator = delimiter.utf8.first,
-          !"\"\r\n".utf8.contains(separator) else {
-      throw TableError("The delimiter has to be a single character.")
-    }
+  /// breaks, and `""` for a quote. Empty lines are skipped. Reads at most `maxCount` records.
+  private static func records(_ data: Data,
+                              delimiter: String,
+                              maxCount: Int = .max) throws -> [[String]] {
+    try TableReader.checkDelimiter(delimiter)
+    // Some characters have several bytes
+    let separator = Array(delimiter.utf8)
+    let (first, rest) = (separator[0], separator.dropFirst())
     guard var text = String(validating: data, as: UTF8.self) else {
       throw TableError("The file is not UTF-8 encoded.")
     }
@@ -106,11 +160,12 @@ nonisolated enum TableReader {
       isQuoted = false
     }
 
-    while index < bytes.count {
+    while index < bytes.count && records.count < maxCount {
       let byte = bytes[index]
       index += 1
       switch byte {
-        case separator:
+        case first where rest.isEmpty || bytes[index...].starts(with: rest):
+          index += rest.count
           endField()
           isQuoted = false
         case newline, carriageReturn:

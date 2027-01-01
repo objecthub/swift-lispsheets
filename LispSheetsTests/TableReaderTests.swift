@@ -57,6 +57,41 @@ struct TableReaderTests {
     #expect(named.values == [[.integer(1), .integer(2)]])
   }
 
+  @Test(arguments: [
+    ("a,b,c\n1,2,3\n", ","), ("a\tb\n1,5\t2,5\n", "\t"), ("a|b\n1|2\n", "|"),
+    // Commas are also in numbers and names, here in every record
+    ("name;price\nA;1,5\nB;2,25\n", ";"), ("price, EUR;weight, kg\n1,5;2,5\n3,5;4,5\n", ";"),
+    // What is in quotes does not count
+    ("a,b\n\"1;2\",x\n\"3;4\",y\n\"5;6\",z\n", ","), ("a;b\n\"1\n,2\n,3\";x\n\"4,5\";y\n", ";"),
+    // A few records can have another number of fields
+    ("a,b\n" + String(repeating: "1,2\n", count: 20) + "3\n", ","),
+    // There is nothing to separate, or no delimiter fits
+    ("a\n1\n2\n", "."), ("text\nhello\nyes, no\nno\n", "."), ("", "."), ("\"a", ".")
+  ]) func findsDelimiters(_ text: String, _ delimiter: String) {
+    #expect(TableReader.delimiter(of: Data(text.utf8), standard: ".") == delimiter)
+    #expect(TableReader.delimiter(of: Data(("\u{FEFF}" + text).utf8), standard: ".") == delimiter)
+  }
+
+  @Test func findsDelimitersOfLongFiles() {
+    // Only the start is read, and it can end in the middle of a character
+    let text = "name;n\n" + String(repeating: "äöü, \u{1F600};1\n", count: 40_000)
+    #expect(TableReader.delimiter(of: Data(text.utf8), standard: ",") == ";")
+    #expect(TableReader.delimiter(of: Data([0x61, 0xff, 0x3b]), standard: ",") == ",")
+  }
+
+  @Test(arguments: ["|", "§", " ", "→"]) func readsOtherDelimiters(_ delimiter: String) throws {
+    let text = "a\(delimiter)b\n1\(delimiter)\"x\(delimiter)y\"\n¢\(delimiter)\n"
+    let content = try self.csv(text, delimiter: delimiter)
+    #expect(content.columns.map(\.name) == ["a", "b"])
+    #expect(try self.column("a", content) == [.string("1"), .string("¢")])
+    #expect(try self.column("b", content) == [.string("x\(delimiter)y"), .missing])
+  }
+
+  @Test(arguments: ["", "::", "\"", "\n", "\r\n"]) func refusesDelimiters(_ delimiter: String) {
+    #expect(throws: TableError.self) { try TableReader.checkDelimiter(delimiter) }
+    #expect(throws: TableError.self) { try self.csv("a\n1", delimiter: delimiter) }
+  }
+
   @Test func marksRowsThatDoNotFit() throws {
     let content = try self.csv("a,b\n1,x\ntwo,y\n3\n4,z,!\n,",
                                columns: [TableColumn("a", .integer), TableColumn("b", .string)])
@@ -144,10 +179,40 @@ struct TableReaderTests {
     CREATE VIEW cheap AS SELECT name FROM items WHERE price < 3;
     """
 
+  @Test func rowsKnowWhereTheyComeFrom() throws {
+    let csv = try TableReader.csv(Data("a\n1\n\n2\n".utf8), delimiter: ",", hasHeader: true)
+    #expect(csv.origins[1] == .record(1))
+    #expect(try TableReader.json(Data("[{}]".utf8)).origins[0] == .record(0))
+    let reader = try DatabaseReader(try TableReaderTests.database("""
+      CREATE TABLE plain (name TEXT);
+      INSERT INTO plain VALUES ('a'), ('b'), ('c');
+      DELETE FROM plain WHERE name = 'b';
+      CREATE TABLE odd (rowid TEXT, _ROWID_ TEXT);
+      INSERT INTO odd VALUES ('x', 'y');
+      CREATE TABLE full (rowid TEXT, _rowid_ TEXT, oid TEXT);
+      INSERT INTO full VALUES ('x', 'y', 'z');
+      CREATE TABLE keyed (v TEXT, "b ""c" INTEGER, a TEXT, PRIMARY KEY (a, "b ""c")) WITHOUT ROWID;
+      INSERT INTO keyed VALUES ('v', 2, 'k');
+      CREATE VIEW names AS SELECT name FROM plain;
+      """))
+    let plain = try reader.rows(ofTable: "plain")
+    #expect(plain.columns.names == ["name"] && plain.rows == [[.string("a")], [.string("c")]])
+    #expect(plain.origins == .keys([[.integer(1)], [.integer(3)]], names: ["rowid"]))
+    let odd = try reader.rows(ofTable: "odd")
+    #expect(odd.columns.names == ["rowid", "_ROWID_"])
+    #expect(odd.origins[0] == .key([.integer(1)], names: ["oid"]))
+    #expect(try reader.rows(ofTable: "full").origins == .none)
+    let keyed = try reader.rows(ofTable: "keyed")
+    #expect(keyed.columns.names == ["v", "b \"c", "a"])
+    #expect(keyed.origins[0] == .key([.string("k"), .integer(2)], names: ["a", "b \"c"]))
+    #expect(try reader.rows(ofTable: "names").origins == .none)
+    #expect(try reader.rows("SELECT * FROM plain").origins == .none)
+  }
+
   @Test func readsDatabases() throws {
     let reader = try DatabaseReader(try TableReaderTests.database(TableReaderTests.shop))
     #expect(try reader.tableNames() == ["cheap", "items", "odd \"name"])
-    #expect(try reader.rows(ofTable: "odd \"name").names == ["id", "note"])
+    #expect(try reader.rows(ofTable: "odd \"name").columns.names == ["id", "note"])
     let items = try TableContent(reader.rows(ofTable: "items"), columns: [
       TableColumn("name", .string), TableColumn("active", .boolean), TableColumn("added", .date),
       TableColumn("image", .data)
@@ -162,7 +227,7 @@ struct TableReaderTests {
     let reader = try DatabaseReader(try TableReaderTests.database(TableReaderTests.shop))
     let rows = try reader.rows("SELECT name, price * ? AS total FROM items WHERE name = ?;",
                                parameters: [CellValue(2), CellValue("Mate")])
-    #expect(rows.names == ["name", "total"])
+    #expect(rows.columns.names == ["name", "total"])
     #expect(rows.rows == [[.string("Mate"), .double(6)]])
     for query in ["", "SELECT", "SELECT * FROM missing", "DELETE FROM items", "SELECT ?",
                   "SELECT 1; SELECT 2", "CREATE TABLE t (a)"] {

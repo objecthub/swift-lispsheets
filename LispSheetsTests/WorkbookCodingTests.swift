@@ -431,6 +431,19 @@ struct WorkbookCodingTests {
     #expect(try TableDefinition(message).message == message)
   }
 
+  @Test func columnsOfTheSourceAndWidths() throws {
+    var table = TableDefinition(name: "Sales", columns: [
+      TableColumn("Amount", .double, sourceName: "Betrag"), TableColumn("b", .automatic)
+    ], source: .csv(asset: "x.csv"))
+    table.columnWidths = ["b": 50, "Amount": 120.5]
+    #expect(try TableDefinition(self.reread(table.message)) == table)
+    #expect(table.message.columnWidths.map(\.column) == ["Amount", "b"])
+    #expect(table.copy(named: "Copy").columnWidths == table.columnWidths)
+    var message = table.message
+    message.columns[0] = try self.extended(message.columns[0])
+    #expect(try TableDefinition(message).message == message)
+  }
+
   @Test func unknownTableSourcesAreKept() throws {
     var message = TableDefinition(name: "Sales", source: .json(asset: "x")).message
     message.source = try self.extended(ProtoTableSource())

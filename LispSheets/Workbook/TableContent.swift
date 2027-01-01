@@ -14,13 +14,17 @@ nonisolated struct TableContent: Hashable, Sendable {
   let columns: [TableColumn]
 
   /// The values of each column. All columns have `rowCount` values.
-  let values: [[TableValue]]
+  private(set) var values: [[TableValue]]
 
-  /// The rows with values that do not fit the type of a column, by the positions of the columns
-  let misfits: [Int: Set<Int>]
+  /// What the source contains where the value does not fit the type of its column: the values by
+  /// their rows, by the positions of the columns. In `values`, they are missing.
+  private(set) var misfits: [Int: [Int: TableValue]]
 
   /// Which column of the source each column comes from, counted from 0; nil if the source has none
   let sourceColumns: [Int?]
+
+  /// Where the rows come from
+  private(set) var origins: TableOrigins
 
   /// Is a row valid? Without invariants, it is if all its values fit the types.
   private(set) var valid: [Bool]
@@ -41,7 +45,7 @@ nonisolated struct TableContent: Hashable, Sendable {
   init(_ source: TableRows, columns: [TableColumn]) throws {
     let columns = columns.isEmpty ? source.automaticColumns : columns
     var resolved: [TableColumn] = []
-    var misfits: [Int: Set<Int>] = [:]
+    var misfits: [Int: [Int: TableValue]] = [:]
     var sourceColumns: [Int?] = []
     var names: Set<String> = []
     var valid = Array(repeating: true, count: source.rows.count)
@@ -64,7 +68,8 @@ nonisolated struct TableContent: Hashable, Sendable {
         throw TableError("The column “\(column.name)” has a type that needs a newer version of " +
                            "LispSheets.")
       }
-      let index = try source.index(of: column.name, position: position)
+      let index = try source.columns.index(of: column, position: position,
+                                           isEmpty: source.rows.isEmpty)
       if column.type == .automatic {
         column.type = index.map { source.type(ofColumn: $0) } ?? .string
       }
@@ -79,13 +84,14 @@ nonisolated struct TableContent: Hashable, Sendable {
           return value
         }
         valid[row] = false
-        misfits[position, default: []].insert(row)
+        misfits[position, default: [:]][row] = source.rows[row][index]
         return .missing
       })
     }
     self.columns = resolved
     self.misfits = misfits
     self.sourceColumns = sourceColumns
+    self.origins = source.origins
     self.values = values
     self.valid = valid
   }
@@ -94,6 +100,56 @@ nonisolated struct TableContent: Hashable, Sendable {
   func index(of name: String) -> Int? {
     return self.columns.firstIndex { $0.name == name }
   }
+
+  /// What the source contains for a value, also if it does not fit the type of its column
+  func original(row: Int, column: Int) -> TableValue {
+    return self.misfits[column]?[row] ?? self.values[column][row]
+  }
+
+  // MARK: - Edits
+
+  /// Shows an edit of the user until the table is loaded again. `value` is what the source
+  /// contains then. A new row follows after the last one.
+  mutating func set(_ value: TableValue, row: Int, column: Int) {
+    while row >= self.rowCount {
+      for index in self.values.indices {
+        self.values[index].append(.missing)
+      }
+      self.valid.append(true)
+    }
+    let converted = value.converted(to: self.columns[column].type, from: .typed)
+    self.values[column][row] = converted ?? .missing
+    self.misfits[column]?[row] = nil
+    if converted == nil {
+      self.misfits[column, default: [:]][row] = value
+      self.valid[row] = false
+    } else if self.misfits[column]?.isEmpty ?? false {
+      self.misfits[column] = nil
+    }
+  }
+
+  /// Shows that the user has deleted rows until the table is loaded again.
+  mutating func remove(_ rows: Set<Int>) {
+    let kept = self.valid.indices.filter { !rows.contains($0) }
+    let positions = Dictionary(uniqueKeysWithValues: kept.enumerated().map { ($1, $0) })
+    self.values = self.values.map { values in kept.map { values[$0] } }
+    self.valid = kept.map { self.valid[$0] }
+    self.misfits = self.misfits.compactMapValues { values in
+      let moved = Dictionary(uniqueKeysWithValues: values.compactMap { row, value in
+        positions[row].map { ($0, value) }
+      })
+      return moved.isEmpty ? nil : moved
+    }
+  }
+
+  /// Notes that the table has other cells after an edit of the user.
+  mutating func setArea(_ area: CellArea) {
+    if case .cells(_, let hasNames) = self.origins {
+      self.origins = .cells(area, hasNames: hasNames)
+    }
+  }
+
+  // MARK: - Validity
 
   /// Marks the rows as not valid for which `satisfied` is false.
   mutating func restrict(to satisfied: [Bool]) {
@@ -124,6 +180,84 @@ nonisolated struct TableError: LocalizedError, Hashable {
 }
 
 ///
+/// Where the rows of a table come from, so that an edit of a row finds its place in the source
+///
+nonisolated enum TableOrigins: Hashable, Sendable {
+
+  /// The place of a single row
+  nonisolated enum Origin: Hashable, Sendable {
+    /// A row of the sheet, counted from 0
+    case cells(row: Int)
+    /// A record of a file, counted from 0. Neither the line with the names of the columns nor empty
+    /// lines count.
+    case record(Int)
+    /// The values of the columns that identify a row of a database, in the order of `names`
+    case key([TableValue], names: [String])
+  }
+
+  /// The rows cannot be found in the source, e.g. those of a query or of a program
+  case none
+  /// The cells from which the rows were read, with the row with the names of the columns
+  case cells(CellArea, hasNames: Bool)
+  case records
+  /// Each row of a database has a key
+  case keys([[TableValue]], names: [String])
+
+  subscript(row: Int) -> Origin? {
+    switch self {
+      case .none:
+        return nil
+      case .cells(let area, let hasNames):
+        return .cells(row: area.rows.lowerBound + (hasNames ? 1 : 0) + row)
+      case .records:
+        return .record(row)
+      case .keys(let keys, let names):
+        return keys.indices.contains(row) ? .key(keys[row], names: names) : nil
+    }
+  }
+}
+
+///
+/// The columns of the source of a table, from which the user can choose
+///
+nonisolated struct TableSourceColumns: Hashable, Sendable {
+  var names: [String]
+
+  /// Are the names made up, since the source has none? Columns are then also found by position.
+  var hasPlaceholderNames = false
+
+  /// May names be missing if no row has a value for them?
+  var hasOptionalNames = false
+
+  /// Returns the position of the column of the source from which `column` comes, which has the
+  /// given position in the table; nil if no row has a value for it. Throws an error if the source
+  /// does not have it. `isEmpty` tells that the source has no rows.
+  func index(of column: TableColumn, position: Int, isEmpty: Bool = false) throws -> Int? {
+    if self.hasPlaceholderNames {
+      let index = column.sourceName.map { self.names.firstIndex(of: $0) } ?? position
+      if let index, index < self.names.count {
+        return index
+      } else if isEmpty {
+        return nil
+      }
+      throw TableError("The source has only \(self.names.count) columns.")
+    }
+    let name = column.sourceName ?? column.name
+    let indices = self.names.indices.filter { self.names[$0] == name }
+    guard indices.count <= 1 else {
+      throw TableError("The source has two columns “\(name)”.")
+    }
+    guard let index = indices.first else {
+      if self.hasOptionalNames {
+        return nil
+      }
+      throw TableError("The source has no column “\(name)”.")
+    }
+    return index
+  }
+}
+
+///
 /// What the source of a table contains, before it is converted to the types of the columns
 ///
 nonisolated struct TableRows: Hashable, Sendable {
@@ -140,15 +274,10 @@ nonisolated struct TableRows: Hashable, Sendable {
     case database
   }
 
-  var names: [String]
+  var columns: TableSourceColumns
   var rows: [[TableValue]]
   var format: Format = .typed
-
-  /// Are the names made up, since the source has none? Its columns are then found by position.
-  var hasPlaceholderNames = false
-
-  /// May names be missing if no row has a value for them?
-  var hasOptionalNames = false
+  var origins = TableOrigins.none
 
   /// The types of the columns, if the source knows them
   var types: [ColumnType]? = nil
@@ -157,7 +286,7 @@ nonisolated struct TableRows: Hashable, Sendable {
   var incompleteRows: [Int] = []
 
   init(names: [String], rows: [[TableValue]], format: Format = .typed) {
-    self.names = names
+    self.columns = TableSourceColumns(names: names)
     self.rows = rows
     self.format = format
   }
@@ -180,7 +309,8 @@ nonisolated struct TableRows: Hashable, Sendable {
     } ?? []
     guard hasNames else {
       self.init(names: (1...area.columns.count).map { TableColumn.placeholderName($0) }, rows: rows)
-      self.hasPlaceholderNames = true
+      self.columns.hasPlaceholderNames = true
+      self.origins = .cells(area, hasNames: false)
       return
     }
     let first = rows.removeFirst()
@@ -193,6 +323,7 @@ nonisolated struct TableRows: Hashable, Sendable {
       }
     }
     self.init(names: names, rows: rows)
+    self.origins = .cells(area, hasNames: true)
   }
 
   /// Creates rows from objects or mappings. The columns are in the order in which their names
@@ -215,33 +346,14 @@ nonisolated struct TableRows: Hashable, Sendable {
       }
       return row
     }, format: format)
-    self.hasOptionalNames = true
-  }
-
-  fileprivate func index(of name: String, position: Int) throws -> Int? {
-    if self.hasPlaceholderNames {
-      guard position < self.names.count || self.rows.isEmpty else {
-        throw TableError("The source has only \(self.names.count) columns.")
-      }
-      return position < self.names.count ? position : nil
-    }
-    let indices = self.names.indices.filter { self.names[$0] == name }
-    guard indices.count <= 1 else {
-      throw TableError("The source has two columns “\(name)”.")
-    }
-    guard let index = indices.first else {
-      if self.hasOptionalNames {
-        return nil
-      }
-      throw TableError("The source has no column “\(name)”.")
-    }
-    return index
+    self.columns.hasOptionalNames = true
+    self.origins = .records
   }
 
   /// The columns of the source, except for empty ones without a name and for a column `valid?`,
   /// which comes from another table
   fileprivate var automaticColumns: [TableColumn] {
-    return self.names.filter { !$0.isEmpty && $0 != TableColumn.validName }.map {
+    return self.columns.names.filter { !$0.isEmpty && $0 != TableColumn.validName }.map {
       TableColumn($0, .automatic)
     }
   }

@@ -100,9 +100,50 @@ nonisolated final class DatabaseReader {
   /// Returns the rows of a table or view.
   func rows(ofTable name: String) throws -> TableRows {
     guard !name.isEmpty else {
-      throw TableError("Choose a table of the database.")
+      throw TableError(try self.tableNames().isEmpty ? "The database has no tables." :
+                                                       "Choose a table of the database.")
     }
-    return try self.rows("SELECT * FROM \"" + name.replacing("\"", with: "\"\"") + "\"")
+    let table = DatabaseReader.quoted(name)
+    let keys = try self.keyColumns(ofTable: name)
+    guard !keys.isEmpty else {
+      return try self.rows("SELECT * FROM " + table)
+    }
+    var result = try self.rows("SELECT " + keys.map { DatabaseReader.quoted($0) + ", " }.joined() +
+                                 "* FROM " + table)
+    result.columns.names.removeFirst(keys.count)
+    result.origins = .keys(result.rows.map { Array($0.prefix(keys.count)) }, names: keys)
+    result.rows = result.rows.map { Array($0.dropFirst(keys.count)) }
+    return result
+  }
+
+  private static func quoted(_ name: String) -> String {
+    return "\"" + name.replacing("\"", with: "\"\"") + "\""
+  }
+
+  /// Returns the columns that identify a row of a table: the one with the number that SQLite gives
+  /// each row, or the primary key if the table has no such numbers. Views have no such columns.
+  private func keyColumns(ofTable name: String) throws -> [String] {
+    let info = try self.rows("""
+      SELECT type, wr FROM pragma_table_list WHERE schema = 'main' AND name = ? COLLATE NOCASE
+      """, parameters: [CellValue(name)])
+    guard let row = info.rows.first, row[0] == .string("table") else {
+      return []
+    }
+    let columns = try self.rows("SELECT name, pk FROM pragma_table_xinfo(?)",
+                                parameters: [CellValue(name)]).rows
+    let names = columns.compactMap { $0[0].string }
+    guard row[1] != .integer(0) else {
+      // A column can have the name that SQLite uses for the number
+      return ["rowid", "_rowid_", "oid"].first { key in
+        !names.contains { $0.lowercased() == key }
+      }.map { [$0] } ?? []
+    }
+    return columns.compactMap { column -> (name: String, position: Int)? in
+      guard let name = column[0].string, case .integer(let position) = column[1], position > 0 else {
+        return nil
+      }
+      return (name, position)
+    }.sorted { $0.position < $1.position }.map(\.name)
   }
 
   /// Returns the result of a query, a single statement that changes nothing.

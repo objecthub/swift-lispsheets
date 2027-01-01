@@ -17,6 +17,9 @@ nonisolated struct TableDefinition: Identifiable, Hashable, Sendable {
   /// `Data.Sales`.
   var name: String
   var columns: [TableColumn]
+  /// The widths of columns that the user has changed in the table view, by the names of the columns.
+  /// They are not a part of `columns`, which is empty if the table has all columns of its source.
+  var columnWidths: [String: Double] = [:]
   /// The row invariant
   var invariant: TableInvariant?
   var tableInvariant: WholeTableInvariant?
@@ -68,9 +71,42 @@ nonisolated struct TableDefinition: Identifiable, Hashable, Sendable {
   func copy(named name: String) -> TableDefinition {
     var copy = TableDefinition(name: name, columns: self.columns, invariant: self.invariant,
                                tableInvariant: self.tableInvariant, source: self.source)
+    copy.columnWidths = self.columnWidths
     copy.unknownSource = self.unknownSource
     copy.unknown = self.unknown
     return copy
+  }
+
+  /// Do both tables have the same rows if their sources are the same? Only how the table view shows
+  /// them can be different.
+  func hasSameContent(as other: TableDefinition) -> Bool {
+    var table = self
+    table.columnWidths = other.columnWidths
+    return table == other
+  }
+
+  // MARK: - Columns
+
+  /// Gives columns new names, also in the row invariant. Their sources stay the same: a column of a
+  /// file or database remembers how it is called there.
+  mutating func renameColumns(_ renames: [String: String]) {
+    for index in self.columns.indices {
+      if let name = renames[self.columns[index].name] {
+        self.columns[index].name = name
+      }
+    }
+    if let columns = self.invariant?.columns {
+      self.invariant?.columns = columns.map { renames[$0] ?? $0 }
+    }
+    self.columnWidths = Dictionary(self.columnWidths.map { (renames[$0.key] ?? $0.key, $0.value) }) {
+      first, _ in first
+    }
+  }
+
+  /// Removes columns from the table, but not from its source.
+  mutating func removeColumns(_ names: Set<String>) {
+    self.columns.removeAll { names.contains($0.name) }
+    self.columnWidths = self.columnWidths.filter { !names.contains($0.key) }
   }
 }
 
@@ -86,11 +122,39 @@ nonisolated struct TableColumn: Hashable, Sendable {
 
   var name: String
   var type: ColumnType
+
+  /// The name of the column in the file or database, or in the result of a program; nil if it is
+  /// the same. If a file has no names, these are `column1`, `column2` and so on, and for nil, the
+  /// column is found by its position. Columns of cells have none: the cell with their name is where
+  /// they come from.
+  var sourceName: String?
   var unknown = UnknownFields()
 
-  init(_ name: String, _ type: ColumnType) {
+  init(_ name: String, _ type: ColumnType, sourceName: String? = nil) {
     self.name = name
     self.type = type
+    self.sourceName = sourceName
+  }
+
+  /// Returns columns that all know the name of their source, so that their order can change.
+  static func withSourceNames(_ columns: [TableColumn], hasNames: Bool) -> [TableColumn] {
+    return columns.enumerated().map { position, column in
+      var column = column
+      column.sourceName = column.sourceName ??
+        (hasNames ? column.name : TableColumn.placeholderName(position + 1))
+      return column
+    }
+  }
+
+  /// Returns columns without the source names that are not needed.
+  static func withoutSourceNames(_ columns: [TableColumn], hasNames: Bool) -> [TableColumn] {
+    return columns.enumerated().map { position, column in
+      var column = column
+      if column.sourceName == (hasNames ? column.name : TableColumn.placeholderName(position + 1)) {
+        column.sourceName = nil
+      }
+      return column
+    }
   }
 }
 
@@ -212,5 +276,25 @@ nonisolated enum TableSource: Hashable, Sendable {
 
   var isRegion: Bool {
     return self.area != nil
+  }
+
+  /// Where the rows of a table in cells are
+  var origins: TableOrigins {
+    if case .region(let area, let hasNames) = self {
+      return .cells(area, hasNames: hasNames)
+    }
+    return .none
+  }
+
+  /// Have the columns of the source names? Otherwise, they are found by their position.
+  var hasNames: Bool {
+    switch self {
+      case .csv(_, _, let hasHeader):
+        return hasHeader
+      case .region(_, let hasNames):
+        return hasNames
+      default:
+        return true
+    }
   }
 }

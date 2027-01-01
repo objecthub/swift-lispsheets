@@ -32,6 +32,10 @@ nonisolated final class EngineTable {
     }
   }
 
+  /// The columns of the source, also if the table could not be loaded because one is missing; nil
+  /// if the source could not be read
+  fileprivate(set) var sourceColumns: TableSourceColumns? = nil
+
   /// What was read while the table was loaded, except for its asset
   fileprivate(set) var dependencies: [CSDependency] = []
 
@@ -89,6 +93,7 @@ nonisolated final class EngineTable {
   /// Has to be called when something changed that the table was loaded from.
   func invalidate() {
     self.state = .pending
+    self.sourceColumns = nil
     self.dependencies = []
     self.invariantError = nil
     self.invariantResult = nil
@@ -158,7 +163,8 @@ nonisolated final class EngineTable {
   }
 
   private func interfaceState(previous: TableState?) -> TableState {
-    var state = TableState(invariantError: self.invariantError,
+    var state = TableState(sourceColumns: self.sourceColumns,
+                           invariantError: self.invariantError,
                            invariantResult: self.invariantResult,
                            hasBeenChecked: self.hasBeenChecked,
                            isUnchecked: self.isUnchecked,
@@ -194,6 +200,9 @@ nonisolated struct TableState: Hashable, Sendable {
 
   /// The rows; nil if the table was not loaded. They may be outdated while `isPending` is true.
   var content: TableContent? = nil
+
+  /// The columns of the source; nil if it could not be read
+  var sourceColumns: TableSourceColumns? = nil
 
   /// Why the table could not be loaded
   var error: String? = nil
@@ -398,6 +407,7 @@ nonisolated final class TableLoader {
     var dependencies: [CSDependency] = []
     do {
       let rows = try self.rows(of: table, &dependencies, job)
+      table.sourceColumns = rows.columns
       var content = try TableContent(rows, columns: table.definition.columns)
       if runsCode {
         if let invariant = table.definition.activeInvariant {
