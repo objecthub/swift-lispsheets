@@ -70,8 +70,9 @@ nonisolated struct TableContent: Hashable, Sendable {
       }
       let index = try source.columns.index(of: column, position: position,
                                            isEmpty: source.rows.isEmpty)
+      var converted: [TableValue]? = nil
       if column.type == .automatic {
-        column.type = index.map { source.type(ofColumn: $0) } ?? .string
+        (column.type, converted) = index.map { source.typedColumn($0) } ?? (.string, nil)
       }
       resolved.append(column)
       sourceColumns.append(index)
@@ -79,7 +80,7 @@ nonisolated struct TableContent: Hashable, Sendable {
         values.append(Array(repeating: .missing, count: source.rows.count))
         continue
       }
-      values.append(source.rows.indices.map { row in
+      values.append(converted ?? source.rows.indices.map { row in
         if let value = source.rows[row][index].converted(to: column.type, from: source.format) {
           return value
         }
@@ -368,22 +369,46 @@ nonisolated struct TableRows: Hashable, Sendable {
     }
   }
 
-  fileprivate func type(ofColumn index: Int) -> ColumnType {
-    return self.types?[index] ?? self.inferredType(ofColumn: index)
-  }
-
-  private func inferredType(ofColumn index: Int) -> ColumnType {
-    let values = self.rows.lazy.map { $0[index] }.filter { $0 != .missing }
+  /// Returns the type of a column. If this needs the values in this type, and all of them fit, they
+  /// are also returned, since the conversion takes most of the time.
+  fileprivate func typedColumn(_ index: Int) -> (ColumnType, [TableValue]?) {
+    if let type = self.types?[index] {
+      return (type, nil)
+    }
+    let all = self.rows.map { $0[index] }
+    let values = all.lazy.filter { $0 != .missing }
     if self.format != .typed, values.allSatisfy({ $0.string != nil }) {
-      guard !values.isEmpty else {
-        return .string
+      guard !values.isEmpty, !values.contains(where: { $0.hasLeadingZero }) else {
+        return (.string, all)
       }
       let candidates: [ColumnType] =
         self.format == .text ? [.integer, .double, .boolean, .date] : [.date]
-      return candidates.first { type in
-        values.allSatisfy { !$0.hasLeadingZero && $0.converted(to: type, from: self.format) != nil }
-      } ?? .string
+      for type in candidates {
+        if let converted = self.converted(all, to: type) {
+          return (type, converted)
+        }
+      }
+      return (.string, all)
     }
+    return (self.mostFrequentType(of: values), nil)
+  }
+
+  /// Returns nil if one of the values does not fit.
+  private func converted(_ values: [TableValue], to type: ColumnType) -> [TableValue]? {
+    var result: [TableValue] = []
+    for value in values {
+      guard let new = value.converted(to: type, from: self.format) else {
+        return nil
+      }
+      if result.isEmpty {
+        result.reserveCapacity(values.count)
+      }
+      result.append(new)
+    }
+    return result
+  }
+
+  private func mostFrequentType(of values: some Sequence<TableValue>) -> ColumnType {
     // The type of most values, so that the others are marked
     var counts: [ColumnType: Int] = [:]
     for value in values {
