@@ -1245,6 +1245,12 @@ YAML files stay read only, since writing them could lose comments and layout.
 - **Result.** There is no dialog. The sheet that is visible, or was last, gets the table with the name
   of the file, and the app opens it. The inspector has the delimiter and the other settings. Of a
   database, it is the first table, and the user can choose another one in the inspector.
+- **Delimiter.** For a new table from a CSV or TSV file, the app reads the first records with a tab, a
+  vertical bar, a semicolon and a comma. It takes the delimiter that gives nearly all records the same
+  number of fields, and more than one. If several fit equally well, the order above decides, since a
+  comma is often part of numbers. If none fits, it is a comma, or a tab for a TSV file. The delimiter
+  is saved with the table and does not change by itself, not even when the file is replaced. In the
+  inspector, the user can choose another one, or type any single character.
 - **Changes of the file.** If the file is renamed, moved or replaced, its tables follow. Before a file
   that tables use is deleted, the app asks. The tables then show an error until the file is back.
   Deleting a table keeps its file unless the user chooses "Delete Table and File".
@@ -1279,10 +1285,10 @@ YAML files stay read only, since writing them could lose comments and layout.
 
 **Table view**
 
-- **Look.** The table view looks like a sheet: the names and types of the columns stay at the top, the
-  numbers of the rows at the left, numbers are on the right, and booleans are checkboxes. A value that
-  does not fit is shown as it is in the source, with an orange background. For formulas, it is
-  missing. Rows are numbered from 0, as in formulas.
+- **Look.** The table view looks like a sheet and uses all the space of the window. The names and
+  types of the columns stay at the top, the numbers of the rows at the left, numbers are on the
+  right, and booleans are checkboxes. A value that does not fit is shown as it is in the source,
+  with an orange background. For formulas, it is missing. Rows are numbered from 0, as in formulas.
 - **Widths.** The user drags the border of a column, or double-clicks it to fit the content. Widths
   are saved with the table by the names of its columns. They follow when a column is renamed, and two
   tables from the same file have their own. Changing a width does not load the table again. Columns
@@ -1290,9 +1296,9 @@ YAML files stay read only, since writing them could lose comments and layout.
 - **Columns.** A click on a name opens a menu for changing the type, renaming the column, and removing
   it from the table. A column of a region cannot be removed, since it is a part of the cells. For CSV
   and TSV, the menu will also insert a column into the file or delete one from it.
-- **Rows.** The last line is for a new row. Below the table are buttons for adding and deleting rows,
-  the number of rows, and a filter for those that are not valid. If a table cannot be edited, the
-  reason is there.
+- **Rows.** The last line is for a new row. Below the table are its name, buttons for adding and
+  deleting rows, the number of rows, a filter for those that are not valid, and how formulas refer to
+  the table. If a table cannot be edited, the reason is there. Errors are above the rows.
 - **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste. Pasting
   more rows than the table has adds rows. Pasting more columns is refused, and nothing is cut off.
 - **iPhone and iPad** have the same view in the panel Tables.
@@ -1342,6 +1348,22 @@ following parts need it.
   Values that the row invariant rejects are accepted, and the row is marked.
 - **Other users of the file**, such as other tables, formulas and the text editor, follow at once, even
   if tables are only refreshed on request.
+- **Several tables with the same file** can be in different sheets, and can have different columns,
+  delimiters and settings for the names.
+  - **Edits.** An edit through one table changes the file, and all tables with this file load again.
+    The app writes only if the rows that the table shows come from the current content of the file.
+    Otherwise, the position of a record could be wrong, so the table loads first, and the user
+    repeats the edit. The place of a record is only valid for the table that has read it, since
+    another delimiter can lead to other records.
+  - **Undo** restores the file, and so all of its tables, in one step.
+  - **Columns.** Inserting, renaming or deleting a column in the file concerns every table that uses
+    it. Tables find columns by their names in the file. If a column is renamed in the file, the
+    other tables use its new name as the source, and keep their own names. Without names in the
+    file, they find columns by position, so the positions after an inserted or deleted column
+    change in all definitions, as part of the same undo step. Before a column is deleted, the app
+    lists the other tables that use it. They then show that it is missing.
+  - **Tables with another delimiter** do not know the columns in the same way. Their definitions stay
+    as they are, and the app names these tables before it changes columns of the file.
 - **Locked files**, including databases, cannot be edited in a table. The table view says so. The text
   editor follows the same rule, in contrast to today. The user can unlock the file, and can still
   rename, move, replace and delete it.

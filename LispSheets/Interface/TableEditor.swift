@@ -12,6 +12,11 @@ import SwiftUI
 @Observable
 final class TableDraft {
 
+  /// The delimiters that the user can choose without typing them
+  static let delimiters: [(delimiter: String, title: LocalizedStringKey)] = [
+    (",", "Comma"), (";", "Semicolon"), ("\t", "Tab"), ("|", "Vertical Bar")
+  ]
+
   /// A value for a parameter of a query, as the user types it into a cell
   struct Parameter: Identifiable {
     let id = UUID()
@@ -25,6 +30,8 @@ final class TableDraft {
   var table: TableDefinition
   var parameters: [Parameter] = []
   var region = ""
+  /// The delimiter as the user types it; nil if the user has chosen one of `delimiters`
+  var otherDelimiter: String? = nil
   var error: String? = nil
 
   /// The definition in the document, as far as the draft knows it
@@ -52,6 +59,11 @@ final class TableDraft {
     if let area = table.source.area {
       self.region = area.description
     }
+    self.otherDelimiter = nil
+    if case .csv(_, let delimiter, _) = table.source,
+       !TableDraft.delimiters.contains(where: { $0.delimiter == delimiter }) {
+      self.otherDelimiter = delimiter
+    }
     self.error = nil
   }
 
@@ -65,6 +77,12 @@ final class TableDraft {
       table.tableInvariant = nil
     }
     switch table.source {
+      case .csv(let asset, _, let hasHeader):
+        // While the field is empty, the delimiter stays the same
+        if let delimiter = self.otherDelimiter, !delimiter.isEmpty {
+          try TableReader.checkDelimiter(delimiter)
+          table.source = .csv(asset: asset, delimiter: delimiter, hasHeader: hasHeader)
+        }
       case .region(_, let hasNames):
         guard let area = CellArea(self.region.uppercased().filter { !$0.isWhitespace }) else {
           throw TableError("“\(self.region)” is not a range of cells such as A1:D20.")
@@ -210,6 +228,7 @@ struct TableFields: View {
   enum Field: Hashable {
     case name
     case region
+    case delimiter
     case query
     case program
     case predicate
@@ -265,15 +284,37 @@ struct TableFields: View {
       }
       switch self.draft.table.source {
         case .csv(let asset, let delimiter, let hasHeader):
-          Picker("Delimiter", selection: Binding { delimiter } set: {
-            self.draft.table.source = .csv(asset: asset, delimiter: $0, hasHeader: hasHeader)
-            self.changed()
+          // Nil stands for another delimiter
+          Picker("Delimiter", selection: Binding<String?> {
+            self.draft.otherDelimiter == nil ? delimiter : nil
+          } set: { new in
+            if let new {
+              self.draft.otherDelimiter = nil
+              self.draft.table.source = .csv(asset: asset, delimiter: new, hasHeader: hasHeader)
+              self.changed()
+            } else if self.draft.otherDelimiter == nil {
+              self.draft.otherDelimiter = ""
+            }
           }) {
-            Text("Comma").tag(",")
-            Text("Semicolon").tag(";")
-            Text("Tab").tag("\t")
-            if ![",", ";", "\t"].contains(delimiter) {
-              Text(verbatim: delimiter).tag(delimiter)
+            ForEach(TableDraft.delimiters, id: \.delimiter) { choice in
+              Text(choice.title).tag(Optional(choice.delimiter))
+            }
+            Divider()
+            Text("Other…").tag(String?.none)
+          }
+          if let other = self.draft.otherDelimiter {
+            TextField("Character", text: Binding { other } set: {
+              self.draft.otherDelimiter = $0
+            })
+            .autocorrectionDisabled()
+            .focused(self.$field, equals: .delimiter)
+            .onAppear {
+              // A field that has just been added cannot get the focus at once
+              if other.isEmpty {
+                Task {
+                  self.field = .delimiter
+                }
+              }
             }
           }
           Toggle("First Row Contains Names", isOn: Binding { hasHeader } set: {

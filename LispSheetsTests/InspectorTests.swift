@@ -52,6 +52,33 @@ struct InspectorTests {
     #expect(draft.table.name == "Sales" && draft.region == "A1:B9")
   }
 
+  @Test func delimitersCanBeTyped() throws {
+    let model = WorkbookModel(codeTrust: CodeTrust(defaults: try #require(
+      UserDefaults(suiteName: "test." + UUID().uuidString))))
+    let sheet = try model.addSheet(named: "Sheet1")
+    try model.importTable(from: Data("a,b\n1,2\n".utf8), fileName: "a.csv", toSheet: sheet)
+    let draft = TableDraft(model.workbook.sheets[0].tables[0])
+    #expect(draft.otherDelimiter == nil)
+    func commit() -> TableSource {
+      draft.commit(to: model, sheet: sheet)
+      return model.workbook.sheets[0].tables[0].source
+    }
+    // The field is still empty
+    draft.otherDelimiter = ""
+    #expect(commit() == .csv(asset: "a.csv") && draft.error == nil)
+    for invalid in ["::", "\""] {
+      draft.otherDelimiter = invalid
+      #expect(commit() == .csv(asset: "a.csv") && draft.error != nil)
+    }
+    draft.otherDelimiter = "§"
+    #expect(commit() == .csv(asset: "a.csv", delimiter: "§") && draft.error == nil)
+    #expect(TableDraft(model.workbook.sheets[0].tables[0]).otherDelimiter == "§")
+    // Choosing one in the menu
+    draft.otherDelimiter = nil
+    draft.table.source = .csv(asset: "a.csv", delimiter: "|")
+    #expect(commit() == .csv(asset: "a.csv", delimiter: "|") && draft.error == nil)
+  }
+
   @Test func keepsWhatIsNotValid() async throws {
     let model = try await self.makeModel(try self.makeTable())
     let sheet = model.workbook.sheets[0]

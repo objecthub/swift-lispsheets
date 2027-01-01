@@ -3511,9 +3511,19 @@ final class WorkbookModel {
     guard var source = TableReader.source(forAsset: asset) else {
       throw ModelError.unknownFileType(fileName)
     }
-    if case .sqliteTable = source {
-      let names = try DatabaseReader(try data()).tableNames()
-      source = .sqliteTable(asset: asset, table: names.first ?? "")
+    switch source {
+      case .csv(_, let delimiter, let hasHeader):
+        // Without data, the table has the error
+        if let data = try? data() {
+          source = .csv(asset: asset,
+                        delimiter: TableReader.delimiter(of: data, standard: delimiter),
+                        hasHeader: hasHeader)
+        }
+      case .sqliteTable:
+        let names = try DatabaseReader(try data()).tableNames()
+        source = .sqliteTable(asset: asset, table: names.first ?? "")
+      default:
+        break
     }
     let baseName = (fileName as NSString).deletingPathExtension
     return TableDefinition(name: self.newTableName(baseName, sheet: id), source: source)

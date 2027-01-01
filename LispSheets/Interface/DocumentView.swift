@@ -468,7 +468,6 @@ struct WorkbookView: View {
           TableContentView(model: self.model, table: table, sheet: sheetID,
                            sheetName: sheet.name, isEditable: self.canChange)
             .id(id)
-            .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded {

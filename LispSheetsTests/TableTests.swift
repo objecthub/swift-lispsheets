@@ -667,6 +667,22 @@ struct TableTests {
     #expect(model.workbook.assets["s.tsv"] != nil)
   }
 
+  @Test func findsDelimitersOfNewTables() async throws {
+    let model = WorkbookModel(codeTrust: try self.makeTrust())
+    let sheet = try model.addSheet(named: "Sheet1")
+    let data = Data("name;price\nA;1,5\n".utf8)
+    _ = try model.addAssets([ImportedFile(path: "a.csv", data: data)], toFolder: "")
+    try model.addTable(fromAsset: "a.csv", toSheet: sheet)
+    let id = try model.importTable(from: Data("a|b\n1|2\n".utf8), fileName: "b.tsv", toSheet: sheet)
+    #expect(model.workbook.sheets[0].tables.map(\.source) ==
+              [.csv(asset: "a.csv", delimiter: ";"), .csv(asset: "b.tsv", delimiter: "|")])
+    // The delimiter belongs to the table, and a new file does not change it
+    try model.replaceAsset("b.tsv", with: Data("a,b\n1,2\n".utf8))
+    await model.waitUntilIdle()
+    #expect(model.workbook.sheets[0].tables[1].source == .csv(asset: "b.tsv", delimiter: "|"))
+    #expect(model.tableState(id).content?.columns.map(\.name) == ["a,b"])
+  }
+
   @Test func explainsUnsuitableAssets() async throws {
     let model = WorkbookModel(codeTrust: try self.makeTrust())
     let sheet = try model.addSheet(named: "Sheet1")

@@ -10,6 +10,14 @@ import SwiftUI
 /// A table: what has to be said about it, its rows, and the buttons that change them
 ///
 struct TableContentView: View {
+
+  /// The space beside the texts above and below the rows
+  #if os(macOS)
+  static let margin: CGFloat = 12
+  #else
+  static let margin: CGFloat = 16
+  #endif
+
   let model: WorkbookModel
   let table: TableDefinition
   let sheet: SheetID
@@ -34,50 +42,31 @@ struct TableContentView: View {
 
   var body: some View {
     let state = self.model.tableState(self.table.id)
-    VStack(alignment: .leading, spacing: 8) {
-      if let error = state.error {
-        self.message(error)
-      } else if let error = state.invariantError {
-        self.message(String(localized: "The row invariant has failed: \(error)"))
-      }
-      if let error = state.tableInvariantError {
-        self.message(String(localized: "The table invariant has failed: \(error)"))
-      } else if state.isViolatedAsWhole {
-        Label("The table violates its table invariant",
-              systemImage: "exclamationmark.triangle.fill")
-          .font(.callout)
-          .foregroundStyle(.orange)
-      }
-      if state.isUnchecked {
-        self.note("Invariants are checked when you trust the workbook.")
-      }
-      TableCheckStatus(model: self.model, table: self.table)
-        .font(.callout)
-      if state.isOutdated {
-        HStack {
-          self.note("The source has changed.")
-          Button("Refresh") {
-            Task {
-              try? await self.model.refreshTables(self.table.id)
+    VStack(alignment: .leading, spacing: 0) {
+      // Without notes, the rows start at the top
+      Group(subviews: self.notes(state)) { notes in
+        if !notes.isEmpty {
+          VStack(alignment: .leading, spacing: 8) {
+            ForEach(notes) { note in
+              note
             }
           }
+          .frame(maxWidth: .infinity, alignment: .leading)
+          .padding(.horizontal, TableContentView.margin)
+          .padding(.vertical, 8)
+          Divider()
         }
-      }
-      if state.isPending && state.content == nil {
-        self.pendingNote
       }
       if let content = state.content {
         TableGrid(state: self.grid, content: content, table: self.table)
-          .border(.separator)
-        TableFooter(state: self.grid, content: content,
-                    reference: self.table.reference(inSheet: self.sheetName))
       } else {
-        Spacer()
-        Text(verbatim: self.table.reference(inSheet: self.sheetName))
-          .font(.caption.monospaced())
-          .foregroundStyle(.secondary)
-          .textSelection(.enabled)
+        Spacer(minLength: 0)
       }
+      Divider()
+      TableFooter(state: self.grid, content: state.content, name: self.table.name,
+                  reference: self.table.reference(inSheet: self.sheetName))
+        .padding(.horizontal, TableContentView.margin)
+        .padding(.vertical, 8)
     }
     .onChange(of: self.isEditable) { _, isEditable in
       self.grid.isEditable = isEditable
@@ -90,6 +79,44 @@ struct TableContentView: View {
     }
     .onDisappear {
       self.grid.commit()
+    }
+  }
+
+  /// What has to be said about the table
+  @ViewBuilder
+  private func notes(_ state: TableState) -> some View {
+    if let error = state.error {
+      self.message(error)
+    } else if let error = state.invariantError {
+      self.message(String(localized: "The row invariant has failed: \(error)"))
+    }
+    if let error = state.tableInvariantError {
+      self.message(String(localized: "The table invariant has failed: \(error)"))
+    } else if state.isViolatedAsWhole {
+      Label("The table violates its table invariant",
+            systemImage: "exclamationmark.triangle.fill")
+        .font(.callout)
+        .foregroundStyle(.orange)
+    }
+    if state.isUnchecked {
+      self.note("Invariants are checked when you trust the workbook.")
+    }
+    if self.table.requestedTableInvariant != nil {
+      TableCheckStatus(model: self.model, table: self.table)
+        .font(.callout)
+    }
+    if state.isOutdated {
+      HStack {
+        self.note("The source has changed.")
+        Button("Refresh") {
+          Task {
+            try? await self.model.refreshTables(self.table.id)
+          }
+        }
+      }
+    }
+    if state.isPending && state.content == nil {
+      self.pendingNote
     }
   }
 
@@ -120,19 +147,70 @@ struct TableContentView: View {
 }
 
 ///
-/// The buttons below the rows, and why something is not possible
+/// The line below the rows with the name of the table, the buttons that change the rows, and why
+/// something is not possible
 ///
 private struct TableFooter: View {
   let state: TableGridState
-  let content: TableContent
+  /// Nil if the table could not be loaded
+  let content: TableContent?
+  let name: String
   let reference: String
 
   var body: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      if let content = self.content {
+        self.reason
+        self.line {
+          self.items(content)
+        }
+      } else {
+        self.line {}
+      }
+    }
+    .font(.callout)
+  }
+
+  private func line(@ViewBuilder _ items: () -> some View) -> some View {
+    HStack(spacing: 12) {
+      // On iOS, the name is above the rows
+      #if os(macOS)
+      Label {
+        Text(verbatim: self.name)
+          .fontWeight(.semibold)
+          .truncationMode(.middle)
+          .textSelection(.enabled)
+      } icon: {
+        Image(systemName: "tablecells")
+          .foregroundStyle(.secondary)
+      }
+      .labelStyle(.titleAndIcon)
+      .layoutPriority(1)
+      .accessibilityLabel("Table \(self.name)")
+      #endif
+      items()
+      // Only visible if there is enough space
+      ViewThatFits(in: .horizontal) {
+        Text(verbatim: self.reference)
+          .font(.caption.monospaced())
+          .foregroundStyle(.secondary)
+          .textSelection(.enabled)
+        Color.clear
+          .frame(width: 0, height: 0)
+      }
+      .frame(maxWidth: .infinity, alignment: .trailing)
+      .layoutPriority(-1)
+    }
+    .labelStyle(.iconOnly)
+    .lineLimit(1)
+  }
+
+  /// A problem with the last edit, or why the rows cannot be changed
+  @ViewBuilder
+  private var reason: some View {
     let editor = self.state.editor
     let obstacle = editor.obstacle
-    let addition = editor.additionObstacle
-    let invalidCount = self.content.invalidRows.count
-    VStack(alignment: .leading, spacing: 6) {
+    Group {
       if let message = self.state.message {
         Label {
           Text(verbatim: message)
@@ -140,7 +218,7 @@ private struct TableFooter: View {
           Image(systemName: "exclamationmark.circle")
         }
         .foregroundStyle(.red)
-      } else if let reason = obstacle ?? addition {
+      } else if let reason = obstacle ?? editor.additionObstacle {
         Label {
           Text(verbatim: reason)
         } icon: {
@@ -148,47 +226,49 @@ private struct TableFooter: View {
         }
         .foregroundStyle(.secondary)
       }
-      HStack(spacing: 12) {
-        if obstacle == nil {
-          Button {
-            self.state.addRow()
-          } label: {
-            self.symbol("plus", "Add Row")
-          }
-          .disabled(addition != nil)
-          .help(addition ?? "")
-          Button {
-            Task {
-              await self.state.deleteRows()
-            }
-          } label: {
-            self.symbol("minus", "Delete Row")
-          }
-          .disabled(self.state.selectedRows.isEmpty)
-        }
-        #if os(iOS)
-        self.editMenu(isReadOnly: obstacle != nil)
-        #endif
-        Text(self.content.rowCount == 1 ? "1 row" : "\(self.content.rowCount) rows")
-          .foregroundStyle(.secondary)
-        if invalidCount > 0 || self.state.filter != nil {
-          Text("\(invalidCount) not valid")
-            .foregroundStyle(.orange)
-          Button(self.state.filter == nil ? "Show Only These" : "Show All") {
-            self.state.showInvalidRows(self.state.filter == nil)
-          }
-          .buttonStyle(.borderless)
-        }
-        Spacer(minLength: 0)
-        Text(verbatim: self.reference)
-          .font(.caption.monospaced())
-          .foregroundStyle(.secondary)
-          .textSelection(.enabled)
-      }
-      .labelStyle(.iconOnly)
-      .lineLimit(1)
     }
-    .font(.callout)
+  }
+
+  @ViewBuilder
+  private func items(_ content: TableContent) -> some View {
+    let editor = self.state.editor
+    let obstacle = editor.obstacle
+    let addition = editor.additionObstacle
+    let invalidCount = content.invalidRows.count
+    if obstacle == nil {
+      Button {
+        self.state.addRow()
+      } label: {
+        self.symbol("plus", "Add Row")
+      }
+      .disabled(addition != nil)
+      .help(addition ?? "")
+      Button {
+        Task {
+          await self.state.deleteRows()
+        }
+      } label: {
+        self.symbol("minus", "Delete Row")
+      }
+      .disabled(self.state.selectedRows.isEmpty)
+    }
+    #if os(iOS)
+    self.editMenu(isReadOnly: obstacle != nil)
+    #endif
+    Text(content.rowCount == 1 ? "1 row" : "\(content.rowCount) rows")
+      .foregroundStyle(.secondary)
+    if invalidCount > 0 || self.state.filter != nil {
+      Text("\(invalidCount) not valid")
+        .foregroundStyle(.orange)
+      Button {
+        self.state.showInvalidRows(self.state.filter == nil)
+      } label: {
+        // On macOS, a button ignores the line limit of its container
+        Text(self.state.filter == nil ? "Show Only These" : "Show All")
+          .lineLimit(1)
+      }
+      .buttonStyle(.borderless)
+    }
   }
 
   /// The symbols of both buttons have the same size.
@@ -314,8 +394,11 @@ struct TableGrid: View {
     VStack(spacing: 0) {
       HStack(spacing: 0) {
         Rectangle()
-          .fill(.bar)
+          .fill(SheetGrid.headerFill)
           .frame(width: self.numberWidth)
+          .overlay(alignment: .trailing) {
+            self.columnLine
+          }
           .onTapGesture {
             self.state.perform(.selectAll)
             self.isFocused = true
@@ -415,7 +498,7 @@ struct TableGrid: View {
   private func header(_ geometry: GridGeometry, _ columns: [Int]) -> some View {
     ZStack(alignment: .topLeading) {
       Rectangle()
-        .fill(.bar)
+        .fill(SheetGrid.headerFill)
       ForEach(columns, id: \.self) { index in
         let width = geometry.columns.size(of: index)
         let x = geometry.columns.offset(of: index) - self.visible.minX
@@ -549,7 +632,7 @@ struct TableGrid: View {
     let recordCount = self.state.recordCount
     return ZStack(alignment: .topLeading) {
       Rectangle()
-        .fill(.bar)
+        .fill(SheetGrid.headerFill)
       ForEach(lines, id: \.self) { line in
         let row = self.state.row(at: line)
         HStack(spacing: 2) {

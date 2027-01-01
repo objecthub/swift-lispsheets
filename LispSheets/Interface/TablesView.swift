@@ -38,6 +38,7 @@ struct TablesView: View {
           Spacer()
           Button("Done", action: self.close)
         }
+        .padding(.horizontal)
       }
       HStack {
         if let table = self.table {
@@ -58,6 +59,7 @@ struct TablesView: View {
         }
         self.menu
       }
+      .padding(.horizontal)
       if let table = self.table {
         TableContentView(model: self.model, table: table, sheet: self.sheet.id,
                          sheetName: self.sheet.name, isEditable: self.isEditable)
@@ -75,7 +77,8 @@ struct TablesView: View {
         }
       }
     }
-    .padding()
+    // The rows use the full width
+    .padding(.top)
     .fileImporter(isPresented: self.$importsFile, allowedContentTypes: [.data]) { result in
       self.importFile(result)
     }

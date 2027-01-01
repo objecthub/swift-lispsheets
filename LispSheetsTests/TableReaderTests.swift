@@ -57,6 +57,41 @@ struct TableReaderTests {
     #expect(named.values == [[.integer(1), .integer(2)]])
   }
 
+  @Test(arguments: [
+    ("a,b,c\n1,2,3\n", ","), ("a\tb\n1,5\t2,5\n", "\t"), ("a|b\n1|2\n", "|"),
+    // Commas are also in numbers and names, here in every record
+    ("name;price\nA;1,5\nB;2,25\n", ";"), ("price, EUR;weight, kg\n1,5;2,5\n3,5;4,5\n", ";"),
+    // What is in quotes does not count
+    ("a,b\n\"1;2\",x\n\"3;4\",y\n\"5;6\",z\n", ","), ("a;b\n\"1\n,2\n,3\";x\n\"4,5\";y\n", ";"),
+    // A few records can have another number of fields
+    ("a,b\n" + String(repeating: "1,2\n", count: 20) + "3\n", ","),
+    // There is nothing to separate, or no delimiter fits
+    ("a\n1\n2\n", "."), ("text\nhello\nyes, no\nno\n", "."), ("", "."), ("\"a", ".")
+  ]) func findsDelimiters(_ text: String, _ delimiter: String) {
+    #expect(TableReader.delimiter(of: Data(text.utf8), standard: ".") == delimiter)
+    #expect(TableReader.delimiter(of: Data(("\u{FEFF}" + text).utf8), standard: ".") == delimiter)
+  }
+
+  @Test func findsDelimitersOfLongFiles() {
+    // Only the start is read, and it can end in the middle of a character
+    let text = "name;n\n" + String(repeating: "äöü, \u{1F600};1\n", count: 40_000)
+    #expect(TableReader.delimiter(of: Data(text.utf8), standard: ",") == ";")
+    #expect(TableReader.delimiter(of: Data([0x61, 0xff, 0x3b]), standard: ",") == ",")
+  }
+
+  @Test(arguments: ["|", "§", " ", "→"]) func readsOtherDelimiters(_ delimiter: String) throws {
+    let text = "a\(delimiter)b\n1\(delimiter)\"x\(delimiter)y\"\n¢\(delimiter)\n"
+    let content = try self.csv(text, delimiter: delimiter)
+    #expect(content.columns.map(\.name) == ["a", "b"])
+    #expect(try self.column("a", content) == [.string("1"), .string("¢")])
+    #expect(try self.column("b", content) == [.string("x\(delimiter)y"), .missing])
+  }
+
+  @Test(arguments: ["", "::", "\"", "\n", "\r\n"]) func refusesDelimiters(_ delimiter: String) {
+    #expect(throws: TableError.self) { try TableReader.checkDelimiter(delimiter) }
+    #expect(throws: TableError.self) { try self.csv("a\n1", delimiter: delimiter) }
+  }
+
   @Test func marksRowsThatDoNotFit() throws {
     let content = try self.csv("a,b\n1,x\ntwo,y\n3\n4,z,!\n,",
                                columns: [TableColumn("a", .integer), TableColumn("b", .string)])
