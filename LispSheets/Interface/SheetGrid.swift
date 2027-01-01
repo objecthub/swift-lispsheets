@@ -124,6 +124,8 @@ struct SheetGrid: View {
   /// The columns or rows that the user is about to freeze. It is nil again when the drag ends, also
   /// if it is cancelled.
   @GestureState private var freezing: Freezing? = nil
+  /// The drag of the corner of a table
+  @State private var resizingTable: TableResizing? = nil
   /// The drag that moves the selected columns or rows
   @State private var moving: Moving? = nil
   #if os(macOS)
@@ -265,6 +267,7 @@ struct SheetGrid: View {
         #if os(macOS)
         self.updateFilling()
         #endif
+        self.scrollWhileResizingTable()
         try? await Task.sleep(for: .milliseconds(16))
       }
     }
@@ -274,6 +277,7 @@ struct SheetGrid: View {
         self.escapeKey.start {
           self.moving?.isCancelled = true
           self.filling?.isCancelled = true
+          self.resizingTable?.isCancelled = true
         }
       } else {
         self.escapeKey.stop()
@@ -287,6 +291,7 @@ struct SheetGrid: View {
     }
     .onDisappear {
       self.moving = nil
+      self.resizingTable = nil
       #if os(macOS)
       self.filling = nil
       self.escapeKey.stop()
@@ -780,9 +785,28 @@ struct SheetGrid: View {
                         self.model.filterLabel(at: $0, sheet: self.sheet.id)
                       }, perform: self.filter)
                     },
+                    tableMenu: self.tableMenu(for: selection, cell: cell),
                     perform: { action in
                       self.perform(action, selection)
                     })
+  }
+
+  /// The items for the table to which the selection belongs, or for a new one if several cells are
+  /// selected
+  private func tableMenu(for selection: GridSelection, cell: CellPosition?) -> TableMenu? {
+    let pos = cell ?? selection.active
+    let table = self.sheet.value.table(at: pos) ?? selection.area.flatMap {
+      self.sheet.value.table(overlapping: $0)
+    }
+    guard table != nil || !selection.isSingleCell else {
+      return nil
+    }
+    return TableMenu(table: table.map { table in
+      TableMenu.Table(id: table.id, name: table.name,
+                      column: table.column(at: pos, self.model.tableState(table.id).content))
+    }, isEditable: self.isEditable) { action in
+      self.perform(action, selection)
+    }
   }
 
   /// The commands for sorting by `column`: the rows of the sheet, and the cells of `selection` if
@@ -1221,9 +1245,9 @@ struct SheetGrid: View {
   /// Does the user drag something that has to scroll the grid?
   private var isDragging: Bool {
     #if os(macOS)
-    return self.isMoving || self.isFilling
+    return self.isMoving || self.isFilling || self.isResizingTable
     #else
-    return self.isMoving
+    return self.isMoving || self.isResizingTable
     #endif
   }
 
@@ -1547,6 +1571,171 @@ struct SheetGrid: View {
     }
   }
   #endif
+
+  // MARK: - Tables
+
+  /// A drag of the corner of a table. The locations are points of the view, so that the grid can
+  /// scroll during the drag.
+  private struct TableResizing {
+    let table: TableDefinition
+    /// Identifies the drag, since it can also end without a notice
+    let id: CGPoint
+    let start: CGPoint
+    var location: CGPoint
+    /// Has the user pressed Escape? The drag goes on until the mouse button is released.
+    var isCancelled = false
+  }
+
+  #if os(macOS)
+  private static let tableHandleArea: CGFloat = 13
+  #else
+  private static let tableHandleArea: CGFloat = 32
+  #endif
+
+  private var isResizingTable: Bool {
+    return self.resizingTable.map { !$0.isCancelled } ?? false
+  }
+
+  /// The table to which the active cell belongs
+  private var activeTable: TableDefinition? {
+    return self.sheet.value.table(at: self.selection.active)
+  }
+
+  /// Returns the cells that the table is going to have after the drag, or nil if they are the same.
+  /// It keeps the names of its columns and at least one row for a record.
+  private func resizedArea(_ viewport: GridViewport) -> CellArea? {
+    guard let resizing = self.resizingTable, !resizing.isCancelled,
+          let old = resizing.table.source.area, let firstRow = resizing.table.source.firstDataRow,
+          self.sheet.tables.contains(where: { $0.id == resizing.table.id }) else {
+      return nil
+    }
+    // Outside of the view, it is the last visible cell
+    let point = viewport.point(at: CGPoint(
+      x: max(0, min(resizing.location.x, self.visible.width - 1)),
+      y: max(0, min(resizing.location.y, self.visible.height - 1))))
+    let geometry = viewport.geometry
+    let column = max(old.columns.lowerBound, geometry.columns.count(closestTo: point.x) - 1)
+    let row = max(firstRow, geometry.rows.count(closestTo: point.y) - 1)
+    let area = CellArea(columns: old.columns.lowerBound...column, rows: old.rows.lowerBound...row)
+    return area == old ? nil : area
+  }
+
+  /// Scrolls if the user drags the corner of a table to the edge of the view.
+  private func scrollWhileResizingTable() {
+    guard let resizing = self.resizingTable, !resizing.isCancelled else {
+      return
+    }
+    // Along the edge, the pointer does not move in an exact line
+    let (location, start) = (resizing.location, resizing.start)
+    self.scroll(to: CGPoint(
+      x: abs(location.x - start.x) < 8 ? self.visible.minX :
+        self.scrollOffset(isColumn: true, location.x, from: start.x),
+      y: abs(location.y - start.y) < 8 ? self.visible.minY :
+        self.scrollOffset(isColumn: false, location.y, from: start.y)))
+  }
+
+  /// The name of the table with the active cell, and the handle for changing its area. Like the
+  /// square for filling cells, they are above the frozen cells if there are any.
+  @ViewBuilder
+  private func tableControls(_ viewport: GridViewport) -> some View {
+    let isIdle = self.editor == nil && self.formula == nil && !self.isTypingFormula
+    if isIdle, let table = self.resizingTable?.table ?? self.activeTable,
+       let area = table.source.area {
+      let frame = viewport.geometry.frame(of: StyleArea(area))
+      let isFrozen = !viewport.frozenParts.isEmpty
+      let origin = isFrozen ? CGPoint.zero : self.visible.origin
+      if !frame.isEmpty {
+        // At the top of the sheet, there is only room beside the table
+        let isBeside = frame.minY < TableTag.height
+        let tag = self.viewPoint(CGPoint(x: isBeside ? frame.maxX : frame.minX,
+                                         y: isBeside ? frame.minY : frame.minY - TableTag.height),
+                                 of: CellPosition(column: isBeside ? area.columns.upperBound :
+                                                    area.columns.lowerBound,
+                                                  row: area.rows.lowerBound), viewport)
+        if !(isFrozen && tag.isCovered) {
+          TableTag(name: table.name) {
+            self.perform(.table(table.id, .show), self.selection)
+          }
+          .offset(x: tag.point.x + origin.x, y: tag.point.y + origin.y)
+        }
+        if self.isEditable {
+          self.tableHandle(table, area, frame, viewport)
+        }
+      }
+    }
+  }
+
+  /// Returns where a point at the edge of a cell is in the view, and whether frozen cells cover it.
+  private func viewPoint(_ point: CGPoint,
+                         of pos: CellPosition,
+                         _ viewport: GridViewport) -> (point: CGPoint, isCovered: Bool) {
+    let isFrozenColumn = pos.column < viewport.frozenColumns
+    let isFrozenRow = pos.row < viewport.frozenRows
+    let point = CGPoint(x: point.x - (isFrozenColumn ? 0 : self.visible.minX),
+                        y: point.y - (isFrozenRow ? 0 : self.visible.minY))
+    return (point, !isFrozenColumn && point.x < viewport.frozenSize.width ||
+              !isFrozenRow && point.y < viewport.frozenSize.height)
+  }
+
+  private func tableHandle(_ table: TableDefinition,
+                           _ area: CellArea,
+                           _ frame: CGRect,
+                           _ viewport: GridViewport) -> some View {
+    let isFrozen = !viewport.frozenParts.isEmpty
+    let last = CellPosition(column: area.columns.upperBound, row: area.rows.upperBound)
+    let corner = self.viewPoint(CGPoint(x: frame.maxX - 1, y: frame.maxY - 1), of: last, viewport)
+    // The selection has a handle of its own there
+    let hasOther = self.selection.columns?.upperBound == last.column &&
+      self.selection.rows?.upperBound == last.row
+    let isVisible = !hasOther && !(isFrozen && corner.isCovered)
+    let origin = isFrozen ? CGPoint.zero : self.visible.origin
+    let size = SheetGrid.tableHandleArea
+    return TableHandle()
+      .frame(width: size, height: size)
+      .contentShape(Rectangle())
+      #if os(macOS)
+      .pointerStyle(.frameResize(position: .bottomTrailing))
+      #endif
+      .highPriorityGesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+        .onChanged { drag in
+          if self.resizingTable?.id != drag.startLocation {
+            self.resizingTable = TableResizing(table: table, id: drag.startLocation,
+                                               start: corner.point, location: corner.point)
+          }
+          if let start = self.resizingTable?.start {
+            self.resizingTable?.location = CGPoint(x: start.x + drag.translation.width,
+                                                   y: start.y + drag.translation.height)
+          }
+        }
+        .onEnded { drag in
+          if let resizing = self.resizingTable, resizing.id == drag.startLocation,
+             let area = self.resizedArea(self.viewport) {
+            self.perform(.table(resizing.table.id, .resize(area)), self.selection)
+          }
+          self.resizingTable = nil
+        })
+      .offset(x: corner.point.x + origin.x - size / 2, y: corner.point.y + origin.y - size / 2)
+      .opacity(isVisible ? 1 : 0)
+      .allowsHitTesting(isVisible || self.isResizingTable)
+      .accessibilityHidden(true)
+  }
+
+  /// Shows which cells the table is going to have.
+  @ViewBuilder
+  private func resizedTable(_ area: CGRect, _ viewport: GridViewport) -> some View {
+    if let cells = self.resizedArea(viewport) {
+      let frame = viewport.geometry.frame(of: StyleArea(cells))
+        .intersection(area.insetBy(dx: -8, dy: -8))
+      if !frame.isEmpty && !self.visible.isEmpty {
+        Rectangle()
+          .strokeBorder(.tint, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+          .frame(width: frame.width, height: frame.height)
+          .offset(x: frame.minX, y: frame.minY)
+          .allowsHitTesting(false)
+          .accessibilityHidden(true)
+      }
+    }
+  }
 
   // MARK: - Selecting
 
@@ -1967,10 +2156,14 @@ struct SheetGrid: View {
       .offset(x: self.visible.minX, y: self.visible.minY)
       .accessibilityHidden(true)
       if viewport.frozenParts.isEmpty {
+        self.tableControls(viewport)
         self.fillHandle(viewport)
       }
       #else
       self.menuArea(viewport)
+      if viewport.frozenParts.isEmpty {
+        self.tableControls(viewport)
+      }
       if self.hasHandles && viewport.frozenParts.isEmpty {
         self.handles(viewport)
       }
@@ -2011,6 +2204,9 @@ struct SheetGrid: View {
           .offset(x: frame.minX, y: frame.minY)
       }
       .allowsHitTesting(false)
+      if !viewport.frozenParts.isEmpty {
+        self.tableControls(viewport)
+      }
       #if os(iOS)
       if self.hasHandles && !viewport.frozenParts.isEmpty {
         self.handles(viewport)
@@ -2052,12 +2248,17 @@ struct SheetGrid: View {
       }
       BorderLayer(sheet: self.sheet, workbookStyle: settings.style, geometry: geometry,
                   columns: columns, rows: rows)
+      if self.sheet.tables.contains(where: \.source.isRegion) {
+        TableMarks(model: self.model, tables: self.sheet.tables, active: self.activeTable?.id,
+                   geometry: geometry, area: area, rows: rows)
+      }
       self.selectedArea(area, geometry)
       self.cutArea(area, geometry)
       self.referencedAreas(area, geometry)
       #if os(macOS)
       self.filledArea(area, viewport)
       #endif
+      self.resizedTable(area, viewport)
       if let target = self.dropTarget {
         let frame = self.frame(of: target, geometry)
         Rectangle()

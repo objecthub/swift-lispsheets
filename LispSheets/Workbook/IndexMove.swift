@@ -182,7 +182,7 @@ nonisolated struct MovePlan: Sendable {
   init(_ move: IndexMove, in sheet: WorkbookSheet) throws {
     self.move = move
     for table in sheet.tables where !move.isColumns {
-      if case .region(let area) = table.source, move.indices.contains(area.rows.lowerBound),
+      if case .region(let area, true) = table.source, move.indices.contains(area.rows.lowerBound),
          !move.indices.contains(area.rows.upperBound) {
         throw MoveError.tableNames(table.name)
       }
@@ -309,9 +309,13 @@ nonisolated extension WorkbookSheet {
       self.setLook(ofMerged: new, like: area, in: old, workbookStyle: workbookStyle)
     }
     for (index, table) in old.tables.enumerated() {
-      if case .region(let area) = table.source {
-        // A row that is inserted before the names of the columns is not a part of the table
-        self.tables[index].source = .region(move.moved(area, joinsStart: move.isColumns))
+      if case .region(let area, let hasNames) = table.source {
+        // A row that is inserted before the table is not a part of it
+        let source = TableSource.region(move.moved(area, joinsStart: move.isColumns),
+                                        hasNames: hasNames)
+        self.tables[index] = self.table(table, with: source, from: old) {
+          move.isColumns ? move.moved($0) : $0
+        }
       }
     }
     for index in self.views.indices {

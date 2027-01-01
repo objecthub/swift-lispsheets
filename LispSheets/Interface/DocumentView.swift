@@ -103,24 +103,15 @@ struct WorkbookView: View {
   @State private var visibleConsoleHeight = 180.0
   @State private var consoleInput = ConsoleInput()
   @State private var assetDraft = AssetDraft()
-  @State private var tableEdits = TableEdits()
-  @State private var editedTable: EditedTable? = nil
   @State private var importsTable = false
   /// The sheet that gets the imported table
   @State private var targetID: SheetID? = nil
   @State private var namesProgram = false
   @State private var programName = ""
-
-  /// A new table whose definition the user is editing
-  private struct EditedTable: Identifiable {
-    let table: TableDefinition
-    let sheet: SheetID
-
-    var id: TableID {
-      return self.table.id
-    }
-  }
   #endif
+  @State private var tableEdits = TableEdits()
+  /// The new table whose definition the user is editing
+  @State private var editedTable: EditedTable? = nil
 
   /// The field that got the focus last, and when
   @State private var focusRequest: (field: Field, time: ContinuousClock.Instant)? = nil
@@ -133,6 +124,8 @@ struct WorkbookView: View {
   @State private var merge: WorkbookModel.Merge? = nil
   #if os(iOS)
   @State private var panel: Panel? = nil
+  /// The table in the panel for tables
+  @State private var tableID: TableID? = nil
   @Environment(\.horizontalSizeClass) private var sizeClass
   /// 16 points is the size of the text style `callout` at the default text size
   @ScaledMetric(relativeTo: .callout) private var positionTracking = FieldStyle.tracking * 16
@@ -141,7 +134,7 @@ struct WorkbookView: View {
   @State private var insertsButton = false
   /// The dialog for adding rows or columns
   @State private var addition: SheetSizeView.Addition? = nil
-  /// What the inspector shows while a view is active
+  /// What the inspector shows of a sheet if it is possible (see `shownTab`)
   @State private var inspectorTab = SheetInspectorTab.format
   /// The column whose panel for the filter is open
   @State private var filteredColumn: Int? = nil
@@ -327,6 +320,17 @@ struct WorkbookView: View {
     .sheet(isPresented: self.$reviewsCode) {
       CodeReview(model: self.model)
     }
+    .sheet(item: self.$editedTable) { edited in
+      if edited.table.source.isRegion {
+        NewTableView(model: self.model, edited: edited) { table in
+          self.showCells(of: table, sheet: edited.sheet)
+        }
+      } else if let sheet = self.model.snapshot(ofSheet: edited.sheet) {
+        TableEditor(model: self.model, sheet: sheet, table: edited.table) { table in
+          self.openTable(table.id, sheet: sheet.id)
+        }
+      }
+    }
   }
 
   /// The commands for the selected cells in the menu Format
@@ -429,13 +433,6 @@ struct WorkbookView: View {
         }
     }
     .focusedSceneValue(\.workbookMenu, self.menu)
-    .sheet(item: self.$editedTable) { edited in
-      if let sheet = self.model.snapshot(ofSheet: edited.sheet) {
-        TableEditor(model: self.model, sheet: sheet, table: edited.table) { table in
-          self.show(.table(table.id, sheet.id))
-        }
-      }
-    }
     .alert("Some code still contains the old name.",
            isPresented: Binding {
       !self.model.leftUses.isEmpty
@@ -513,11 +510,7 @@ struct WorkbookView: View {
         case .table(let id, let sheetID):
           if let sheet = self.model.snapshot(ofSheet: sheetID),
              let table = sheet.tables.first(where: { $0.id == id }) {
-            TableInspector(model: self.model, table: table, sheet: sheetID, sheetName: sheet.name,
-                           isEditable: self.isEditable, edits: self.tableEdits) {
-              self.perform($0)
-            }
-            .id(id)
+            self.tableInspector(table, sheet: sheetID, sheetName: sheet.name)
           }
         case .code(let part):
           ProgramInspector(model: self.model, draft: self.programDraft, part: part,
@@ -535,6 +528,8 @@ struct WorkbookView: View {
             })
             .id(view.id)
             .scrollContentBackground(.hidden)
+          } else if let sheet = self.sheet, let table = self.inspectedTable {
+            self.tableInspector(table, sheet: sheet.id, sheetName: sheet.name)
           } else if let sheet = self.sheet {
             FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
                        focus: self.$focus, isEditable: self.canChange, commit: {
@@ -551,7 +546,6 @@ struct WorkbookView: View {
 
   /// What the inspector can show of the selected item
   private var inspectorOptions: [PillPicker<SheetInspectorTab>.Option] {
-    // Only a sheet with an active view has two options
     let isAsset = (self.assetID ?? self.item?.assetID) != nil
     switch isAsset ? nil : self.item {
       case nil where isAsset, .asset:
@@ -562,11 +556,17 @@ struct WorkbookView: View {
         return [.init(value: .format, title: "Library", systemImage: "books.vertical")]
       case .code:
         return [.init(value: .format, title: "Program", systemImage: "ellipsis.curlybraces")]
-      case .sheet, nil:
-        return [.init(value: .format, title: "Format", systemImage: "paintbrush")]
-      case .view:
-        return [.init(value: .format, title: "Format", systemImage: "paintbrush"),
-                .init(value: .view, title: "View", systemImage: "line.3.horizontal.decrease")]
+      case .sheet, .view, nil:
+        var options: [PillPicker<SheetInspectorTab>.Option] =
+          [.init(value: .format, title: "Format", systemImage: "paintbrush")]
+        if self.activeTable != nil {
+          options.append(.init(value: .table, title: "Table", systemImage: "tablecells"))
+        }
+        if case .view = self.item {
+          options.append(.init(value: .view, title: "View",
+                               systemImage: "line.3.horizontal.decrease"))
+        }
+        return options
     }
   }
 
@@ -574,10 +574,10 @@ struct WorkbookView: View {
   /// another shows it.
   private var inspectorButtons: some View {
     let options = self.inspectorOptions
-    let selected = options.count > 1 ? self.inspectorTab : options[0].value
+    let selected = options.count > 1 ? self.shownTab : options[0].value
     return PillPicker(options: options,
                       selected: self.showsInspector ? selected : nil) { tab in
-      if options.count > 1 && tab != self.inspectorTab {
+      if options.count > 1 && tab != self.shownTab {
         self.commitText()
         self.inspectorTab = tab
         self.showsInspector = true
@@ -737,8 +737,7 @@ struct WorkbookView: View {
         }
       case .addTableFromCells(let id):
         if let sheet = self.target(id) {
-          self.editedTable = EditedTable(table: self.model.newTable(from: self.selection(sheet),
-                                                                   of: sheet), sheet: sheet.id)
+          self.addTable(fromCellsOf: sheet)
         }
       case .addTableFromProgram(let id):
         if let sheet = self.target(id) {
@@ -859,6 +858,99 @@ struct WorkbookView: View {
     #else
     self.panel = .format
     #endif
+  }
+
+  /// The table with the active cell, if its rows are in the sheet
+  private var activeTable: TableDefinition? {
+    return self.sheet.flatMap { $0.value.table(at: self.selection($0).active) }
+  }
+
+  /// What the inspector shows of the sheet. Without a table or a view, this is the format. If the
+  /// user goes back to a table, its definition is visible again.
+  private var shownTab: SheetInspectorTab {
+    switch self.inspectorTab {
+      case .table where self.activeTable == nil:
+        return .format
+      case .view where self.sheet.flatMap({ self.model.activeView(ofSheet: $0.id) }) == nil:
+        return .format
+      default:
+        return self.inspectorTab
+    }
+  }
+
+  /// The table with the active cell if the inspector shows its definition
+  private var inspectedTable: TableDefinition? {
+    return self.inspectorTab == .table ? self.activeTable : nil
+  }
+
+  private func tableInspector(_ table: TableDefinition,
+                              sheet: SheetID,
+                              sheetName: String) -> some View {
+    TableInspector(model: self.model, table: table, sheet: sheet, sheetName: sheetName,
+                   isEditable: self.canChange, edits: self.tableEdits) {
+      self.attempt {
+        try self.model.removeTable(table.id, ofSheet: sheet)
+      }
+    }
+    .id(table.id)
+  }
+
+  /// Opens the dialog for making the selected cells a table.
+  private func addTable(fromCellsOf sheet: SheetSnapshot) {
+    self.attempt {
+      let table = try self.model.newTable(from: self.selection(sheet), sheet: sheet.id)
+      self.editedTable = EditedTable(table: table, sheet: sheet.id)
+    }
+  }
+
+  /// Selects the cells of a new table.
+  private func showCells(of table: TableDefinition, sheet: SheetID) {
+    if let area = table.source.area {
+      self.inspectorTab = .table
+      self.select(GridSelection(StyleArea(area)), ofSheet: sheet)
+    }
+  }
+
+  /// Shows the rows of a table.
+  private func openTable(_ id: TableID, sheet: SheetID) {
+    #if os(macOS)
+    self.show(.table(id, sheet))
+    #else
+    self.tableID = id
+    self.panel = .tables
+    #endif
+  }
+
+  /// Performs a command of the grid or its menu for a table of the sheet.
+  private func perform(_ command: TableCommand, table id: TableID, _ sheet: SheetSnapshot) {
+    switch command {
+      case .show:
+        guard let area = sheet.tables.first(where: { $0.id == id })?.source.area else {
+          return
+        }
+        self.cellInput.selections[sheet.id] = GridSelection(StyleArea(area))
+        self.inspectorTab = .table
+        #if os(macOS)
+        self.assetID = nil
+        self.showsInspector = true
+        #else
+        self.panel = .format
+        #endif
+      case .open:
+        self.openTable(id, sheet: sheet.id)
+      case .setType(let type, let column):
+        self.attempt {
+          try self.model.setType(type, ofColumn: column, table: id, sheet: sheet.id)
+        }
+      case .resize(let area):
+        self.attempt {
+          try self.model.setArea(area, ofTable: id, sheet: sheet.id)
+        }
+      case .remove:
+        self.attempt {
+          try self.model.removeTable(id, ofSheet: sheet.id)
+        }
+    }
   }
 
   /// The active view if the inspector shows its definition
@@ -1099,8 +1191,8 @@ struct WorkbookView: View {
     try self.programDraft.commit(to: self.model)
     #if os(macOS)
     try self.assetDraft.commit(to: self.model)
-    self.tableEdits.commit()
     #endif
+    self.tableEdits.commit()
   }
 
   private func run(_ command: WorkbookCommand) {
@@ -1216,7 +1308,8 @@ struct WorkbookView: View {
       case .tables:
         if let sheet = self.sheet {
           TablesView(model: self.model, sheet: sheet, selection: self.selection(sheet),
-                     isEditable: self.isEditable) {
+                     isEditable: self.isEditable, tableID: self.$tableID,
+                     edits: self.tableEdits) {
             self.panel = nil
           }
           .id(sheet.id)
@@ -1242,13 +1335,21 @@ struct WorkbookView: View {
         .disabled(self.isTypingFormula)
       case .format:
         if let sheet = self.sheet {
-          let hasTabs = self.model.activeView(ofSheet: sheet.id) != nil
+          let hasView = self.model.activeView(ofSheet: sheet.id) != nil
+          let hasTabs = hasView || self.activeTable != nil
           VStack(spacing: 0) {
             if hasTabs {
               HStack {
-                Picker("Inspector", selection: self.$inspectorTab) {
+                Picker("Inspector", selection: Binding { self.shownTab } set: {
+                  self.inspectorTab = $0
+                }) {
                   Text("Format").tag(SheetInspectorTab.format)
-                  Text("View").tag(SheetInspectorTab.view)
+                  if self.activeTable != nil {
+                    Text("Table").tag(SheetInspectorTab.table)
+                  }
+                  if hasView {
+                    Text("View").tag(SheetInspectorTab.view)
+                  }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -1272,6 +1373,8 @@ struct WorkbookView: View {
                 }
               }, focused: {})
                 .id(view.id)
+            } else if let table = self.inspectedTable {
+              self.tableInspector(table, sheet: sheet.id, sheetName: sheet.name)
             } else {
               FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),
                          focus: self.$focus, isEditable: self.canChange, commit: {
@@ -1921,7 +2024,7 @@ struct WorkbookView: View {
     #endif
     return self.namesSheet || self.insertsButton || self.addition != nil ||
       self.filteredColumn != nil ||
-      self.sorting != nil || self.reviewsCode || self.error != nil ||
+      self.sorting != nil || self.editedTable != nil || self.reviewsCode || self.error != nil ||
       self.merge != nil || self.model.commandError != nil
   }
 
@@ -2051,6 +2154,12 @@ struct WorkbookView: View {
         self.cellInput.selections[sheet.id] = GridSelection(self.selection(sheet).active, .sheet)
       case .cancelCut:
         self.model.cancelCut()
+      case .newTable:
+        if self.isEditable {
+          self.addTable(fromCellsOf: sheet)
+        }
+      case .table(let id, let command):
+        self.perform(command, table: id, sheet)
     }
   }
 

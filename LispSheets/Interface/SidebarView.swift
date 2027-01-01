@@ -80,6 +80,8 @@ struct SidebarView: View {
     let id: TableID
     let name: String
     let isOnlyUser: Bool
+    /// Does it consist of cells?
+    let isRegion: Bool
   }
 
   private struct FilteredView: Identifiable, Equatable {
@@ -107,7 +109,8 @@ struct SidebarView: View {
   private var sheets: [Sheet] {
     return self.model.workbook.sheets.map { sheet in
       Sheet(id: sheet.id, name: sheet.name, tables: sheet.tables.map {
-        Table(id: $0.id, name: $0.name, isOnlyUser: self.model.isOnlyUser($0))
+        Table(id: $0.id, name: $0.name, isOnlyUser: self.model.isOnlyUser($0),
+              isRegion: $0.source.isRegion)
       }, views: sheet.views.map {
         FilteredView(id: $0.id, name: $0.name)
       })
@@ -242,11 +245,14 @@ struct SidebarView: View {
             Button("Rename Table") {
               self.rename(.table(table.id, sheet.id))
             }
-            Button("Duplicate Table") {
-              self.perform(.duplicate(.table(table.id, sheet.id)))
+            // Two tables cannot have the same cells
+            if !table.isRegion {
+              Button("Duplicate Table") {
+                self.perform(.duplicate(.table(table.id, sheet.id)))
+              }
             }
             Divider()
-            Button("Delete Table", role: .destructive) {
+            Button(table.isRegion ? "Remove Table" : "Delete Table", role: .destructive) {
               self.perform(.deleteTable(table.id, sheet.id, includingAsset: false))
             }
             if table.isOnlyUser {

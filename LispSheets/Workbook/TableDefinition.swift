@@ -35,6 +35,11 @@ nonisolated struct TableDefinition: Identifiable, Hashable, Sendable {
     self.source = source
   }
 
+  /// The invariant if it is on and not empty
+  var activeInvariant: TableInvariant? {
+    return self.invariant.flatMap { $0.isOn && !$0.isEmpty ? $0 : nil }
+  }
+
   /// Returns a copy with a new identifier.
   func copy(named name: String) -> TableDefinition {
     var copy = TableDefinition(name: name, columns: self.columns, invariant: self.invariant,
@@ -50,6 +55,11 @@ nonisolated struct TableColumn: Hashable, Sendable {
   /// The app computes a column of this name for every table, so sources cannot use it
   static let validName = "valid?"
 
+  /// What a column of a source without names is called. They are counted from 1.
+  static func placeholderName(_ number: Int) -> String {
+    return "column\(number)"
+  }
+
   var name: String
   var type: ColumnType
   var unknown = UnknownFields()
@@ -64,6 +74,8 @@ nonisolated struct TableColumn: Hashable, Sendable {
 /// The column types of `(lispkit data-frame)`
 ///
 nonisolated enum ColumnType: Hashable, Sendable {
+  /// The type that fits the values best. The content of a table never has it.
+  case automatic
   case integer
   case double
   case boolean
@@ -80,6 +92,8 @@ nonisolated enum ColumnType: Hashable, Sendable {
 /// A predicate that every row of a table should satisfy
 ///
 nonisolated struct TableInvariant: Hashable, Sendable {
+  /// The rest is kept while it is off.
+  var isOn = true
   /// The names of the columns whose values the predicate receives
   var columns: [String]
   /// For example `(amount, units) => amount >= 0 and units > 0`
@@ -92,6 +106,11 @@ nonisolated struct TableInvariant: Hashable, Sendable {
     self.predicate = predicate
     self.syntax = syntax
   }
+
+  /// Is there no expression?
+  var isEmpty: Bool {
+    return self.predicate.allSatisfy(\.isWhitespace)
+  }
 }
 
 nonisolated enum TableSource: Hashable, Sendable {
@@ -103,8 +122,8 @@ nonisolated enum TableSource: Hashable, Sendable {
   case yaml(asset: String)
   case sqliteTable(asset: String, table: String)
   case sqliteQuery(asset: String, query: String, parameters: [CellValue] = [])
-  /// An area of the sheet, whose first row holds the names of the columns
-  case region(CellArea)
+  /// An area of the sheet. Without names in its first row, its columns are found by position.
+  case region(CellArea, hasNames: Bool = true)
   /// Code whose last value is a data frame
   case program(String, syntax: CSSyntax)
   /// A source that this version of the app does not know. Its content is `unknownSource`.
@@ -121,10 +140,28 @@ nonisolated enum TableSource: Hashable, Sendable {
     }
   }
 
-  var isRegion: Bool {
-    if case .region = self {
-      return true
+  /// The cells with the rows, and the names of the columns if they are there
+  var area: CellArea? {
+    if case .region(let area, _) = self {
+      return area
     }
-    return false
+    return nil
+  }
+
+  /// The row of the sheet with the names of the columns
+  var nameRow: Int? {
+    if case .region(let area, true) = self {
+      return area.rows.lowerBound
+    }
+    return nil
+  }
+
+  /// The first row of the sheet that can hold a record
+  var firstDataRow: Int? {
+    return self.area.map { $0.rows.lowerBound + (self.nameRow == nil ? 0 : 1) }
+  }
+
+  var isRegion: Bool {
+    return self.area != nil
   }
 }

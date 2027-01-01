@@ -43,7 +43,10 @@ final class TableDraft {
   }
 
   private func set(_ table: TableDefinition) {
+    // An invariant without an expression is not in the document
+    let invariant = self.table.invariant.flatMap { $0.isEmpty ? $0 : nil }
     self.table = table
+    self.table.invariant = table.invariant ?? invariant
     self.saved = table
     self.columns = table.columns.map { Column(column: $0) }
     self.parameters = []
@@ -51,7 +54,7 @@ final class TableDraft {
       self.parameters = values.map { Parameter(input: $0.input ?? $0.text, value: $0) }
     }
     self.region = ""
-    if case .region(let area) = table.source {
+    if let area = table.source.area {
       self.region = area.description
     }
     self.error = nil
@@ -64,15 +67,15 @@ final class TableDraft {
     guard !table.columns.contains(where: { $0.name.allSatisfy(\.isWhitespace) }) else {
       throw TableError(String(localized: "Each column needs a name."))
     }
-    if table.invariant?.predicate.allSatisfy(\.isWhitespace) ?? false {
+    if table.invariant?.isEmpty ?? false {
       table.invariant = nil
     }
     switch table.source {
-      case .region:
+      case .region(_, let hasNames):
         guard let area = CellArea(self.region.uppercased().filter { !$0.isWhitespace }) else {
           throw TableError("“\(self.region)” is not a range of cells such as A1:D20.")
         }
-        table.source = .region(area)
+        table.source = .region(area, hasNames: hasNames)
       case .sqliteQuery(let asset, let query, _):
         table.source = .sqliteQuery(asset: asset, query: query,
                                     parameters: try self.parameters.map { parameter in
@@ -94,14 +97,32 @@ final class TableDraft {
   /// it with an error, and the document stays as it is.
   func commit(to model: WorkbookModel, sheet: SheetID) {
     do {
-      let table = try self.definition()
+      var table = try self.definition()
       if table != self.saved {
+        if table.source.isRegion, table.source != self.saved.source,
+           let sheet = model.workbook[sheet: sheet] {
+          // The columns follow the cells
+          let source = table.source
+          table.source = self.saved.source
+          table = sheet.table(table, with: source, from: sheet)
+        }
         try model.setTable(table, ofSheet: sheet)
         self.saved = table
-        if case .region(let area) = table.source {
+        if let area = table.source.area {
           self.region = area.description
+          self.columns = table.columns.map { Column(column: $0) }
         }
       }
+      self.error = nil
+    } catch {
+      self.error = error.localizedDescription
+    }
+  }
+
+  /// Changes the document directly. The draft follows with the next update.
+  func attempt(_ action: () throws -> Void) {
+    do {
+      try action()
       self.error = nil
     } catch {
       self.error = error.localizedDescription
@@ -117,7 +138,7 @@ final class TableDraft {
 }
 
 ///
-/// Edits the definition of a table. The document changes when the user confirms.
+/// Edits the definition of a new table from a program. The document changes when the user confirms.
 ///
 struct TableEditor: View {
   let model: WorkbookModel
@@ -142,8 +163,8 @@ struct TableEditor: View {
   var body: some View {
     NavigationStack {
       Form {
-        TableFields(model: self.model, sheetName: self.sheet.name, draft: self.draft,
-                    field: self.$field)
+        TableFields(model: self.model, sheet: self.sheet.id, sheetName: self.sheet.name,
+                    draft: self.draft, field: self.$field)
       }
       .formStyle(.grouped)
       .navigationTitle(self.isNew ? "New Table" : "Edit Table")
@@ -202,6 +223,7 @@ struct TableFields: View {
   }
 
   let model: WorkbookModel
+  let sheet: SheetID
   let sheetName: String
   @Bindable var draft: TableDraft
   @FocusState.Binding var field: Field?
@@ -227,7 +249,12 @@ struct TableFields: View {
         .textSelection(.enabled)
     }
     self.source
-    self.columnList
+    if self.draft.table.source.isRegion {
+      RegionColumns(model: self.model, sheet: self.sheet, draft: self.draft,
+                    changing: self.changed)
+    } else {
+      self.columnList
+    }
     self.invariant
   }
 
@@ -280,13 +307,16 @@ struct TableFields: View {
             self.draft.table.source = .sqliteQuery(asset: asset, query: $0)
           })
           self.parameterList
-        case .region:
+        case .region(_, let hasNames):
           TextField("Cells", text: self.$draft.region, prompt: Text(verbatim: "A1:D20"))
             .autocorrectionDisabled()
             .focused(self.$field, equals: .region)
-          Text("The first row contains the names of the columns.")
-            .font(.caption)
-            .foregroundStyle(.secondary)
+          Toggle("First Row Contains Names", isOn: Binding { hasNames } set: { hasNames in
+            self.changed()
+            self.draft.attempt {
+              try self.model.setHasNames(hasNames, ofTable: self.draft.table.id, sheet: self.sheet)
+            }
+          })
         case .program(_, let syntax):
           self.syntaxPicker(Binding { syntax } set: {
             self.draft.table.source = .program(self.program, syntax: $0)
@@ -381,12 +411,7 @@ struct TableFields: View {
             column.column.type = $0
             self.changed()
           }) {
-            ForEach(ColumnType.choices, id: \.self) { type in
-              Text(type.title).tag(type)
-            }
-            if case .other = column.column.type {
-              Text(column.column.type.title).tag(column.column.type)
-            }
+            ColumnTypeItems(type: column.column.type)
           }
           .labelsHidden()
           .fixedSize()
@@ -423,13 +448,18 @@ struct TableFields: View {
 
   // MARK: - Invariant
 
-  @ViewBuilder
   private var invariant: some View {
     Section {
-      if let invariant = self.draft.table.invariant {
-        ForEach(Array(invariant.columns.enumerated()), id: \.offset) { index, name in
+      if let invariant = self.draft.table.invariant, invariant.isOn {
+        ReorderableRows(count: invariant.columns.count) { source, target in
+          if let name = self.draft.table.invariant?.columns.remove(at: source) {
+            self.draft.table.invariant?.columns.insert(name, at: target)
+          }
+          self.changed()
+        } row: { index in
           HStack {
-            Text(verbatim: name)
+            Text(verbatim: invariant.columns[index])
+              .lineLimit(1)
             Spacer()
             self.deleteButton {
               self.draft.table.invariant?.columns.remove(at: index)
@@ -453,22 +483,51 @@ struct TableFields: View {
         })
         self.code("Predicate", .predicate,
                   Binding { self.predicate } set: { self.draft.table.invariant?.predicate = $0 })
-        Button("Remove Invariant", role: .destructive) {
-          self.draft.table.invariant = nil
-          self.changed()
-        }
-      } else {
-        Button("Add Invariant") {
-          self.draft.table.invariant = TableInvariant(columns: [], predicate: "")
-        }
+        Text("True for each valid row, e.g. (amount, units) => amount >= 0 and units > 0")
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        self.invariantStatus
       }
     } header: {
-      Text("Invariant")
-    } footer: {
-      Text("""
-        A function that returns true for each valid row, e.g. (amount, units) => amount >= 0 and \
-        units > 0. Its arguments are the values of the chosen columns.
-        """)
+      VStack(alignment: .leading, spacing: 2) {
+        HStack {
+          Text("Row invariant")
+          Spacer()
+          Toggle("Apply the row invariant", isOn: Binding {
+            self.draft.table.invariant?.isOn ?? false
+          } set: { isOn in
+            var invariant = self.draft.table.invariant ?? TableInvariant(columns: [], predicate: "")
+            invariant.isOn = isOn
+            self.draft.table.invariant = invariant
+            self.changed()
+          })
+          .labelsHidden()
+          .toggleStyle(.switch)
+          .controlSize(.small)
+        }
+        if self.draft.table.invariant?.isOn ?? false {
+          Text("Columns passed as arguments, by position")
+            .font(.caption)
+            .fontWeight(.regular)
+            .foregroundStyle(.secondary)
+            .textCase(nil)
+        }
+      }
+    }
+  }
+
+  @ViewBuilder
+  private var invariantStatus: some View {
+    let state = self.model.tableState(self.draft.table.id)
+    if let error = state.invariantError {
+      Text(verbatim: error)
+        .font(.caption)
+        .foregroundStyle(.red)
+        .textSelection(.enabled)
+    } else if let content = state.content, !content.invalidRows.isEmpty {
+      Text("\(content.invalidRows.count) of \(content.rowCount) rows are not valid")
+        .font(.caption)
+        .foregroundStyle(.orange)
     }
   }
 
@@ -502,5 +561,120 @@ struct TableFields: View {
     Button("Delete", systemImage: "minus.circle", role: .destructive, action: action)
       .labelStyle(.iconOnly)
       .buttonStyle(.borderless)
+  }
+}
+
+///
+/// The choices for the type of a column
+///
+struct ColumnTypeItems: View {
+  let type: ColumnType
+
+  var body: some View {
+    Text("Automatic").tag(ColumnType.automatic)
+    Divider()
+    ForEach(ColumnType.choices, id: \.self) { type in
+      Text(type.title).tag(type)
+    }
+    if case .other = self.type {
+      Text(self.type.title).tag(self.type)
+    }
+  }
+}
+
+///
+/// The columns of a table in cells. Their names are in the cells, or belong to the definition if the
+/// cells have none. Changes get into the document at once.
+///
+private struct RegionColumns: View {
+  let model: WorkbookModel
+  let sheet: SheetID
+  let draft: TableDraft
+  /// Called before the document changes, so that it has what the user has typed before
+  let changing: () -> Void
+
+  var body: some View {
+    let id = self.draft.table.id
+    let state = self.model.tableState(id)
+    Section("Columns") {
+      if let error = state.error {
+        Text(verbatim: error)
+          .font(.caption)
+          .foregroundStyle(.red)
+      }
+      ForEach(state.content?.columns ?? [], id: \.name) { column in
+        HStack {
+          ColumnNameField(name: column.name) { name in
+            self.draft.attempt {
+              try self.model.renameColumn(column.name, to: name, ofTable: id, sheet: self.sheet)
+            }
+          }
+          self.typeMenu(column)
+        }
+      }
+    }
+  }
+
+  /// For an automatic type, this shows which one was found.
+  private func typeMenu(_ column: TableColumn) -> some View {
+    let stored = self.draft.table.columns.first { $0.name == column.name }
+    let type = stored?.type ?? .automatic
+    return Menu {
+      Picker("Type", selection: Binding { type } set: { type in
+        self.changing()
+        self.draft.attempt {
+          try self.model.setType(type, ofColumn: column.name, table: self.draft.table.id,
+                                 sheet: self.sheet)
+        }
+      }) {
+        ColumnTypeItems(type: type)
+      }
+      .pickerStyle(.inline)
+      .labelsHidden()
+    } label: {
+      Text(column.type.title)
+        .foregroundStyle(type == .automatic ? .secondary : .primary)
+    }
+    .fixedSize()
+    .help(type == .automatic ? "This type fits the values best" : "You have chosen this type")
+  }
+}
+
+///
+/// The name of a column, which changes when the user leaves the field or presses Return
+///
+private struct ColumnNameField: View {
+  let name: String
+  let rename: (String) -> Void
+
+  @State private var text: String? = nil
+  @FocusState private var isFocused: Bool
+
+  var body: some View {
+    TextField("Name", text: Binding { self.text ?? self.name } set: { self.text = $0 })
+      .labelsHidden()
+      .autocorrectionDisabled()
+      .focused(self.$isFocused)
+      .onSubmit {
+        self.commit()
+      }
+      .onChange(of: self.isFocused) {
+        if !self.isFocused {
+          self.commit()
+        }
+      }
+      .onDisappear {
+        self.commit()
+      }
+  }
+
+  private func commit() {
+    guard let text = self.text?.trimmingCharacters(in: .whitespaces) else {
+      return
+    }
+    self.text = nil
+    if !text.isEmpty && text != self.name {
+      self.rename(text)
+    }
   }
 }

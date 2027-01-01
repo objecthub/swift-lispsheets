@@ -15,7 +15,7 @@ nonisolated enum TableReader {
 
   /// The names of the columns of a file without a header: `column1`, `column2`, …
   static func placeholderNames(_ count: Int) -> [String] {
-    return (0..<count).map { "column\($0 + 1)" }
+    return (0..<count).map { TableColumn.placeholderName($0 + 1) }
   }
 
   /// Returns the source for an asset, or nil if its type is not known. For a database, the caller

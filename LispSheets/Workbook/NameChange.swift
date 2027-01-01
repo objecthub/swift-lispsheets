@@ -8,8 +8,8 @@ import LispKit
 import LispKitCS
 
 ///
-/// A new name of a sheet, a table or a view. Formulas follow, but the text of programs stays as it
-/// is.
+/// A new name of a sheet, a table, a column of a table or a view. Formulas follow, but the text of
+/// programs stays as it is.
 ///
 nonisolated struct NameChange: Hashable, Sendable {
 
@@ -17,6 +17,8 @@ nonisolated struct NameChange: Hashable, Sendable {
     case sheet
     /// A table of the sheet with this name
     case table(sheet: String)
+    /// A column of a table of the sheet with this name
+    case column(sheet: String, table: String)
     /// A view of the sheet with this name
     case view(sheet: String)
   }
@@ -25,12 +27,12 @@ nonisolated struct NameChange: Hashable, Sendable {
   let old: String
   let new: String
 
-  /// The name of the sheet to which the table or view belongs
+  /// The name of the sheet to which the table, column or view belongs
   var sheet: String? {
     switch self.kind {
       case .sheet:
         return nil
-      case .table(let sheet), .view(let sheet):
+      case .table(let sheet), .column(let sheet, _), .view(let sheet):
         return sheet
     }
   }
@@ -41,6 +43,7 @@ nonisolated struct NameChange: Hashable, Sendable {
   /// For a sheet, this replaces each use of the name as a variable, e.g. in `Data.A1`,
   /// `Data.Sales` or `f(Data)`, and for a table each use after the name of its sheet. A formula
   /// that has a local variable of this name still works, since the variable gets the new name, too.
+  /// The name of a column is replaced after the names of its sheet and its table.
   /// For a view, see `ViewReference`.
   func source(from source: String, syntax: CSSyntax, isOwnSheet: Bool) -> String {
     if case .view(let sheet) = self.kind {
@@ -78,12 +81,33 @@ nonisolated struct NameChange: Hashable, Sendable {
                            diagnostics: CSDiagnostics()).scan()
     let map = CSSourceMap(source)
     return tokens.indices.filter { index in
-      tokens[index].isIdent(self.old) && self.isUse(index, of: tokens, isOwnSheet)
+      self.isName(tokens[index]) && self.isUse(index, of: tokens, isOwnSheet)
     }.map { index in
       let token = tokens[index]
       return (map.scalarIndex(of: token.pos)..<map.scalarIndex(of: token.end),
               CodeName.identifier(self.new))
     }
+  }
+
+  private func isName(_ token: CSToken) -> Bool {
+    if case .column = self.kind, token.kind == .reference {
+      // In `Data.Sales.Q1`, this is a column
+      return token.text == self.old
+    }
+    return token.isIdent(self.old)
+  }
+
+  /// Is the token the name of a table after the one of its sheet?
+  private func isTable(_ index: Int,
+                       of tokens: [CSToken],
+                       inSheet sheet: String,
+                       _ isOwnSheet: Bool) -> Bool {
+    guard index > 1, tokens[index - 1].isPunct(".") else {
+      return false
+    }
+    // `x.Data.Sales` is something else
+    return isOwnSheet && tokens[index - 2].isKeyword("self") ||
+      tokens[index - 2].isIdent(sheet) && !(index > 2 && tokens[index - 3].isPunct("."))
   }
 
   private func isUse(_ index: Int, of tokens: [CSToken], _ isOwnSheet: Bool) -> Bool {
@@ -95,12 +119,10 @@ nonisolated struct NameChange: Hashable, Sendable {
         let isKey = index + 1 < tokens.count && tokens[index + 1].isPunct(":")
         return !isMember && !isSymbol && !isKey
       case .table(let sheet):
-        guard isMember, index > 1 else {
-          return false
-        }
-        // `x.Data.Sales` is something else
-        return isOwnSheet && tokens[index - 2].isKeyword("self") ||
-          tokens[index - 2].isIdent(sheet) && !(index > 2 && tokens[index - 3].isPunct("."))
+        return self.isTable(index, of: tokens, inSheet: sheet, isOwnSheet)
+      case .column(let sheet, let table):
+        return isMember && index > 1 && tokens[index - 2].isIdent(table) &&
+          self.isTable(index - 2, of: tokens, inSheet: sheet, isOwnSheet)
       case .view:
         return false
     }
@@ -124,6 +146,8 @@ nonisolated struct NameChange: Hashable, Sendable {
     var isQuoted = false
     // The last symbol that is not quoted
     var last = ""
+    // The quoted symbol after it
+    var lastData: String? = nil
 
     /// Returns the text up to the next `end`, and continues after it.
     func skip(to end: Unicode.Scalar) -> String {
@@ -188,12 +212,16 @@ nonisolated struct NameChange: Hashable, Sendable {
           guard isBarred || !("0"..."9" ~= scalar) else {
             continue
           }
-          if let new = self.symbol(for: name, isData: isData, after: last, isOwnSheet) {
+          if let new = self.symbol(for: name, isData: isData, after: last, lastData,
+                                   isOwnSheet) {
             result.append((start..<index, isBarred || !CodeName.isPlainSymbol(new) ?
               CodeName.barred(new) : new))
           }
-          if !isData {
+          if isData {
+            lastData = name
+          } else {
             last = name
+            lastData = nil
           }
       }
     }
@@ -216,10 +244,12 @@ nonisolated struct NameChange: Hashable, Sendable {
     }
   }
 
-  /// Returns the new name of a symbol, or nil if it stays the same. `last` is the symbol before it.
+  /// Returns the new name of a symbol, or nil if it stays the same. `last` is the last symbol before
+  /// it that is not quoted, and `lastData` a quoted one between them.
   private func symbol(for name: String,
                       isData: Bool,
                       after last: String,
+                      _ lastData: String?,
                       _ isOwnSheet: Bool) -> String? {
     // In `Q1.2.A1`, the sheet is `Q1.2`
     let dot = name.lastIndex(of: ".")
@@ -242,6 +272,15 @@ nonisolated struct NameChange: Hashable, Sendable {
           return sheet + "." + self.new
         }
         return nil
+      case .column(let own, let table):
+        let tables = [own + "." + table] + (isOwnSheet ? ["self." + table] : [])
+        if isData {
+          // (member-ref (member-ref Data 'Sales) 'amount), or (member-ref Data.Sales 'amount)
+          let isSheet = last == own || isOwnSheet && last == "current-sheet"
+          let isColumn = isSheet && lastData == table || lastData == nil && tables.contains(last)
+          return isColumn && name == self.old ? self.new : nil
+        }
+        return tables.first { name == $0 + "." + self.old }.map { $0 + "." + self.new }
       case .view:
         return nil
     }
@@ -250,7 +289,8 @@ nonisolated struct NameChange: Hashable, Sendable {
   // MARK: - Programs
 
   /// Does code contain the old name as a whole word? This does not tell what the word means there.
-  /// Names of views are always in quotes.
+  /// Names of views are always in quotes. Names of columns are often common words, so the code has to
+  /// contain the name of the table, too.
   func isMentioned(in source: String?) -> Bool {
     guard let source else {
       return false
@@ -258,10 +298,17 @@ nonisolated struct NameChange: Hashable, Sendable {
     if case .view = self.kind {
       return source.contains(ViewReference.quoted(self.old))
     }
+    if case .column(_, let table) = self.kind, !NameChange.contains(table, in: source) {
+      return false
+    }
+    return NameChange.contains(self.old, in: source)
+  }
+
+  private static func contains(_ word: String, in source: String) -> Bool {
     func isPart(_ char: Character?) -> Bool {
       return char.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" } ?? false
     }
-    return source.ranges(of: self.old).contains { range in
+    return source.ranges(of: word).contains { range in
       !isPart(source[..<range.lowerBound].last) && !isPart(source[range.upperBound...].first)
     }
   }
@@ -316,8 +363,8 @@ nonisolated enum CodeName {
 
 nonisolated extension Workbook {
 
-  /// Changes the name in all formulas and row invariants. The sheet, table or view itself must have
-  /// its new name already.
+  /// Changes the name in all formulas and row invariants. The sheet, table, column or view itself
+  /// must have its new name already.
   mutating func renameUses(_ change: NameChange) {
     for index in self.sheets.indices {
       let isOwnSheet = change.sheet == self.sheets[index].name
@@ -349,6 +396,10 @@ nonisolated extension Workbook {
     let isLeft = { (source: String) -> Bool in
       if case .view = change.kind {
         return ViewReference.isMentioned(change.old, in: source)
+      }
+      if case .column = change.kind {
+        // Also if the table was assigned to a variable, e.g. `s = Data.Sales; s.amount`
+        return change.isMentioned(in: source)
       }
       return source.contains("\"\(change.old)\"")
     }

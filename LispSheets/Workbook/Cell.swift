@@ -34,6 +34,13 @@ nonisolated enum CellContent: Hashable, Sendable {
   /// Content of a newer version of the app, which is kept as it is
   case unavailable(UnknownFields)
 
+  var isFormula: Bool {
+    if case .formula = self {
+      return true
+    }
+    return false
+  }
+
   static let unavailableMessage = "The content needs a newer version of LispSheets."
 }
 

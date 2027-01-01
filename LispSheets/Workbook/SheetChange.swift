@@ -13,7 +13,8 @@ nonisolated extension WorkbookSheet {
 
   /// Moves the cells, sizes, styles, tables and views of the sheet. The formulas are not changed
   /// here, since finding their references needs the interpreter. A table disappears together
-  /// with the row of its column names. Cells that are inserted into a merged one belong to it. If
+  /// with the row of its column names, and a column of a table with its definition. Cells that
+  /// are inserted into a merged one belong to it. If
   /// `source` is not nil, inserted rows or columns look like this one, which is counted before the
   /// change.
   mutating func apply(_ change: CSSheetChange,
@@ -25,6 +26,7 @@ nonisolated extension WorkbookSheet {
         self.views[index].apply(change, columnName: name)
       }
     }
+    let old = self
     self.cells = change.moved(self.cells)
     if change.affectsRows {
       self.layout.rowCount = self.layout.count(after: change)
@@ -45,18 +47,20 @@ nonisolated extension WorkbookSheet {
     }
     self.moveMergedAreas(change, workbookStyle: workbookStyle)
     self.tables = self.tables.compactMap { table in
-      guard case .region(let area) = table.source else {
+      guard case .region(let area, let hasNames) = table.source else {
         return table
       }
-      if change.affectsRows && change.adjusted(area.rows.lowerBound) == nil {
+      if hasNames && change.affectsRows && change.adjusted(area.rows.lowerBound) == nil {
         return nil
       }
       guard let moved = CSArea(columns: area.columns, rows: area.rows).adjusted(for: change) else {
         return nil
       }
-      var table = table
-      table.source = .region(CellArea(columns: moved.columns, rows: moved.rows))
-      return table
+      let source = TableSource.region(CellArea(columns: moved.columns, rows: moved.rows),
+                                      hasNames: hasNames)
+      return self.table(table, with: source, from: old) {
+        change.affectsRows ? $0 : change.adjusted($0)
+      }
     }
   }
 
