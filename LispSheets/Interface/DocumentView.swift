@@ -650,21 +650,6 @@ struct WorkbookView: View {
     }
   }
 
-  /// Shows cells and selects them.
-  private func select(_ selection: GridSelection, ofSheet id: SheetID) {
-    let isHidden = self.model.activeViews[id]?.hiddenRows.contains(selection.active.row) ?? false
-    let item = isHidden ? .sheet(id) : self.sheetItem(id)
-    if isHidden || self.item != item {
-      self.show(item, keepsView: !isHidden)
-    }
-    // The grid scrolls to a new selection only if it is visible already
-    Task {
-      self.cellInput.selections[id] = selection
-      self.jumps += 1
-      self.requestFocus(.grid)
-    }
-  }
-
   /// Jumps to the cells that the user has typed beside the formula bar, e.g. `B3` or `Data.B3`.
   private func jump(to name: String) -> Bool {
     guard let current = self.sheet, let (id, selection) = self.model.workbook.selection(
@@ -949,6 +934,21 @@ struct WorkbookView: View {
   /// Shows a sheet with the view that is active there, which can also be one of a program.
   private func showSheet(_ id: SheetID) {
     self.show(self.sheetItem(id), keepsView: true)
+  }
+
+  /// Shows cells and selects them.
+  private func select(_ selection: GridSelection, ofSheet id: SheetID) {
+    let isHidden = self.model.activeViews[id]?.hiddenRows.contains(selection.active.row) ?? false
+    let item = isHidden ? .sheet(id) : self.sheetItem(id)
+    if isHidden || self.item != item {
+      self.show(item, keepsView: !isHidden)
+    }
+    // The grid scrolls to a new selection only if it is visible already
+    Task {
+      self.cellInput.selections[id] = selection
+      self.jumps += 1
+      self.requestFocus(.grid)
+    }
   }
 
   private func show(_ item: WorkbookItem, keepsView: Bool = false) {
