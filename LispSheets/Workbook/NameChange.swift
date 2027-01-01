@@ -304,6 +304,16 @@ nonisolated struct NameChange: Hashable, Sendable {
     return NameChange.contains(self.old, in: source)
   }
 
+  /// Does the table invariant of a table contain the old name? It receives the table, so it can use
+  /// the columns without the name of the table, e.g. in `duplicate-rows(table, "Q1")`.
+  func isMentioned(inInvariantOf table: TableDefinition, ofSheet sheet: String) -> Bool {
+    let source = table.tableInvariant?.predicate
+    if case .column(let own, let name) = self.kind, own == sheet, name == table.name, let source {
+      return NameChange.contains(self.old, in: source)
+    }
+    return self.isMentioned(in: source)
+  }
+
   private static func contains(_ word: String, in source: String) -> Bool {
     func isPart(_ char: Character?) -> Bool {
       return char.map { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" } ?? false
@@ -413,7 +423,8 @@ nonisolated extension Workbook {
     }
     for sheet in self.sheets {
       for table in sheet.tables where change.isMentioned(in: table.source.code) ||
-          change.isMentioned(in: table.invariant?.predicate) {
+          change.isMentioned(in: table.invariant?.predicate) ||
+          change.isMentioned(inInvariantOf: table, ofSheet: sheet.name) {
         uses.append(.tableCode(sheet.id, table.id))
       }
       for view in sheet.views where view.rowInvariant.map({ isLeft($0.predicate) }) ?? false {

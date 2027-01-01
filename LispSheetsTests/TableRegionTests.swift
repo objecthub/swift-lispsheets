@@ -311,6 +311,50 @@ struct TableRegionTests {
     }
   }
 
+  @Test func tableInvariantsFollowEdits() async throws {
+    let model = try await self.makeModel()
+    let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
+    var table = self.table(model)
+    table.tableInvariant = WholeTableInvariant(predicate: "t => duplicate-rows(t, \"item\")")
+    try await self.step { try model.setTable(table, ofSheet: sheet) }
+    await model.waitUntilIdle()
+    #expect(model.tableState(id).invariantResult == .satisfied)
+    // The input is not refused, and the row is added to the table
+    try await self.set("Pen", "A4", model)
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.invalidRows == [0, 2])
+    table = self.table(model)
+    table.tableInvariant?.isOn = false
+    try await self.step { try model.setTable(table, ofSheet: sheet) }
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.invalidRows == [])
+    #expect(model.tableState(id).invariantResult == nil)
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.invalidRows == [0, 2])
+    self.undoManager.undo()
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(self.table(model).tableInvariant == nil)
+    #expect(self.content(model)?.invalidRows == [])
+  }
+
+  @Test func findsOldNamesInTableInvariants() async throws {
+    let model = try await self.makeModel()
+    let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
+    var table = self.table(model)
+    // It does not contain the name of the table
+    table.tableInvariant = WholeTableInvariant(predicate: "t => duplicate-rows(t, \"item\")")
+    try await self.step { try model.setTable(table, ofSheet: sheet) }
+    try await self.step { try model.renameColumn("amount", to: "n", ofTable: id, sheet: sheet) }
+    #expect(model.leftUses == [])
+    try await self.step { try model.renameColumn("item", to: "name", ofTable: id, sheet: sheet) }
+    #expect(model.leftUses == [.tableCode(sheet, id)])
+    #expect(self.table(model).tableInvariant == table.tableInvariant)
+    await model.waitUntilIdle()
+    #expect(model.tableState(id).failure?.contains("item") ?? false)
+  }
+
   @Test func invariantsCanBeOff() async throws {
     let model = try await self.makeModel()
     var table = self.table(model)

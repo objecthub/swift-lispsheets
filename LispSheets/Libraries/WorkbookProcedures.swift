@@ -103,6 +103,7 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("cell-style-update!", self.cellStyleUpdate))
     self.define(Procedure("range-style-update!", self.rangeStyleUpdate))
     self.define(Procedure("table-names", self.tableNames))
+    self.define(Procedure("table-invariant-satisfied?", self.tableInvariantSatisfied))
     self.define(Procedure("table-refresh!", self.tableRefresh))
     self.define(Procedure("asset-names", self.assetNames))
     self.define(Procedure("asset-exists?", self.assetExists))
@@ -1043,17 +1044,29 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     return .makeList(Exprs(try self.sheet(sheet).tableNames.map { .makeString($0) }))
   }
 
+  /// Has the table invariant of a loaded table neither failed nor found a violation?
+  private func tableInvariantSatisfied(_ sheet: Expr, _ name: Expr) throws -> Expr {
+    switch try self.table(name, of: self.sheet(sheet)).invariantResult {
+      case nil, .satisfied:
+        return .true
+      case .violated, .failed:
+        return .false
+    }
+  }
+
+  private func table(_ name: Expr, of sheet: EngineSheet) throws -> EngineTable {
+    guard let table = self.name(name).flatMap({ sheet.table($0) }) else {
+      throw self.failure("the sheet $0 has no table $1", .makeString(sheet.name), name)
+    }
+    return table
+  }
+
   /// `(table-refresh! sheet [name])` lets a table, or all tables of a sheet, be loaded again after
   /// the program has ended.
   private func tableRefresh(_ sheet: Expr, _ name: Expr?) throws -> Expr {
     _ = try self.writingRun()
     let sheet = try self.sheet(sheet)
-    let table = try name.map { name -> EngineTable in
-      guard let table = self.name(name).flatMap({ sheet.table($0) }) else {
-        throw self.failure("the sheet $0 has no table $1", .makeString(sheet.name), name)
-      }
-      return table
-    }
+    let table = try name.map { try self.table($0, of: sheet) }
     try self.engine().invalidateTables { other in
       table.map { $0 === other } ?? (other.sheet === sheet)
     }

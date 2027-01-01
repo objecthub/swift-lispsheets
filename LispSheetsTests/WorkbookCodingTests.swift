@@ -315,6 +315,19 @@ struct WorkbookCodingTests {
     #expect(try TableDefinition(self.reread(table.message)) == table)
   }
 
+  @Test func tableInvariants() throws {
+    var table = TableDefinition(name: "Sales", source: .json(asset: "x"))
+    #expect(!table.message.hasTableInvariant)
+    table.tableInvariant = WholeTableInvariant(predicate: "(lambda (t) #t)", syntax: .lispkit)
+    #expect(try TableDefinition(self.reread(table.message)) == table)
+    table.tableInvariant?.isOn = false
+    #expect(try TableDefinition(self.reread(table.message)) == table)
+    #expect(table.copy(named: "Copy").tableInvariant == table.tableInvariant)
+    var message = table.message
+    message.tableInvariant = try self.extended(message.tableInvariant)
+    #expect(try TableDefinition(message).message == message)
+  }
+
   @Test func unknownTableSourcesAreKept() throws {
     var message = TableDefinition(name: "Sales", source: .json(asset: "x")).message
     message.source = try self.extended(ProtoTableSource())

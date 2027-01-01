@@ -17,7 +17,9 @@ nonisolated struct TableDefinition: Identifiable, Hashable, Sendable {
   /// `Data.Sales`.
   var name: String
   var columns: [TableColumn]
+  /// The row invariant
   var invariant: TableInvariant?
+  var tableInvariant: WholeTableInvariant?
   var source: TableSource
   /// Unknown content of the source
   var unknownSource = UnknownFields()
@@ -27,23 +29,35 @@ nonisolated struct TableDefinition: Identifiable, Hashable, Sendable {
        name: String,
        columns: [TableColumn] = [],
        invariant: TableInvariant? = nil,
+       tableInvariant: WholeTableInvariant? = nil,
        source: TableSource) {
     self.id = id
     self.name = name
     self.columns = columns
     self.invariant = invariant
+    self.tableInvariant = tableInvariant
     self.source = source
   }
 
-  /// The invariant if it is on and not empty
+  /// The row invariant if it is on and not empty
   var activeInvariant: TableInvariant? {
     return self.invariant.flatMap { $0.isOn && !$0.isEmpty ? $0 : nil }
+  }
+
+  /// The table invariant if it is on and not empty
+  var activeTableInvariant: WholeTableInvariant? {
+    return self.tableInvariant.flatMap { $0.isOn && !$0.isEmpty ? $0 : nil }
+  }
+
+  /// Does checking the rows run code?
+  var hasActiveInvariants: Bool {
+    return self.activeInvariant != nil || self.activeTableInvariant != nil
   }
 
   /// Returns a copy with a new identifier.
   func copy(named name: String) -> TableDefinition {
     var copy = TableDefinition(name: name, columns: self.columns, invariant: self.invariant,
-                               source: self.source)
+                               tableInvariant: self.tableInvariant, source: self.source)
     copy.unknownSource = self.unknownSource
     copy.unknown = self.unknown
     return copy
@@ -103,6 +117,29 @@ nonisolated struct TableInvariant: Hashable, Sendable {
 
   init(columns: [String], predicate: String, syntax: CSSyntax = .cs) {
     self.columns = columns
+    self.predicate = predicate
+    self.syntax = syntax
+  }
+
+  /// Is there no expression?
+  var isEmpty: Bool {
+    return self.predicate.allSatisfy(\.isWhitespace)
+  }
+}
+
+///
+/// A predicate that a table as a whole should satisfy, e.g. that all names are different
+///
+nonisolated struct WholeTableInvariant: Hashable, Sendable {
+  /// The rest is kept while it is off.
+  var isOn = true
+  /// It receives the table and returns true, false, or a list of the rows that violate the
+  /// invariant, e.g. `table => duplicate-rows(table, "Name")`.
+  var predicate: String
+  var syntax: CSSyntax
+  var unknown = UnknownFields()
+
+  init(predicate: String, syntax: CSSyntax = .cs) {
     self.predicate = predicate
     self.syntax = syntax
   }

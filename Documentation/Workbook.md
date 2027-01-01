@@ -211,13 +211,32 @@ Only programs that can write can also read styles and sizes.
 | --- | --- |
 | `(table-names sheet)` | The names of the tables of a sheet |
 | `(table-schema sheet name)` | An association list with the names and types of the columns, without `valid?` |
-| `(table-valid? sheet name)` | Are all rows valid? |
+| `(table-valid? sheet name)` | Are all rows valid, and does the table satisfy its table invariant? |
 | `(table-invalid-rows sheet name)` | The numbers of the rows that are not valid, counted from 0 |
 | `(table-refresh! sheet [name])` | Loads a table, or all tables of the sheet, again when the program has ended |
+| `(duplicate-rows table column [option])` | The numbers of all rows of _table_, a data frame, whose value in _column_ appears more than once |
+| `(merge-invariant-results result ...)` | Combines results of table invariants |
+
+A table invariant is a procedure that receives the table and returns `#t`, `#f`, or a list of the rows
+that violate it, counted from 0. The last two procedures help to write one. This invariant allows each
+name only once, and at most 100 rows:
+
+```
+table => merge-invariant-results(duplicate-rows(table, "Name"), table-size(table) <= 100)
+```
+
+- **`duplicate-rows`** takes the name of a column, its number counted from 0, or a list of them. For a
+  list, the rows have to agree in all of these columns. Rows with a missing value in one of them are
+  ignored. With the option `ignore-case`, the case of text does not matter, as in
+  `duplicate-rows(table, ["First", "Last"], 'ignore-case)`. It is also useful in formulas, e.g.
+  `=duplicate-rows(Data.Sales, "Name")`.
+- **`merge-invariant-results`** returns all rows of the given lists in ascending order, each one once.
+  If there are no rows, the result is `#f` if one of the results is `#f`, and otherwise `#t`. An empty
+  list means the same as `#t`. So if there are rows, they replace `#f`, since they say more.
 
 Programs cannot create, change or delete the definitions of tables. If a program changes cells on
 which a table depends, it cannot read this table any more until it has ended, unless the table is a
-region of a sheet without an invariant and without formulas that have to be computed.
+region of a sheet without invariants and without formulas that have to be computed.
 
 ## Assets
 

@@ -22,7 +22,7 @@ nonisolated struct TableContent: Hashable, Sendable {
   /// Which column of the source each column comes from, counted from 0; nil if the source has none
   let sourceColumns: [Int?]
 
-  /// Is a row valid? Without an invariant, it is if all its values fit the types.
+  /// Is a row valid? Without invariants, it is if all its values fit the types.
   private(set) var valid: [Bool]
 
   var rowCount: Int {
@@ -98,6 +98,13 @@ nonisolated struct TableContent: Hashable, Sendable {
   /// Marks the rows as not valid for which `satisfied` is false.
   mutating func restrict(to satisfied: [Bool]) {
     self.valid = zip(self.valid, satisfied).map { $0 && $1 }
+  }
+
+  /// Marks the given rows as not valid.
+  mutating func invalidate(_ rows: [Int]) {
+    for row in rows {
+      self.valid[row] = false
+    }
   }
 }
 

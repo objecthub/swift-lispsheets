@@ -817,12 +817,18 @@ private struct TableStatus: View {
 
   var body: some View {
     let state = self.model.tableState(self.table)
-    if let error = state.error ?? state.invariantError {
+    if let error = state.failure {
       Image(systemName: "exclamationmark.triangle.fill")
         .font(.caption)
         .foregroundStyle(.red)
         .help(Text(verbatim: error))
         .accessibilityLabel("Error")
+    } else if state.isViolatedAsWhole {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.caption)
+        .foregroundStyle(.orange)
+        .help("The table violates its table invariant")
+        .accessibilityLabel("The table violates its table invariant")
     } else if state.content?.valid.contains(false) ?? false {
       Image(systemName: "exclamationmark.triangle.fill")
         .font(.caption)

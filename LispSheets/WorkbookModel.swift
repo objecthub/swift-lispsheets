@@ -622,6 +622,9 @@ final class WorkbookModel {
         if let invariant = table.invariant {
           add("Invariant of \(sheet.name).\(table.name)", invariant.predicate)
         }
+        if let invariant = table.tableInvariant {
+          add("Table invariant of \(sheet.name).\(table.name)", invariant.predicate)
+        }
       }
       for view in sheet.views {
         // Also if it is off, since the user can turn it on
@@ -4192,7 +4195,7 @@ final class WorkbookModel {
       }
       for table in sheet.tables {
         let state = self.tableState(table.id)
-        if let error = state.error ?? state.invariantError {
+        if let error = state.failure {
           group.add(.table(table.id, sheet.id), String(localized: "Table \(table.name)"), error)
         }
       }

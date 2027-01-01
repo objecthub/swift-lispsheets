@@ -142,6 +142,122 @@ struct TableTests {
     #expect(try state("a => true", columns: ["nothing"]).error != nil)
   }
 
+  // MARK: - Table invariants
+
+  private func checked(_ predicate: String,
+                       _ syntax: CSSyntax = .cs,
+                       columns: [TableColumn] = [],
+                       rows: String = "name,n\nAnn,1\nBob,2\nann,2\n,x\nBob,4\n,5\n",
+                       invariant: TableInvariant? = nil,
+                       cells: [String: String] = [:]) throws -> TableState {
+    let engine = try self.run(self.makeWorkbook(
+      self.makeSheet("Data", cells, tables: [
+        TableDefinition(name: "People", columns: columns, invariant: invariant,
+                        tableInvariant: WholeTableInvariant(predicate: predicate, syntax: syntax),
+                        source: .csv(asset: "p"))
+      ])), ["p": rows])
+    return try self.load(engine, "People")
+  }
+
+  private let people = [TableColumn("name", .string), TableColumn("n", .integer)]
+
+  @Test func tableInvariantsCheckWholeTables() throws {
+    let fits = [true, true, true, false, true, true]
+    func result(_ predicate: String,
+                _ syntax: CSSyntax = .cs,
+                cells: [String: String] = [:]) throws -> TableInvariantResult? {
+      let state = try self.checked(predicate, syntax, columns: self.people, cells: cells)
+      if case .violated(let rows) = state.invariantResult {
+        #expect(state.content?.valid == fits.indices.map { fits[$0] && !rows.contains($0) })
+      } else {
+        // An error marks no rows
+        #expect(state.content?.valid == fits)
+      }
+      #expect(state.isViolatedAsWhole == (state.invariantResult == .violated([])))
+      return state.invariantResult
+    }
+    #expect(try result("t => true") == .satisfied)
+    #expect(try result("t => []") == .satisfied)
+    #expect(try result("t => table-size(t) < 6") == .violated([]))
+    #expect(try result("t => [4, 0, 4]") == .violated([0, 4]))
+    #expect(try result("(lambda (t) (= (table-size t) 6))", .lispkit) == .satisfied)
+    // The column `valid?` has the results so far
+    #expect(try result("t => [i for i from 0 below table-size(t) if not(t.valid?[i])]") ==
+              .violated([3]))
+    #expect(try result("t => table-size(t) == C1", cells: ["C1": "=3 * 2"]) == .satisfied)
+    for predicate in ["t => [6]", "t => [-1]", "t => 1", "t => \"x\"", "t => [\"x\"]", "t => {}",
+                      "t => 1 :: 2", "t => 1 / 0", "3", "t =>", "nothing",
+                      "t => table-size(self.People) > 0"] {
+      guard case .failed(let message) = try result(predicate) else {
+        Issue.record("\(predicate) has not failed")
+        continue
+      }
+      #expect(!message.isEmpty)
+    }
+  }
+
+  @Test func tableInvariantsFollowRowInvariants() throws {
+    let rows = TableInvariant(columns: ["n"], predicate: "n => (n || 0) > 1")
+    let state = try self.checked("t => if t.valid?[0] then true else [1]", columns: self.people,
+                                 invariant: rows)
+    #expect(state.invariantError == nil && state.invariantResult == .violated([1]))
+    #expect(state.content?.valid == [false, false, true, false, true, true])
+  }
+
+  @Test func findsDuplicateRows() throws {
+    func rows(_ arguments: String, _ rows: String? = nil) throws -> [Int]? {
+      let state = try self.checked("t => duplicate-rows(t, \(arguments))",
+                                   columns: rows == nil ? self.people : [],
+                                   rows: rows ?? "name,n\nAnn,1\nBob,2\nann,2\n,x\nBob,4\n,5\n")
+      switch state.invariantResult {
+        case .satisfied:
+          return []
+        case .violated(let rows) where !rows.isEmpty:
+          return rows
+        default:
+          return nil
+      }
+    }
+    #expect(try rows("\"name\"") == [1, 4])
+    #expect(try rows("'name") == [1, 4])
+    #expect(try rows("0") == [1, 4])
+    #expect(try rows("\"name\", 'ignore-case") == [0, 1, 2, 4])
+    #expect(try rows("1") == [1, 2])
+    #expect(try rows("[\"name\", \"n\"]") == [])
+    #expect(try rows("[0, 1], 'ignore-case", "a,b\nx,1\nX,1\nx,2\n,1\n,1\n") == [0, 1])
+    #expect(try rows("0", "d\n2026-01-02\n2026-01-03\n2026-01-02\n") == [0, 2])
+    #expect(try rows("0", "b\ntrue\nfalse\nfalse\n") == [1, 2])
+    #expect(try rows("0", "x\n1.5\n2\n1.5\n") == [0, 2])
+    for arguments in ["\"x\"", "9", "-1", "[]", "0, 'case", "0, 'ignore-case, 1"] {
+      #expect(try rows(arguments) == nil)
+    }
+    // This would take very long if each row was compared with all others
+    let many = "x\n" + (0..<20_000).map { "v\($0)\n" }.joined() + "v7\n"
+    #expect(try rows("0", many) == [7, 20_000])
+  }
+
+  @Test func mergesResultsOfInvariants() throws {
+    let results = [
+      "": "true", "true": "true", "[], true": "true", "false": "false", "true, false, []": "false",
+      "[3, 1], false, [2, 1]": "[1, 2, 3]", "[5]": "[5]", "[2], true": "[2]"
+    ]
+    let cells = Dictionary(uniqueKeysWithValues: results.keys.sorted().enumerated().map {
+      ("A\($0 + 1)", "=merge-invariant-results(\($1))")
+    })
+    let engine = try self.run(self.makeWorkbook(self.makeSheet("Data", cells.merging([
+      "B1": "=merge-invariant-results(1)", "B2": "=merge-invariant-results([\"x\"])",
+      "B3": "@=(merge-invariant-results '(1 0) #f)"
+    ]) { old, _ in old })))
+    for (index, arguments) in results.keys.sorted().enumerated() {
+      #expect(try self.text(engine, "A\(index + 1)") == results[arguments])
+    }
+    #expect(try self.text(engine, "B1").hasPrefix("error: "))
+    #expect(try self.text(engine, "B2").hasPrefix("error: "))
+    #expect(try self.text(engine, "B3") == "(0 1)")
+    let merged = "t => merge-invariant-results(duplicate-rows(t, \"name\"), table-size(t) < 3)"
+    #expect(try self.checked(merged, columns: self.people).invariantResult == .violated([1, 4]))
+  }
+
   @Test func regionsBecomeTables() throws {
     let engine = try self.run(self.makeWorkbook(
       self.makeSheet("Data", [
@@ -369,6 +485,22 @@ struct TableTests {
     #expect(model.tableState(program.id).content?.rowCount == 1)
     #expect(model.tableState(checked.id).content?.valid == [true, false, false])
     #expect(try self.text(model, "A1") == "3")
+  }
+
+  @Test func tableInvariantsNeedTrust() async throws {
+    let table = TableDefinition(name: "T", tableInvariant: WholeTableInvariant(
+      predicate: "t => false"), source: .csv(asset: "s"))
+    let model = WorkbookModel(
+      opening: try self.makeWorkbook(self.makeSheet("Data", tables: [table])),
+      assets: Assets(["s": TableTests.sales]), codeTrust: try self.makeTrust())
+    await model.waitUntilIdle()
+    #expect(!model.isTrusted && model.code.count == 1)
+    let state = model.tableState(table.id)
+    #expect(state.isUnchecked && state.invariantResult == nil && state.content?.rowCount == 3)
+    model.trust()
+    await model.waitUntilIdle()
+    #expect(model.tableState(table.id).isViolatedAsWhole)
+    #expect(!model.tableState(table.id).isUnchecked)
   }
 
   @Test func editsDefinitions() async throws {

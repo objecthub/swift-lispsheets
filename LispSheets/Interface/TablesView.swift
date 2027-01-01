@@ -243,10 +243,18 @@ struct TableContentView: View {
       if let error = state.error {
         self.message(error)
       } else if let error = state.invariantError {
-        self.message(String(localized: "The invariant has failed: \(error)"))
+        self.message(String(localized: "The row invariant has failed: \(error)"))
+      }
+      if let error = state.tableInvariantError {
+        self.message(String(localized: "The table invariant has failed: \(error)"))
+      } else if state.isViolatedAsWhole {
+        Label("The table violates its table invariant",
+              systemImage: "exclamationmark.triangle.fill")
+          .font(.callout)
+          .foregroundStyle(.orange)
       }
       if state.isUnchecked {
-        self.note("The invariant is checked when you trust the workbook.")
+        self.note("Invariants are checked when you trust the workbook.")
       }
       if state.isOutdated {
         HStack {
