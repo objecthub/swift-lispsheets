@@ -1259,6 +1259,8 @@ YAML files stay read only, since writing them could lose comments and layout.
   depend on each other. If the database rejects an edit, the error is shown and nothing changes.
   Triggers and cascades of the database run as usual, and undo also takes back what they have changed.
 - **Live files.** If a program uses the database through `live-asset-path`, edits go to this file.
+  If the program has changed the file since an edit, this edit cannot be undone any more, since this
+  would discard what the program has written.
 - **Not in the app:** changing the schema. Programs can do this.
 
 **Format.** A column gets an optional width and the name of its source column if it differs, a
@@ -1267,7 +1269,8 @@ region the information that it has no row with names, and a parameter of a query
 **Steps.** Each one is a pull request:
 
 1. Tables in a sheet: creating, outline, inspector, growing, renaming columns
-2. The new table view with column widths, and editing tables that are regions
+2. The new table view with column widths, the mapping of columns, and editing tables that are
+   regions
 3. Editing CSV, TSV and JSON files
 4. Databases: choosing tables, parameters with formulas, editing records
 
