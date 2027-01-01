@@ -655,23 +655,23 @@ It does not move or change any cell. There is a
 - **Sidebar.** On the Mac, views are subcomponents of their sheet, like the initializer and the
   tables, and are listed below them. There, they are created, renamed, duplicated, deleted and put
   in order. "New Sheet View" is in the menu of a sheet, and in the menu "+" beside "Sheets" for the
-  visible sheet. Selecting a view shows the sheet through it, selecting the sheet shows all rows. A
-  symbol marks views with an error.
+  visible sheet. Selecting a view shows the sheet through it, selecting the sheet shows it without
+  a view. A symbol marks views with an error.
 - **Menu.** To the right of the button "+" for new sheets, a menu shows the name of the active view,
-  or "All Rows", and lists the views of the sheet to switch between them. It also works when the
+  or "No View", and lists the views of the sheet to switch between them. It also works when the
   sidebar is hidden. On iPhone and iPad, which have no sidebar, it also has the commands to create,
   edit, duplicate and delete views.
-- **All Rows** is always there and cannot be changed. Each sheet starts with it when the workbook
-  opens. Which view is active is not part of the document, like the selected sheet, so switching is
+- **No View** is always there and cannot be changed. It shows the sheet without the rows and columns
+  that are hidden in the sheet itself. Each sheet starts with it when the workbook opens. Which view is active is not part of the document, like the selected sheet, so switching is
   not an undo step.
 - **Changes** of views are saved with the sheet. Creating, changing and deleting a view is one undo
-  step each. Deleting the active view shows all rows. Duplicating a sheet copies its views.
+  step each. Deleting the active view switches to "No View". Duplicating a sheet copies its views.
 - **Inspector.** While a view is active, the inspector has two tabs with a button each in the
   [toolbar](#window-on-macos) above it: "Format" for the selected cells, as without a view, and
   "View" for the definition of the view, with its name, the columns with filters and the row
   invariant, in this order. Selecting a view in the sidebar and "Edit View…" show the tab "View".
   Otherwise, the inspector keeps the tab that the user has chosen, also after a click into the
-  cells. With "All Rows", there is only the button "Format".
+  cells. With "No View", there is only the button "Format".
 - **Used in.** Below the definition, the tab "View" lists the cells whose formulas use the rows of
   the view with `filtered` or `view-rows`, in all sheets. Neighbors are one entry, e.g. `E2:E36`.
   Choosing an entry selects the cells. Since this is what the formulas have read when they were
@@ -773,7 +773,7 @@ large-order?
   and at most 1,000 entries. If the user unchecks some, values that appear later are shown. If the
   user starts with "None", they are hidden.
 - **Menu of the cells.** The submenu "Filter" has "Show Only “North”", "Hide “North”" and "Filter by
-  Column B…". These add the column to the list if needed. With "All Rows", they create a new view.
+  Column B…". These add the column to the list if needed. With "No View", they create a new view.
 - **Combination.** A row is shown if it meets all column filters and the row invariant is true.
 
 **While a view is active**

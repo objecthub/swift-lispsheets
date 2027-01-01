@@ -60,7 +60,7 @@ struct ViewMenu: View {
     let active = (views + programViews).first { $0.id == activeID }
     Menu {
       Picker("Sheet Views", selection: Binding { active?.id } set: { self.select($0) }) {
-        Text("All Rows").tag(ViewID?.none)
+        Text("No View").tag(ViewID?.none)
         ForEach(views) { view in
           self.title(view).tag(Optional(view.id))
         }
@@ -103,7 +103,7 @@ struct ViewMenu: View {
           Text(verbatim: active.name)
             .foregroundStyle(active.hasError ? AnyShapeStyle(.red) : AnyShapeStyle(.primary))
         } else {
-          Text("All Rows")
+          Text("No View")
         }
       } icon: {
         Image(systemName: "line.3.horizontal.decrease")
