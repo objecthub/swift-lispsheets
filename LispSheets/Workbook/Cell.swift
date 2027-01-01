@@ -92,8 +92,7 @@ nonisolated struct CellDate: Hashable, Sendable {
                      second: components.second ?? 0,
                      nanosecond: components.nanosecond ?? 0)
     if let timeZone = components.timeZone {
-      var calendar = Calendar(identifier: .gregorian)
-      calendar.timeZone = timeZone
+      let calendar = Calendar.gregorian(in: timeZone)
       let date = calendar.date(from: self.components(in: timeZone)) ?? Date()
       // Zones that are just an offset are called e.g. “GMT+0100”
       let isOffset = timeZone.identifier.hasPrefix("GMT") || timeZone.identifier == "UTC"
@@ -163,42 +162,129 @@ nonisolated extension CellDate {
     return zone.identifier.map { "\(text)[\($0)]" } ?? text
   }
 
+  /// Parses the format of `text`. Without seconds, e.g. in `2026-12-25T08:30`, they are 0. This
+  /// does not use a regular expression, since large tables and files have many dates.
   init?(text: String) {
-    // Compiling the pattern takes long, and large sheets have many texts that are no dates
-    guard let first = text.unicodeScalars.first, first == "-" || "0"..."9" ~= first else {
+    var text = text
+    let scanned = text.withUTF8 { bytes in
+      // Other characters can only be in the identifier of a time zone
+      return bytes.allSatisfy { $0 < 0x80 } ? .some(CellDate.scan(bytes)) : nil
+    } ?? CellDate.scan(text.map { character in
+      // A line break of two characters has the ASCII value of the second one
+      return character.unicodeScalars.count == 1 ? character.asciiValue ?? 0xFF : 0xFF
+    })
+    guard let (scannedDate, identifier) = scanned else {
       return nil
     }
-    let pattern = #/
-      (-?[0-9]{4,9})-([0-9]{2})-([0-9]{2})
-      (?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?
-        (?:(Z)|([+\-])([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?(?:\[([^\[\]]+)\])?)?
-      )?
-      /#
-    guard let match = text.wholeMatch(of: pattern) else {
+    var date = scannedDate
+    if let identifier {
+      date.zone?.identifier = String(text.dropFirst(identifier).dropLast())
+    }
+    self = date
+  }
+
+  /// Returns the date in `text`, which has one byte for each character, and the position of the
+  /// identifier of the time zone. This goes up to the last character, a closing bracket.
+  private static func scan(_ text: some RandomAccessCollection<UInt8>) -> (CellDate, Int?)? {
+    var rest = text[...]
+
+    func skip(_ character: Unicode.Scalar) -> Bool {
+      guard rest.first == UInt8(ascii: character) else {
+        return false
+      }
+      rest.removeFirst()
+      return true
+    }
+
+    /// Reads as many digits as possible and returns nil if `count` does not contain their number.
+    func digits(_ count: ClosedRange<Int>) -> (number: Int, count: Int)? {
+      var result = (number: 0, count: 0)
+      while let byte = rest.first, UInt8(ascii: "0")...UInt8(ascii: "9") ~= byte {
+        guard result.count < count.upperBound else {
+          return nil
+        }
+        result = (result.number * 10 + Int(byte - UInt8(ascii: "0")), result.count + 1)
+        rest.removeFirst()
+      }
+      return result.count < count.lowerBound ? nil : result
+    }
+
+    func twoDigits(_ range: ClosedRange<Int> = 0...99) -> Int? {
+      return digits(2...2).flatMap { range.contains($0.number) ? $0.number : nil }
+    }
+
+    let isNegative = skip("-")
+    guard let year = digits(4...9)?.number, skip("-"), let month = twoDigits(1...12), skip("-"),
+          let day = twoDigits(1...31) else {
       return nil
     }
-    func number(_ digits: Substring?) -> Int {
-      return digits.flatMap { Int($0) } ?? 0
+    var date = CellDate(year: isNegative ? -year : year, month: month, day: day)
+    guard !rest.isEmpty else {
+      return (date, nil)
     }
-    let (_, year, month, day, hour, minute, second, fraction, utc, sign, zoneHour, zoneMinute,
-         zoneSecond, identifier) = match.output
-    guard 1...12 ~= number(month), 1...31 ~= number(day), 0...23 ~= number(hour),
-          0...59 ~= number(minute), 0...60 ~= number(second) else {
+    guard skip("T"), let hour = twoDigits(0...23), skip(":"), let minute = twoDigits(0...59) else {
       return nil
     }
-    self.init(year: number(year), month: number(month), day: number(day))
-    guard hour != nil else {
-      return
+    var time = Time(hour: hour, minute: minute)
+    if skip(":") {
+      guard let second = twoDigits(0...60) else {
+        return nil
+      }
+      time.second = second
+      if skip(".") {
+        guard let fraction = digits(1...9) else {
+          return nil
+        }
+        time.nanosecond = (fraction.count..<9).reduce(fraction.number) { number, _ in number * 10 }
+      }
     }
-    let nanosecond = fraction.map { $0 + String(repeating: "0", count: 9 - $0.count) }
-    self.time = Time(hour: number(hour), minute: number(minute), second: number(second),
-                     nanosecond: number(nanosecond.map { Substring($0) }))
-    if utc != nil {
-      self.zone = Zone(offset: 0)
-    } else if let sign {
-      let offset = number(zoneHour) * 3600 + number(zoneMinute) * 60 + number(zoneSecond)
-      self.zone = Zone(offset: sign == "-" ? -offset : offset,
-                       identifier: identifier.map { String($0) })
+    date.time = time
+    if rest.isEmpty {
+      return (date, nil)
+    } else if skip("Z") {
+      date.zone = Zone(offset: 0)
+      return rest.isEmpty ? (date, nil) : nil
     }
+    let isWest = skip("-")
+    guard isWest || skip("+"), let hours = twoDigits(), skip(":"), let minutes = twoDigits() else {
+      return nil
+    }
+    var offset = hours * 3600 + minutes * 60
+    if skip(":") {
+      guard let seconds = twoDigits() else {
+        return nil
+      }
+      offset += seconds
+    }
+    date.zone = Zone(offset: isWest ? -offset : offset)
+    if rest.isEmpty {
+      return (date, nil)
+    }
+    let brackets = [UInt8(ascii: "["), UInt8(ascii: "]")]
+    guard skip("["), rest.count > 1, rest.last == brackets[1],
+          !rest.dropLast().contains(where: { brackets.contains($0) }) else {
+      return nil
+    }
+    return (date, text.distance(from: text.startIndex, to: rest.startIndex))
+  }
+}
+
+// MARK: - Calendar
+
+nonisolated extension Calendar {
+
+  private static let sharedGregorian = Calendar(identifier: .gregorian)
+
+  /// The calendar of all dates in workbooks, in the time zone of the device. This is the only
+  /// place that creates it. The zone can change while the app runs, so it is set for each use;
+  /// this takes less time than a calendar that follows the zone itself.
+  static var gregorian: Calendar {
+    return Calendar.gregorian(in: .current)
+  }
+
+  static func gregorian(in timeZone: TimeZone) -> Calendar {
+    var calendar = Calendar.sharedGregorian
+    calendar.timeZone = timeZone
+    return calendar
   }
 }
