@@ -1172,7 +1172,7 @@ database. There is no second copy. There is a [mockup](https://claude.ai/artifac
 | Source | Values | Rows | Columns |
 | --- | --- | --- | --- |
 | Region of the sheet | Editable, except for formulas | Add, delete | Rename |
-| CSV, TSV | Editable | Add, delete | Rename, insert, delete |
+| CSV, TSV | Editable | Add, delete | Insert, delete |
 | JSON | Editable, except for lists and objects | Add, delete | No |
 | SQLite table | Editable | Add, delete | No |
 | YAML, SQLite view, SQLite query, program | No | No | No |
@@ -1211,13 +1211,25 @@ YAML files stay read only, since writing them could lose comments and layout.
   does not fit is shown as it is in the source, with an orange background. Until now, it is missing.
 - **Widths.** The user drags the border of a column, or double-clicks it to fit the content. Widths
   are saved with the table. Columns without one fit their first rows.
-- **Columns.** A click on a name opens a menu with the type, and with renaming, inserting and deleting
-  where the source allows it.
+- **Columns.** A click on a name opens a menu for changing the type, renaming the column, and removing
+  it from the table. For CSV and TSV, it can also insert a column into the file or delete one from it.
 - **Rows.** The last line is for a new row. Below the table are buttons for adding and deleting rows,
   the number of rows, and a filter for those that are not valid. If a table cannot be edited, the
   reason is there.
 - **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste.
 - **iPhone and iPad** have the same view in the panel Tables.
+
+**Columns of files and databases**
+
+- **Mapping.** For each column of the table, the inspector shows the name, the type, and the column of
+  the source from which it gets its values. All three can be changed.
+- **Names.** A column can have another name in the table than in the source. Renaming it changes the
+  definition, the row invariant and formulas, but not the source.
+- **Choosing columns.** "Add Column" offers the columns of the source that the table does not use.
+  Removing a column from the table does not delete it from the source. Dragging changes the order.
+- **Missing columns.** If the source no longer has a column, for example after the file was replaced,
+  the inspector marks it, and the user chooses another one. The name and the type stay.
+- **Files without names** in the first row have the columns 1, 2 and so on.
 
 **Editing files**
 
@@ -1226,7 +1238,10 @@ YAML files stay read only, since writing them could lose comments and layout.
 - **Values that do not fit** the type of their column are refused while typing, with an explanation.
   Values that the row invariant rejects are accepted, and the row is marked.
 - **Other users of the file**, such as other tables, formulas and the text editor, follow at once, even
-  if tables are only refreshed on request. Programs cannot change a locked file, but the user can.
+  if tables are only refreshed on request.
+- **Locked files**, including databases, cannot be edited in a table. The table view says so. The text
+  editor follows the same rule, in contrast to today. The user can unlock the file, and can still
+  rename, move, replace and delete it.
 - **Undo.** Each edit is one undo step. Today, undo keeps the whole file for each step. For edits of
   tables, it keeps only the parts that differ.
 
@@ -1246,8 +1261,8 @@ YAML files stay read only, since writing them could lose comments and layout.
 - **Live files.** If a program uses the database through `live-asset-path`, edits go to this file.
 - **Not in the app:** changing the schema. Programs can do this.
 
-**Format.** A column gets an optional width, a region the information that it has no row with names,
-and a parameter of a query can be a formula.
+**Format.** A column gets an optional width and the name of its source column if it differs, a
+region the information that it has no row with names, and a parameter of a query can be a formula.
 
 **Steps.** Each one is a pull request:
 
