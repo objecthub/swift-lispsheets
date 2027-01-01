@@ -426,6 +426,10 @@ final class WorkbookModel {
   /// The reason why the interpreter could not be started
   private(set) var loadError: String? = nil
 
+  /// Table invariants that the user has asked for. The first one may be running.
+  private var checks: [TableCheck] = []
+  @ObservationIgnored private var isRunningCheck = false
+
   /// What is being evaluated
   private(set) var activity: Activity = .idle
 
@@ -3389,6 +3393,36 @@ final class WorkbookModel {
     }
   }
 
+  /// Checks the table invariant of a table if it is only checked on request. Returns when the check
+  /// waits for the engine or has started. Its result is not part of the document.
+  func checkTable(_ id: TableID) async throws {
+    guard self.isTrusted else {
+      throw ModelError.notTrusted
+    }
+    guard !self.isChecking(id) else {
+      return
+    }
+    try await self.whenFree {
+      if !self.isChecking(id) {
+        self.checks.append(TableCheck(table: id))
+      }
+    }
+  }
+
+  /// Stops the check of a table, or removes it if it has not started.
+  func stopCheck(ofTable id: TableID) {
+    if self.isRunningCheck && self.checks.first?.table == id {
+      self.stop()
+    } else {
+      self.checks.removeAll { $0.table == id }
+    }
+  }
+
+  /// Does the check of a table run, or wait for the engine?
+  func isChecking(_ id: TableID) -> Bool {
+    return self.checks.contains { $0.table == id }
+  }
+
   func setTableRefresh(_ refresh: WorkbookSettings.TableRefresh) {
     if refresh != self.workbook.settings.tableRefresh {
       self.change("Change Table Refresh") { workbook in
@@ -3675,6 +3709,7 @@ final class WorkbookModel {
       return
     }
     self.isStopping = true
+    self.checks = []
     job.cancel()
   }
 
@@ -4034,6 +4069,9 @@ final class WorkbookModel {
       self.needsRecalculation = false
       self.startRecalculation()
     }
+    while self.activity == .idle && !self.checks.isEmpty {
+      self.startCheck()
+    }
     if self.activity == .idle {
       if self.findsProblems {
         self.updateProblems()
@@ -4229,6 +4267,7 @@ final class WorkbookModel {
     self.assets.live.endAll()
     self.console = console
     self.stopped = [:]
+    self.checks = []
     self.unpopulated = []
     self.commands = []
     self.handlerAreas = []
@@ -4522,6 +4561,35 @@ final class WorkbookModel {
     })
   }
 
+  /// Starts the first one of `checks`, or removes it if it is not possible any more.
+  private func startCheck() {
+    let check = self.checks[0]
+    guard let engine = self.engine, self.isTrusted,
+          let table = engine.sheets.lazy.flatMap(\.tables).first(where: {
+            $0.definition.id == check.table
+          }), table.definition.requestedTableInvariant != nil,
+          check.version.map({ $0 == TableCheck.Version(table) }) ?? true else {
+      self.checks.removeFirst()
+      return
+    }
+    self.isRunningCheck = true
+    self.start(.calculating, work: { job in
+      engine.loader.check(table, job)
+      _ = engine.loader.takeInterrupted()
+    }, update: { _ in }, completion: { model in
+      model.isRunningCheck = false
+      if model.isInterrupted && !model.isStopping && table.invariantResult == nil,
+         model.checks.first?.table == check.table {
+        // It starts again unless the change also affects the table
+        model.checks[0].version = table.isPending ? nil : TableCheck.Version(table)
+      } else {
+        model.checks.removeAll { $0.table == check.table }
+      }
+      model.refresh()
+      model.needsRecalculation = true
+    })
+  }
+
   /// Starts a job. While it runs, `update` is called regularly to show its progress, and once
   /// more before `completion`.
   private func start(_ activity: Activity,
@@ -4572,6 +4640,27 @@ final class WorkbookModel {
       self.log.append(.output, unread)
     }
   }
+}
+
+///
+/// A table invariant that the user wants to check
+///
+private struct TableCheck {
+
+  /// The rows with which a check has started
+  struct Version: Equatable {
+    let table: ObjectIdentifier
+    let loadCount: Int
+
+    init(_ table: EngineTable) {
+      self.table = ObjectIdentifier(table)
+      self.loadCount = table.loadCount
+    }
+  }
+
+  let table: TableID
+  /// Set if the check was interrupted. Then, it only starts again with the same rows.
+  var version: Version? = nil
 }
 
 ///

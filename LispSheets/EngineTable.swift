@@ -38,8 +38,21 @@ nonisolated final class EngineTable {
   /// The error of the row invariant, if it has failed for a row
   fileprivate(set) var invariantError: String? = nil
 
-  /// What the table invariant has returned; nil if there is none
+  /// What the table invariant has returned; nil if there is none, or if it was not checked
   fileprivate(set) var invariantResult: TableInvariantResult? = nil
+
+  /// The rows without the result of a table invariant that the user has asked for; nil if there is
+  /// no such result
+  private var unchecked: TableContent? = nil
+
+  /// What this table invariant has read, except for the table
+  private var checkDependencies: [CSDependency] = []
+
+  /// Has the user asked for the table invariant before?
+  private(set) var hasBeenChecked = false
+
+  /// How often the table was loaded
+  fileprivate(set) var loadCount = 0
 
   /// Were the invariants not checked because the workbook is not trusted?
   fileprivate(set) var isUnchecked = false
@@ -70,7 +83,7 @@ nonisolated final class EngineTable {
 
   /// Does loading the table run code of the workbook, or read cells?
   var dependsOnWorkbook: Bool {
-    return self.definition.source.asset == nil || self.definition.hasActiveInvariants
+    return self.definition.source.asset == nil || self.definition.hasAutomaticInvariants
   }
 
   /// Has to be called when something changed that the table was loaded from.
@@ -79,8 +92,46 @@ nonisolated final class EngineTable {
     self.dependencies = []
     self.invariantError = nil
     self.invariantResult = nil
+    self.unchecked = nil
+    self.checkDependencies = []
     self.isUnchecked = false
     self.isOutdated = false
+  }
+
+  // MARK: - Checks on request
+
+  /// Sets the result of a table invariant that the user has asked for.
+  fileprivate func setCheck(_ result: TableInvariantResult,
+                            _ content: TableContent,
+                            _ dependencies: [CSDependency]) {
+    var checked = content
+    if case .violated(let rows) = result {
+      checked.invalidate(rows)
+    }
+    self.invariantResult = result
+    self.unchecked = content
+    self.checkDependencies = dependencies
+    self.hasBeenChecked = true
+    self.state = .loaded(checked, DataFrame(checked))
+  }
+
+  /// Removes the result of a table invariant that the user has asked for. The table stays loaded.
+  /// Returns false if there is none.
+  @discardableResult
+  func discardCheck() -> Bool {
+    guard let content = self.unchecked else {
+      return false
+    }
+    self.invariantResult = nil
+    self.unchecked = nil
+    self.checkDependencies = []
+    self.state = .loaded(content, DataFrame(content))
+    return true
+  }
+
+  /// Did something change that this table invariant has read?
+  func isCheckAffected(by changes: EngineChanges) -> Bool {
+    return self.checkDependencies.contains { changes.affect($0) }
   }
 
   func markOutdated() {
@@ -109,6 +160,7 @@ nonisolated final class EngineTable {
   private func interfaceState(previous: TableState?) -> TableState {
     var state = TableState(invariantError: self.invariantError,
                            invariantResult: self.invariantResult,
+                           hasBeenChecked: self.hasBeenChecked,
                            isUnchecked: self.isUnchecked,
                            isOutdated: self.isOutdated)
     switch self.state {
@@ -149,8 +201,11 @@ nonisolated struct TableState: Hashable, Sendable {
   /// The first error of the row invariant
   var invariantError: String? = nil
 
-  /// What the table invariant has returned; nil if there is none
+  /// What the table invariant has returned; nil if there is none, or if it was not checked
   var invariantResult: TableInvariantResult? = nil
+
+  /// Has the user asked for the table invariant before?
+  var hasBeenChecked = false
 
   /// Were the invariants not checked, since the workbook is not trusted?
   var isUnchecked = false
@@ -283,7 +338,7 @@ nonisolated final class TableLoader {
   /// Loads a table for a program that may write. In contrast to a formula, it cannot be repeated,
   /// and no other code can run now.
   private func loadWithoutCode(_ table: EngineTable) throws -> DataFrame {
-    var needsCode = table.definition.hasActiveInvariants
+    var needsCode = table.definition.hasAutomaticInvariants
     switch table.definition.source {
       case .region(let area, _):
         needsCode = needsCode || table.sheet.hasPendingCells(in: area)
@@ -348,7 +403,7 @@ nonisolated final class TableLoader {
         if let invariant = table.definition.activeInvariant {
           table.invariantError = try self.check(invariant, of: table, &content, &dependencies, job)
         }
-        if let invariant = table.definition.activeTableInvariant {
+        if let invariant = table.definition.automaticTableInvariant {
           let result = try self.check(invariant, of: table, content, &dependencies, job)
           if case .violated(let rows) = result {
             content.invalidate(rows)
@@ -356,10 +411,11 @@ nonisolated final class TableLoader {
           table.invariantResult = result
         }
       } else {
-        table.isUnchecked = table.definition.hasActiveInvariants
+        table.isUnchecked = table.definition.hasAutomaticInvariants
       }
       try self.checkCancelled(job)
       table.state = .loaded(content, DataFrame(content))
+      table.loadCount += 1
     } catch let error as RuntimeError {
       table.state = .failed(error.message)
     } catch {
@@ -371,6 +427,48 @@ nonisolated final class TableLoader {
       // The tables that need this one end next
       self.interrupted = self.interrupted ?? table
     }
+  }
+
+  /// Checks a table invariant that is only checked when the user asks for it. If `job` is
+  /// cancelled, the table is loaded, but not checked.
+  ///
+  /// Everything that depends on the table is pending afterwards, since `valid?` and `table-valid?`
+  /// may have changed. This could also be what the invariant reads. So its formulas are computed
+  /// again during the check, and fail with a circular reference.
+  func check(_ table: EngineTable, _ job: EvaluationJob?) {
+    guard let invariant = table.definition.requestedTableInvariant else {
+      return
+    }
+    self.load(table, job)
+    table.discardCheck()
+    guard case .loaded = table.state else {
+      return
+    }
+    if self.workbook.invalidateDependents(of: table) {
+      // The table itself depends on the cells that read it
+      table.invalidate()
+      self.load(table, job)
+      if case .loaded(let content, _) = table.state {
+        let name = table.fullName
+        table.setCheck(.failed("circular reference: \(name) → \(name)"), content, [])
+      }
+      return
+    }
+    guard case .loaded(let content, let frame) = table.state else {
+      return
+    }
+    table.state = .loading
+    self.loading.append(table)
+    var dependencies: [CSDependency] = []
+    let result = try? self.check(invariant, of: table, content, &dependencies, job)
+    self.loading.removeLast()
+    if let result, !(job?.isCancelled ?? false) {
+      table.setCheck(result, content, dependencies)
+    } else {
+      table.state = .loaded(content, frame)
+    }
+    // Formulas that have failed during the check
+    self.workbook.invalidateDependents(of: table)
   }
 
   /// Returns the table whose loading was cancelled since the last call.

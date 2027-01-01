@@ -1087,6 +1087,7 @@ struct TableInvariant: Sendable {
 
 struct WholeTableInvariant: Sendable {
   var isOn: Bool
+  var isOnRequest: Bool            // it is not checked when the table is loaded
   var predicate: String            // e.g. table => unique-column-values(table, "Name")
   var syntax: CSSyntax
 }
@@ -1129,6 +1130,22 @@ after each change of the table and of anything else that the predicate reads.
 - **One invariant.** Since it is code, it can check several conditions. `unique-column-values`
   checks that no value appears more than once, and `merge-invariant-results` combines results. Both
   are in `(lispsheets workbook)`: see [Workbook.md](Workbook.md).
+- **Checks on request.** A table invariant can take long, e.g. if it compares all pairs of rows. So the
+  user can choose for each table that the app only checks it on request: with _Check Now_ in the
+  inspector and the table view, or _Check Table Invariant_ in the menus of its cells and in the sidebar.
+  Loading the table and editing it never run such a predicate. The check runs in the background, and
+  the user can stop it.
+  - The result stays until the table, its definition, or anything else changes that the predicate has
+    read. Then, the app discards it and removes the marks. It is not saved, and a check is no step for
+    undo.
+  - Without a result, `valid?` only covers the types and the row invariant, and `table-valid?` is false.
+    This is no error, so the sidebar shows no symbol; the inspector and the table view say that the
+    invariant is not checked.
+  - A check makes everything pending that depends on the table, before and after the predicate runs. So
+    a predicate that reads cells that depend on its table fails with a circular reference, like when
+    the table is loaded. Otherwise, the result would change these cells and so discard itself.
+  - If the user changes something else while the check runs, it starts again. If the change affects the
+    table, it ends without a result.
 - **Equality by type.** The type of a column determines which of its values are the same, e.g. dates
   that are the same point in time. Code gets this comparison as a procedure with `column-equality`. It
   and `unique-column-values` compare the same keys, so they always agree.

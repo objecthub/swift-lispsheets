@@ -1050,10 +1050,14 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     return .makeList(Exprs(try self.sheet(sheet).tableNames.map { .makeString($0) }))
   }
 
-  /// Has the table invariant of a loaded table neither failed nor found a violation?
+  /// Has the table invariant of a loaded table neither failed nor found a violation? False if it is
+  /// only checked on request and was not checked since the last change.
   private func tableInvariantSatisfied(_ sheet: Expr, _ name: Expr) throws -> Expr {
-    switch try self.table(name, of: self.sheet(sheet)).invariantResult {
-      case nil, .satisfied:
+    let table = try self.table(name, of: self.sheet(sheet))
+    switch table.invariantResult {
+      case nil:
+        return .makeBoolean(table.definition.requestedTableInvariant == nil)
+      case .satisfied:
         return .true
       case .violated, .failed:
         return .false

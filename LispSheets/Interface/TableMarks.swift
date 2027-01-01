@@ -15,6 +15,8 @@ enum TableCommand {
   case open
   /// Chooses the type of a column
   case setType(ColumnType, column: String)
+  /// Checks the table invariant
+  case check
   /// Gives the table other cells
   case resize(CellArea)
   /// Removes the table. Its cells stay.
@@ -209,6 +211,9 @@ struct TableMenu: View {
     let name: String
     /// The column of the active cell if its type can be changed
     let column: TableColumn?
+    /// Is its table invariant only checked on request?
+    let isCheckedOnRequest: Bool
+    let canCheck: Bool
   }
 
   /// Nil if the selected cells can become a table
@@ -225,6 +230,12 @@ struct TableMenu: View {
         }
         Button("Open Table") {
           self.perform(.table(table.id, .open))
+        }
+        if table.isCheckedOnRequest {
+          Button("Check Table Invariant") {
+            self.perform(.table(table.id, .check))
+          }
+          .disabled(!table.canCheck)
         }
         if self.isEditable {
           if let column = table.column {

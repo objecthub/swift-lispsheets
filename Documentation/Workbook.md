@@ -211,7 +211,7 @@ Only programs that can write can also read styles and sizes.
 | --- | --- |
 | `(table-names sheet)` | The names of the tables of a sheet |
 | `(table-schema sheet name)` | An association list with the names and types of the columns, without `valid?` |
-| `(table-valid? sheet name)` | Are all rows valid, and does the table satisfy its table invariant? |
+| `(table-valid? sheet name)` | Are all rows valid, and does the table satisfy its table invariant? It is `#f` while an invariant that is only checked on request is not checked |
 | `(table-invalid-rows sheet name)` | The numbers of the rows that are not valid, counted from 0 |
 | `(table-refresh! sheet [name])` | Loads a table, or all tables of the sheet, again when the program has ended |
 | `(unique-column-values table column [same?])` | `#t` if no value appears more than once in _column_ of _table_, a data frame. Otherwise, the numbers of all rows with such values |
@@ -268,9 +268,13 @@ table => merge-invariant-results(unique-column-values(table, "Name"), table-size
   If there are no rows, the result is `#f` if one of the results is `#f`, and otherwise `#t`. An empty
   list means the same as `#t`. So if there are rows, they replace `#f`, since they say more.
 
+If a table invariant is only checked on request, `valid?` and `table-invalid-rows` contain its result
+from the check until the next change. Programs cannot start such a check.
+
 Programs cannot create, change or delete the definitions of tables. If a program changes cells on
 which a table depends, it cannot read this table any more until it has ended, unless the table is a
-region of a sheet without invariants and without formulas that have to be computed.
+region of a sheet without formulas that have to be computed, and has no invariants or only a table
+invariant that is checked on request.
 
 ## Assets
 

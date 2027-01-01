@@ -82,6 +82,8 @@ struct SidebarView: View {
     let isOnlyUser: Bool
     /// Does it consist of cells?
     let isRegion: Bool
+    /// Is its table invariant only checked on request?
+    let isCheckedOnRequest: Bool
   }
 
   private struct FilteredView: Identifiable, Equatable {
@@ -110,7 +112,8 @@ struct SidebarView: View {
     return self.model.workbook.sheets.map { sheet in
       Sheet(id: sheet.id, name: sheet.name, tables: sheet.tables.map {
         Table(id: $0.id, name: $0.name, isOnlyUser: self.model.isOnlyUser($0),
-              isRegion: $0.source.isRegion)
+              isRegion: $0.source.isRegion,
+              isCheckedOnRequest: $0.requestedTableInvariant != nil)
       }, views: sheet.views.map {
         FilteredView(id: $0.id, name: $0.name)
       })
@@ -241,6 +244,15 @@ struct SidebarView: View {
           TableStatus(model: self.model, table: table.id)
         }
         .contextMenu {
+          if table.isCheckedOnRequest {
+            Button("Check Table Invariant") {
+              Task {
+                try? await self.model.checkTable(table.id)
+              }
+            }
+            .disabled(!self.model.isTrusted)
+            Divider()
+          }
           Group {
             Button("Rename Table") {
               self.rename(.table(table.id, sheet.id))

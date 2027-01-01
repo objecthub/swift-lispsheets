@@ -1827,6 +1827,9 @@ nonisolated struct ProtoTable: Sendable {
     /// Is it not applied?
     var off: Bool = false
 
+    /// Is it only checked when the user asks for it?
+    var onRequest: Bool = false
+
     var unknownFields = SwiftProtobuf.UnknownStorage()
 
     init() {}
@@ -4662,7 +4665,7 @@ nonisolated extension ProtoTable.Invariant: SwiftProtobuf.Message, SwiftProtobuf
 
 nonisolated extension ProtoTable.TableInvariant: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = ProtoTable.protoMessageName + ".TableInvariant"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}predicate\0\u{1}off\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}predicate\0\u{1}off\0\u{3}on_request\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4672,6 +4675,7 @@ nonisolated extension ProtoTable.TableInvariant: SwiftProtobuf.Message, SwiftPro
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularMessageField(value: &self._predicate) }()
       case 2: try { try decoder.decodeSingularBoolField(value: &self.off) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.onRequest) }()
       default: break
       }
     }
@@ -4688,12 +4692,16 @@ nonisolated extension ProtoTable.TableInvariant: SwiftProtobuf.Message, SwiftPro
     if self.off != false {
       try visitor.visitSingularBoolField(value: self.off, fieldNumber: 2)
     }
+    if self.onRequest != false {
+      try visitor.visitSingularBoolField(value: self.onRequest, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: ProtoTable.TableInvariant, rhs: ProtoTable.TableInvariant) -> Bool {
     if lhs._predicate != rhs._predicate {return false}
     if lhs.off != rhs.off {return false}
+    if lhs.onRequest != rhs.onRequest {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

@@ -382,6 +382,8 @@ message Table {
     Code predicate = 1;
     // Is it not applied?
     bool off = 2;
+    // Is it only checked when the user asks for it?
+    bool on_request = 3;
   }
 
   string id = 1;

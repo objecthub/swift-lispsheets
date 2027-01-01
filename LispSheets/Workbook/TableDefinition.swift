@@ -49,9 +49,19 @@ nonisolated struct TableDefinition: Identifiable, Hashable, Sendable {
     return self.tableInvariant.flatMap { $0.isOn && !$0.isEmpty ? $0 : nil }
   }
 
-  /// Does checking the rows run code?
-  var hasActiveInvariants: Bool {
-    return self.activeInvariant != nil || self.activeTableInvariant != nil
+  /// The table invariant if it is checked each time the table is loaded
+  var automaticTableInvariant: WholeTableInvariant? {
+    return self.activeTableInvariant.flatMap { $0.isOnRequest ? nil : $0 }
+  }
+
+  /// The table invariant if it is only checked when the user asks for it
+  var requestedTableInvariant: WholeTableInvariant? {
+    return self.activeTableInvariant.flatMap { $0.isOnRequest ? $0 : nil }
+  }
+
+  /// Does checking the rows run code when the table is loaded?
+  var hasAutomaticInvariants: Bool {
+    return self.activeInvariant != nil || self.automaticTableInvariant != nil
   }
 
   /// Returns a copy with a new identifier.
@@ -133,6 +143,8 @@ nonisolated struct TableInvariant: Hashable, Sendable {
 nonisolated struct WholeTableInvariant: Hashable, Sendable {
   /// The rest is kept while it is off.
   var isOn = true
+  /// Is it only checked when the user asks for it, rather than each time the table is loaded?
+  var isOnRequest = false
   /// It receives the table and returns true, false, or a list of the rows that violate the
   /// invariant, e.g. `table => unique-column-values(table, "Name")`.
   var predicate: String

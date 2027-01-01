@@ -571,7 +571,19 @@ struct TableFields: View {
           """)
           .font(.caption)
           .foregroundStyle(.secondary)
+        Picker("Check", selection: Binding { invariant.isOnRequest } set: {
+          self.draft.table.tableInvariant?.isOnRequest = $0
+          self.changed()
+        }) {
+          Text("Automatically").tag(false)
+          Text("On Request").tag(true)
+        }
         self.tableInvariantStatus
+        // A new table has to be added first
+        if let table = self.savedTable {
+          TableCheckStatus(model: self.model, table: table, commit: self.changed)
+            .font(.caption)
+        }
       }
     } header: {
       self.invariantHeader("Table invariant", "The whole table is passed as the argument",
@@ -584,6 +596,11 @@ struct TableFields: View {
         self.changed()
       })
     }
+  }
+
+  /// The table in the document
+  private var savedTable: TableDefinition? {
+    return self.model.workbook[sheet: self.sheet]?.tables.first { $0.id == self.draft.table.id }
   }
 
   @ViewBuilder
@@ -641,6 +658,57 @@ struct TableFields: View {
     Button("Delete", systemImage: "minus.circle", role: .destructive, action: action)
       .labelStyle(.iconOnly)
       .buttonStyle(.borderless)
+  }
+}
+
+///
+/// Tells whether a table invariant was checked that is only checked on request, and checks it.
+/// Empty for other tables.
+///
+struct TableCheckStatus: View {
+  let model: WorkbookModel
+  let table: TableDefinition
+  /// Puts what the user is editing into the document before the check
+  var commit: () -> Void = {}
+
+  var body: some View {
+    if self.table.requestedTableInvariant != nil {
+      let state = self.model.tableState(self.table.id)
+      HStack {
+        if self.model.isChecking(self.table.id) {
+          ProgressView()
+            .controlSize(.small)
+          Text("Checking the table invariant…")
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("Stop") {
+            self.model.stopCheck(ofTable: self.table.id)
+          }
+        } else {
+          Group {
+            if state.invariantResult == .satisfied {
+              Text("The table satisfies its table invariant")
+            } else if state.invariantResult != nil {
+              // The result is shown elsewhere
+              EmptyView()
+            } else if state.hasBeenChecked {
+              Text("Table invariant not checked since the last change")
+            } else {
+              Text("Table invariant not checked yet")
+            }
+          }
+          .foregroundStyle(.secondary)
+          Spacer()
+          Button("Check Now") {
+            self.commit()
+            Task {
+              try? await self.model.checkTable(self.table.id)
+            }
+          }
+          .disabled(!self.model.isTrusted)
+        }
+      }
+    }
   }
 }
 

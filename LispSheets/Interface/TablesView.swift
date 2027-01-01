@@ -256,6 +256,8 @@ struct TableContentView: View {
       if state.isUnchecked {
         self.note("Invariants are checked when you trust the workbook.")
       }
+      TableCheckStatus(model: self.model, table: self.table)
+        .font(.callout)
       if state.isOutdated {
         HStack {
           self.note("The source has changed.")

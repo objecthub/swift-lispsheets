@@ -705,6 +705,7 @@ nonisolated extension TableDefinition {
       self.tableInvariant = WholeTableInvariant(predicate: code.source,
                                                 syntax: try CSSyntax(code.syntax))
       self.tableInvariant?.isOn = !message.tableInvariant.off
+      self.tableInvariant?.isOnRequest = message.tableInvariant.onRequest
       self.tableInvariant?.unknown = UnknownFields(message.tableInvariant.withUnknownFields)
     } else {
       self.tableInvariant = nil
@@ -735,6 +736,7 @@ nonisolated extension TableDefinition {
       var invariantMessage = invariant.unknown.message(ProtoTable.TableInvariant.self)
       invariantMessage.predicate = ProtoCode(invariant.predicate, invariant.syntax)
       invariantMessage.off = !invariant.isOn
+      invariantMessage.onRequest = invariant.isOnRequest
       message.tableInvariant = invariantMessage
     }
     var source = self.unknownSource.message(ProtoTableSource.self)

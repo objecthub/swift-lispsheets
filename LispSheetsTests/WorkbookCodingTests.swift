@@ -322,6 +322,8 @@ struct WorkbookCodingTests {
     #expect(try TableDefinition(self.reread(table.message)) == table)
     table.tableInvariant?.isOn = false
     #expect(try TableDefinition(self.reread(table.message)) == table)
+    table.tableInvariant?.isOnRequest = true
+    #expect(try TableDefinition(self.reread(table.message)) == table)
     #expect(table.copy(named: "Copy").tableInvariant == table.tableInvariant)
     var message = table.message
     message.tableInvariant = try self.extended(message.tableInvariant)
