@@ -72,8 +72,9 @@ struct TableMarks: View {
     let color = TableMarks.color(self.colorScheme)
     return Canvas { context, _ in
       context.translateBy(x: -self.area.minX, y: -self.area.minY)
-      if let content, let first = table.source.firstDataRow {
-        self.drawProblems(of: content, cells, firstRow: first, frame, &context)
+      let first = table.source.firstDataRow
+      if let content, let first {
+        self.drawMisfits(of: content, cells, firstRow: first, &context)
       }
       let width: CGFloat = isActive ? 1.5 : 1
       let line = frame.insetBy(dx: width / 2, dy: width / 2)
@@ -81,6 +82,10 @@ struct TableMarks: View {
       let visible = line.intersection(self.area.insetBy(dx: -8, dy: -8))
       context.stroke(Path(visible), with: .color(color.opacity(isActive ? 1 : 0.7)),
                      lineWidth: width)
+      // The line must not cover them
+      if let content, let first {
+        self.drawInvalidRows(of: content, cells, firstRow: first, frame, &context)
+      }
     }
     .frame(width: self.area.width, height: self.area.height)
     .offset(x: self.area.minX, y: self.area.minY)
@@ -88,14 +93,20 @@ struct TableMarks: View {
     .accessibilityHidden(true)
   }
 
-  private func drawProblems(of content: TableContent,
-                            _ cells: CellArea,
-                            firstRow: Int,
-                            _ frame: CGRect,
-                            _ context: inout GraphicsContext) {
+  /// The visible rows with records
+  private func visibleRows(of content: TableContent,
+                           _ cells: CellArea,
+                           firstRow: Int) -> ClosedRange<Int>? {
     let last = min(cells.rows.upperBound, firstRow + content.rowCount - 1, self.rows.upperBound)
     let first = max(firstRow, self.rows.lowerBound)
-    guard first <= last else {
+    return first <= last ? first...last : nil
+  }
+
+  private func drawMisfits(of content: TableContent,
+                           _ cells: CellArea,
+                           firstRow: Int,
+                           _ context: inout GraphicsContext) {
+    guard let visible = self.visibleRows(of: content, cells, firstRow: firstRow) else {
       return
     }
     for (position, rows) in content.misfits {
@@ -104,12 +115,22 @@ struct TableMarks: View {
         continue
       }
       let column = cells.columns.lowerBound + index
-      for row in first...last where rows.contains(row - firstRow) {
+      for row in visible where rows.contains(row - firstRow) {
         context.fill(Path(self.geometry.frame(of: CellPosition(column: column, row: row))),
                      with: .color(.orange.opacity(0.22)))
       }
     }
-    for row in first...last where !content.valid[row - firstRow] {
+  }
+
+  private func drawInvalidRows(of content: TableContent,
+                               _ cells: CellArea,
+                               firstRow: Int,
+                               _ frame: CGRect,
+                               _ context: inout GraphicsContext) {
+    guard let visible = self.visibleRows(of: content, cells, firstRow: firstRow) else {
+      return
+    }
+    for row in visible where !content.valid[row - firstRow] {
       let cell = self.geometry.frame(of: CellPosition(column: cells.columns.lowerBound, row: row))
       context.fill(Path(CGRect(x: frame.minX, y: cell.minY, width: TableMarks.markWidth,
                                height: cell.height)), with: .color(.orange))

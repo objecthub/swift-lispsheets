@@ -52,7 +52,7 @@ struct NewTableView: View {
           LabeledContent("Cells") {
             Text(verbatim: self.table.source.area?.description ?? "")
           }
-          Toggle("First row contains names", isOn: Binding {
+          Toggle("First Row Contains Names", isOn: Binding {
             self.table.source.nameRow != nil
           } set: { hasNames in
             if let area = self.table.source.area {
