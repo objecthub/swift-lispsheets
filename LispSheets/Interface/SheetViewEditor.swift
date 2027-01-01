@@ -24,6 +24,8 @@ struct SheetViewEditor: View {
   let sheet: SheetSnapshot
   let view: SheetView
   let isEditable: Bool
+  /// Called when the user chooses cells that use the view
+  let select: (SheetID, CellArea) -> Void
   /// Called when the user starts to edit the expression, which has its own text view on macOS
   let focused: () -> Void
 
@@ -31,9 +33,20 @@ struct SheetViewEditor: View {
   @State private var name: String? = nil
   @FocusState private var isNaming: Bool
   @State private var error: String? = nil
+  /// The cells whose formulas use the view; nil until they are known
+  @State private var users: [ViewUser]? = nil
   #if os(macOS)
   @State private var editorState = CodeEditorState()
   #endif
+
+  /// What `users` depends on
+  private struct Version: Hashable {
+    let name: String
+    let states: Int
+  }
+
+  /// More entries would make the inspector slow
+  private static let maxUserCount = 200
 
   /// The view as it is now. While the user types quickly, `view` can be an older one.
   private var current: SheetView {
@@ -51,23 +64,26 @@ struct SheetViewEditor: View {
   var body: some View {
     let view = self.current
     Form {
-      Section {
-        TextField("Name", text: Binding { self.name ?? view.name } set: { self.name = $0 })
-          .focused(self.$isNaming)
-          .onSubmit {
-            self.rename()
+      Group {
+        Section {
+          TextField("Name", text: Binding { self.name ?? view.name } set: { self.name = $0 })
+            .focused(self.$isNaming)
+            .onSubmit {
+              self.rename()
+            }
+          if let error = self.error {
+            Text(verbatim: error)
+              .font(.caption)
+              .foregroundStyle(.red)
           }
-        if let error = self.error {
-          Text(verbatim: error)
-            .font(.caption)
-            .foregroundStyle(.red)
         }
+        self.filterSection(view)
+        self.invariantSection(view.rowInvariant ?? RowInvariant())
       }
-      self.filterSection(view)
-      self.invariantSection(view.rowInvariant ?? RowInvariant())
+      .disabled(!self.isEditable)
+      self.usersSection
     }
     .formStyle(.grouped)
-    .disabled(!self.isEditable)
     .onChange(of: self.isNaming) {
       if !self.isNaming {
         self.rename()
@@ -76,6 +92,21 @@ struct SheetViewEditor: View {
     .onDisappear {
       self.rename()
     }
+    .task(id: self.version(view)) {
+      // Going through all cells takes time, so this waits for a pause between changes
+      if self.users != nil {
+        try? await Task.sleep(for: .milliseconds(300))
+      }
+      if !Task.isCancelled {
+        self.users = self.model.cells(usingView: view.name, ofSheet: self.sheet.id)
+      }
+    }
+  }
+
+  private func version(_ view: SheetView) -> Version {
+    // The version alone does not update this view
+    _ = self.model.states
+    return Version(name: view.name, states: self.model.stateVersion)
   }
 
   private func rename() {
@@ -157,6 +188,41 @@ struct SheetViewEditor: View {
     Button("Remove \(title)", systemImage: "minus.circle", action: action)
       .labelStyle(.iconOnly)
       .buttonStyle(.borderless)
+  }
+
+  // MARK: - Uses
+
+  @ViewBuilder
+  private var usersSection: some View {
+    if let users = self.users, !users.isEmpty {
+      Section {
+        ForEach(users.prefix(SheetViewEditor.maxUserCount), id: \.self) { user in
+          Button {
+            self.select(user.sheet, user.area)
+          } label: {
+            Text(verbatim: self.title(of: user))
+              .lineLimit(1)
+          }
+          .buttonStyle(.borderless)
+        }
+        if users.count > SheetViewEditor.maxUserCount {
+          Text("and \(users.count - SheetViewEditor.maxUserCount) more")
+            .foregroundStyle(.secondary)
+        }
+      } header: {
+        VStack(alignment: .leading, spacing: 2) {
+          Text("Used in")
+          self.caption("Cells with formulas that use the rows of this view")
+        }
+      }
+    }
+  }
+
+  private func title(of user: ViewUser) -> String {
+    let name = user.area.columns.count == 1 && user.area.rows.count == 1 ?
+      user.area.first.description : user.area.description
+    return user.sheet == self.sheet.id ? name :
+      "\(self.model.workbook[sheet: user.sheet]?.name ?? "").\(name)"
   }
 
   // MARK: - Row invariant

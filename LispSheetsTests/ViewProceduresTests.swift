@@ -245,6 +245,54 @@ struct ViewProceduresTests {
     #expect(try self.shown(model) == [1, 3, 4])
   }
 
+  @Test func findsCellsThatUseViews() async throws {
+    let model = try await self.makeModel([
+      "A8": "Large", "E1": "=sum(filtered(C2:C6, A8))", "F1": "=E1 + 1",
+      "E3": "=length(view-rows(\"Large\")) + 1", "E4": "=length(view-rows(\"Large\")) + 2",
+      "G1": "=views()", "G2": "=length(view-rows(\"Second\"))"
+    ], other: ["B2": "=sum(filtered(Data.C2:C6, \"Large\"))"])
+    let id = self.sheet(model).id
+    func users(_ name: String) -> [String] {
+      return model.cells(usingView: name, ofSheet: id).map {
+        "\($0.sheet == id ? "" : "Other.")\($0.area)"
+      }
+    }
+    #expect(users("Large") == ["E1:E1", "E3:E4", "Other.B2:B2"])
+    // The formula used it although it does not exist
+    #expect(users("Second") == ["G2:G2"])
+    // A view that uses another one
+    var view = SheetView(name: "Second")
+    var invariant = RowInvariant()
+    invariant.isOn = true
+    invariant.columns = [.column(2)]
+    invariant.predicate = "((n) => a => (a ?? 0) > n)(length(view-rows(\"Large\")))"
+    view.rowInvariant = invariant
+    try model.addView(view, toSheet: id)
+    await model.waitUntilIdle()
+    #expect(try self.error("G2", model).isEmpty)
+    #expect(users("Large") == ["E1:E1", "E3:E4", "Other.B2:B2"])
+    // The name of the view comes from a cell
+    try await self.set("Second", at: "A8", model)
+    #expect(try self.text("E1", model) == "560")
+    #expect(users("Large") == ["E3:E4", "Other.B2:B2"])
+    #expect(users("Second") == ["E1:E1", "G2:G2"])
+    try await self.set("1", at: "E3", model)
+    try model.rename(.view(self.sheet(model).views[0].id, id), to: "Big")
+    await model.waitUntilIdle()
+    #expect(users("Large").isEmpty)
+    #expect(users("Big") == ["E4:E4", "Other.B2:B2"])
+  }
+
+  @Test func joinsCellsToAreas() throws {
+    func areas(_ names: String...) throws -> [String] {
+      return CellArea.areas(of: try names.map { try self.position($0) }).map(\.description)
+    }
+    #expect(try areas() == [])
+    #expect(try areas("B3", "B1", "B2", "B5") == ["B1:B3", "B5:B5"])
+    #expect(try areas("A1", "B1", "D1", "A2", "B2") == ["A1:B2", "D1:D1"])
+    #expect(try areas("A1", "B1", "B2", "C1") == ["A1:A1", "B1:B2", "C1:C1"])
+  }
+
   @Test func renamesViewsInFormulas() async throws {
     let model = try await self.makeModel([
       "E1": "=sum(filtered(C2:C6, \"Large\"))",

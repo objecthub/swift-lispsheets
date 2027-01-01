@@ -526,9 +526,13 @@ struct WorkbookView: View {
         case .sheet, .view, .asset, nil:
           if let sheet = self.sheet, let view = self.editedView {
             SheetViewEditor(model: self.model, sheet: sheet, view: view,
-                            isEditable: self.canChange) {
+                            isEditable: self.canChange, select: { sheet, area in
+              if self.commit() {
+                self.select(GridSelection(StyleArea(area)), ofSheet: sheet)
+              }
+            }, focused: {
               self.codeFocused()
-            }
+            })
             .id(view.id)
             .scrollContentBackground(.hidden)
           } else if let sheet = self.sheet {
@@ -1259,7 +1263,14 @@ struct WorkbookView: View {
             }
             if let view = self.editedView {
               SheetViewEditor(model: self.model, sheet: sheet, view: view,
-                              isEditable: self.canChange) {}
+                              isEditable: self.canChange, select: { sheet, area in
+                if self.commit() {
+                  self.select(GridSelection(StyleArea(area)), ofSheet: sheet)
+                  if self.isCompact {
+                    self.panel = nil
+                  }
+                }
+              }, focused: {})
                 .id(view.id)
             } else {
               FormatView(model: self.model, sheet: sheet, selection: self.selection(sheet),

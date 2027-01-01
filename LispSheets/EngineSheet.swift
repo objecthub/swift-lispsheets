@@ -692,6 +692,18 @@ nonisolated final class EngineSheet: CSSheet {
     }.map(\.description)
   }
 
+  /// Returns the views whose rows a formula has asked for.
+  private static func views(of result: CSFormulaResult) -> Set<ViewUse> {
+    var views: Set<ViewUse> = []
+    for case .cell(let sheet, let column, let row) in result.dependencies {
+      if let index = CellPosition(column: column, row: row).viewQuery,
+         let sheet = sheet as? EngineSheet, let name = sheet.viewQuery(index)?.name {
+        views.insert(ViewUse(sheet: sheet.id, name: name))
+      }
+    }
+    return views
+  }
+
   /// Returns the cells whose state may have changed since the last call.
   func takeChanges() -> Set<CellPosition> {
     let changed = self.changed
@@ -718,22 +730,26 @@ nonisolated final class EngineSheet: CSSheet {
                          image: previous?.image,
                          button: previous?.button,
                          dependencies: previous?.dependencies ?? [],
+                         views: previous?.views ?? [],
                          isPending: true)
       case .formula(let formula, .some(let result)):
         if let image = result.value.flatMap({ self.image(of: $0) }) {
-          return CellState(image: image, dependencies: EngineSheet.dependencies(of: result))
+          return CellState(image: image, dependencies: EngineSheet.dependencies(of: result),
+                           views: EngineSheet.views(of: result))
         }
         if case .object(let object) = result.value, let button = object as? ButtonObject {
           return CellState(text: String(button.title.prefix(CellState.maxLength)),
                            button: button.button,
-                           dependencies: EngineSheet.dependencies(of: result))
+                           dependencies: EngineSheet.dependencies(of: result),
+                           views: EngineSheet.views(of: result))
         }
         return CellState(text: result.value.map { self.display($0, formula.syntax) } ?? "",
                          value: result.value.flatMap { PlainValue($0) },
                          boolean: result.value.flatMap { $0.boolean },
                          result: result.value.flatMap { EngineSheet.copy(of: $0) },
                          error: result.error?.message,
-                         dependencies: EngineSheet.dependencies(of: result))
+                         dependencies: EngineSheet.dependencies(of: result),
+                         views: EngineSheet.views(of: result))
     }
   }
 
@@ -779,6 +795,22 @@ nonisolated final class EngineSheet: CSSheet {
 }
 
 ///
+/// A view that a formula uses, by the name that it asked for. There may be no such view.
+///
+nonisolated struct ViewUse: Hashable, Sendable {
+  let sheet: SheetID
+  let name: String
+}
+
+///
+/// Cells whose formulas use a view
+///
+nonisolated struct ViewUser: Hashable, Sendable {
+  let sheet: SheetID
+  let area: CellArea
+}
+
+///
 /// What the interface shows of a cell besides its style. States are copies, so they can be
 /// shown while the engine evaluates code.
 ///
@@ -817,6 +849,10 @@ nonisolated struct CellState: Hashable, Sendable {
 
   /// What the formula read, e.g. `Data.A1`
   var dependencies: [String] = []
+
+  /// The views whose rows the formula used. While `isPending` is true, these are the last known
+  /// ones.
+  var views: Set<ViewUse> = []
 
   /// Does the formula need to be computed?
   var isPending = false

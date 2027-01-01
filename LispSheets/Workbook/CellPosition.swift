@@ -108,4 +108,31 @@ nonisolated struct CellArea: Hashable, Sendable, CustomStringConvertible {
   func contains(_ pos: CellPosition) -> Bool {
     return self.columns.contains(pos.column) && self.rows.contains(pos.row)
   }
+
+  /// Returns areas that consist of `cells`, in the order of their columns. Neighbors are in the
+  /// same area if they are below each other, or if this also holds for the columns beside them.
+  static func areas(of cells: [CellPosition]) -> [CellArea] {
+    var areas: [CellArea] = []
+    for pos in cells.sorted(by: { ($0.column, $0.row) < ($1.column, $1.row) }) {
+      if let last = areas.last, last.columns.contains(pos.column),
+         last.rows.upperBound + 1 == pos.row {
+        areas[areas.count - 1].rows = last.rows.lowerBound...pos.row
+      } else {
+        areas.append(CellArea(columns: pos.column...pos.column, rows: pos.row...pos.row))
+      }
+    }
+    var merged: [CellArea] = []
+    // The last area with these rows
+    var indices: [ClosedRange<Int>: Int] = [:]
+    for area in areas {
+      if let index = indices[area.rows],
+         merged[index].columns.upperBound + 1 == area.columns.lowerBound {
+        merged[index].columns = merged[index].columns.lowerBound...area.columns.upperBound
+      } else {
+        indices[area.rows] = merged.count
+        merged.append(area)
+      }
+    }
+    return merged
+  }
 }

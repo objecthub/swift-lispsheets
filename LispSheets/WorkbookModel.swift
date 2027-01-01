@@ -885,6 +885,18 @@ final class WorkbookModel {
     return self.states[id]?[pos]
   }
 
+  /// Returns the cells whose formulas used the rows of a view when they were computed last. This goes
+  /// through all cells.
+  func cells(usingView name: String, ofSheet id: SheetID) -> [ViewUser] {
+    let view = ViewUse(sheet: id, name: name)
+    return self.workbook.sheets.flatMap { sheet in
+      let cells = (self.states[sheet.id] ?? [:]).compactMap { pos, state in
+        state.views.contains(view) ? pos : nil
+      }
+      return CellArea.areas(of: cells).map { ViewUser(sheet: sheet.id, area: $0) }
+    }
+  }
+
   /// Returns what the selected cells contain, without the rows that the active view hides.
   func summary(of selection: GridSelection, sheet id: SheetID) -> CellSummary {
     var summary = CellSummary()

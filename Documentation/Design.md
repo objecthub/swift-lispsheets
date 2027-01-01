@@ -672,6 +672,11 @@ It does not move or change any cell. There is a
   invariant, in this order. Selecting a view in the sidebar and "Edit View…" show the tab "View".
   Otherwise, the inspector keeps the tab that the user has chosen, also after a click into the
   cells. With "All Rows", there is only the button "Format".
+- **Used in.** Below the definition, the tab "View" lists the cells whose formulas use the rows of
+  the view with `filtered` or `view-rows`, in all sheets. Neighbors are one entry, e.g. `E2:E36`.
+  Choosing an entry selects the cells. Since this is what the formulas have read when they were
+  computed, it includes names that come from a cell. Cells that only depend on these, and programs,
+  are not listed. Without any entry, there is no such section.
 - **Hidden columns and rows** belong to the view. A new view starts with those that are hidden at
   this time, in the sheet or in the active view. From then on, hiding and unhiding only affects the
   active view, or without one the sheet. All of them follow when columns or rows are inserted, moved
