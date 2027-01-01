@@ -69,10 +69,10 @@ This one, written in Scheme, adds a command to the menu Commands:
 - **Tables** get their rows from CSV, TSV, JSON, YAML and SQLite files, from SQL queries, from an
   area of a sheet or from a program. Their columns have types, and a predicate can define which rows
   are valid. Formulas and programs use them as data frames. A table from a file is made in the
-  context menu of the file in the assets, or by importing a file.
+  context menu of the file in the assets, or by importing a file. Tables from CSV, TSV and JSON files
+  and from an area can be edited.
 - **Assets** are files that are stored in the workbook, in folders if needed. Formulas, tables and
-  programs can use them, and programs can write them. The user can lock them against changes by
-  programs.
+  programs can use them, and programs can write them. The user can lock them against changes.
 
 ### Documents and the app
 
@@ -83,8 +83,8 @@ This one, written in Scheme, adds a command to the menu Commands:
 - **On iOS and iPadOS**, the app shows the sheets, with panels for programs, tables, assets and
   formats.
 
-The app does not support charts, conditional formats, or editing the records of CSV and SQLite
-tables yet. Programs can make drawings, though, which cells show.
+The app does not support charts, conditional formats, or editing the records of SQLite tables
+yet. Programs can make drawings, though, which cells show.
 
 ## Documentation
 
