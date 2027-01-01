@@ -150,15 +150,19 @@ private struct TableFooter: View {
       }
       HStack(spacing: 12) {
         if obstacle == nil {
-          Button("Add Row", systemImage: "plus") {
+          Button {
             self.state.addRow()
+          } label: {
+            self.symbol("plus", "Add Row")
           }
           .disabled(addition != nil)
           .help(addition ?? "")
-          Button("Delete Row", systemImage: "minus") {
+          Button {
             Task {
               await self.state.deleteRows()
             }
+          } label: {
+            self.symbol("minus", "Delete Row")
           }
           .disabled(self.state.selectedRows.isEmpty)
         }
@@ -185,6 +189,12 @@ private struct TableFooter: View {
       .lineLimit(1)
     }
     .font(.callout)
+  }
+
+  /// The symbols of both buttons have the same size.
+  private func symbol(_ name: String, _ title: LocalizedStringKey) -> some View {
+    Label(title, systemImage: name)
+      .frame(width: 14, height: 14)
   }
 
   #if os(iOS)
@@ -398,6 +408,12 @@ struct TableGrid: View {
     }
   }
 
+  private var columnLine: some View {
+    Rectangle()
+      .fill(.separator)
+      .frame(width: 1)
+  }
+
   // MARK: - Header
 
   private func header(_ geometry: GridGeometry, _ columns: [Int]) -> some View {
@@ -410,7 +426,7 @@ struct TableGrid: View {
         self.columnMenu(index)
           .frame(width: width, height: TableGrid.headerHeight)
           .overlay(alignment: .trailing) {
-            Divider()
+            self.columnLine
           }
           .offset(x: x)
         self.resizeHandle(index, width)
@@ -458,7 +474,9 @@ struct TableGrid: View {
         .disabled(!self.state.isEditable || self.content.columns.count < 2)
       }
     } label: {
-      VStack(alignment: column.type.isNumber ? .trailing : .leading, spacing: 1) {
+      let alignment: HorizontalAlignment = column.type.isNumber ? .trailing :
+        column.type == .boolean ? .center : .leading
+      VStack(alignment: alignment, spacing: 1) {
         Text(verbatim: column.name)
           .font(.callout.weight(.semibold))
         Text(column.type.title)
@@ -468,7 +486,7 @@ struct TableGrid: View {
       .lineLimit(1)
       .padding(.horizontal, 6)
       .frame(maxWidth: .infinity, maxHeight: .infinity,
-             alignment: column.type.isNumber ? .trailing : .leading)
+             alignment: Alignment(horizontal: alignment, vertical: .center))
       .contentShape(Rectangle())
     }
     .menuStyle(.button)
@@ -564,7 +582,7 @@ struct TableGrid: View {
     .frame(maxHeight: .infinity, alignment: .topLeading)
     .clipped()
     .overlay(alignment: .trailing) {
-      Divider()
+      self.columnLine
     }
   }
 
@@ -620,6 +638,14 @@ struct TableGrid: View {
         }
         .offset(y: geometry.rows.offset(of: line))
       }
+      ForEach(frames, id: \.index) { column in
+        self.columnLine
+          .frame(height: CGFloat(lines.count) * TableGrid.rowHeight)
+          .offset(x: column.x + column.width - 1,
+                  y: geometry.rows.offset(of: lines.first ?? 0))
+      }
+      .allowsHitTesting(false)
+      .accessibilityHidden(true)
       if self.state.lineCount > 0 {
         self.selectionFrame(geometry)
       }
@@ -900,9 +926,6 @@ private struct TableGridRow: View, Equatable {
         self.value(self.values[position], self.types[position],
                    isMisfit: self.misfits.contains(column.index))
           .frame(width: column.width, height: TableGrid.rowHeight)
-          .overlay(alignment: .trailing) {
-            Divider()
-          }
           .offset(x: column.x)
       }
     }
@@ -928,15 +951,18 @@ private struct TableGridRow: View, Equatable {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     } else {
       let isNumber = type.isNumber && !isMisfit
-      Text(verbatim: TableGridRow.text(value))
+      let text = Text(verbatim: TableGridRow.text(value))
         .font(.callout)
         .lineLimit(1)
         .padding(.horizontal, 6)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: isNumber ? .trailing : .leading)
-        .background(isMisfit ? Color.orange.opacity(0.35) : .clear)
-        .help(isMisfit ? Text("""
-          Not a value of type \(Text(type.title)). Formulas see a missing value.
-          """) : Text(verbatim: ""))
+      if isMisfit {
+        text
+          .background(Color.orange.opacity(0.35))
+          .help(Text("Not a value of type \(Text(type.title)). Formulas see a missing value."))
+      } else {
+        text
+      }
     }
   }
 }

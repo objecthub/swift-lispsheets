@@ -166,6 +166,26 @@ struct CellValueTests {
     #expect(try self.object(different[0]) != self.object(different[1]))
   }
 
+  private func typed(_ input: String) throws -> CellValue {
+    guard case .value(let value, _) = try #require(try CellContent(input: input)) else {
+      throw CancellationError()
+    }
+    return value
+  }
+
+  @Test func simpleValuesAreEqualIfTheirEncodingIs() throws {
+    let inputs = ["1.5", "-1.5", "0.0", "-0.0", "1", "1.0", "true", "false", "text", "2026-01-02",
+                  "2026-01-03", "2026-01-02T08:30:00", "2026-01-02T08:30:01",
+                  "2026-01-02T08:30:00Z", "2026-01-02T08:30:00+01:00", "1/2", "@sym"]
+    for left in inputs {
+      for right in inputs {
+        let (first, second) = (try self.typed(left), try self.typed(right))
+        #expect((first == second) == (first.encoded == second.encoded), "\(left) and \(right)")
+      }
+    }
+    #expect(try CellValue(copying: .flonum(.nan)) == CellValue(copying: .flonum(.nan)))
+  }
+
   @Test func equalValuesHaveTheSameStructure() throws {
     let one = Expr.vector(self.vector(.makeNumber(1)))
     let other = Expr.vector(self.vector(.makeNumber(1)))

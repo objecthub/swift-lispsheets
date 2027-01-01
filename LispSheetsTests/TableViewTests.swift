@@ -391,4 +391,119 @@ struct TableViewTests {
     #expect(editor.obstacle == "Tables from CSV files cannot be edited in this version.")
     #expect(throws: TableEditingError.self) { try editor.set([:]) }
   }
+
+  // MARK: - Grid
+
+  private func grid(_ model: WorkbookModel) -> TableGridState {
+    return TableGridState(model: model, table: self.table(model).id,
+                          sheet: model.workbook.sheets[0].id, isEditable: true)
+  }
+
+  private func select(_ grid: TableGridState, _ column: Int, _ row: Int) {
+    grid.select(GridSelection(CellPosition(column: column, row: row)))
+  }
+
+  @Test func typesInTheGrid() async throws {
+    let model = try await self.makeRegion()
+    let grid = self.grid(model)
+    #expect(grid.recordCount == 4 && grid.hasNewRow && grid.lineCount == 5)
+    self.select(grid, 1, 0)
+    grid.edit("9")
+    try await self.step(model) { grid.commitAndMove(1, 0, wraps: true) }
+    #expect(try self.input("B2", model) == "9")
+    #expect(grid.text == nil && grid.selection.active == CellPosition(column: 2, row: 0))
+    // A cell with a formula cannot be opened
+    grid.edit()
+    #expect(grid.text == nil && grid.message?.contains("C2") ?? false)
+    grid.moveByTab(forward: true)
+    #expect(grid.selection.active == CellPosition(column: 0, row: 1) && grid.message == nil)
+    // What is not possible stays in the field
+    grid.edit("=1")
+    #expect(!grid.commit() && grid.text == "=1" && grid.message != nil)
+    grid.cancel()
+    #expect(grid.text == nil && grid.message == nil)
+    // Without a change, there is no undo step
+    let old = model.workbook
+    grid.edit()
+    #expect(grid.text == "Book" && grid.commit() && model.workbook == old)
+  }
+
+  @Test func addsAndDeletesRowsInTheGrid() async throws {
+    let model = try await self.makeRegion(["A1": "a", "B1": "b", "A2": "x", "B2": "1"], "A1:B2")
+    let grid = self.grid(model)
+    grid.addRow()
+    #expect(grid.text == "" && grid.selection.active == CellPosition(column: 0, row: 1))
+    grid.type("y")
+    try await self.step(model) { grid.commitAndMove(1, 0, wraps: true) }
+    #expect(grid.recordCount == 2 && grid.selection.active == CellPosition(column: 1, row: 1))
+    grid.select(GridSelection(CellPosition(column: 0, row: 0), .rows))
+    self.undoManager.beginUndoGrouping()
+    await grid.deleteRows()
+    self.undoManager.endUndoGrouping()
+    await model.waitUntilIdle()
+    #expect(grid.message == nil && grid.recordCount == 1)
+    #expect(try self.columns(model)[0] == "a: y")
+  }
+
+  @Test func pastesIntoTheGrid() async throws {
+    let model = try await self.makeRegion(["A1": "a", "B1": "b", "A2": "x", "B2": "1"], "A1:B2")
+    let grid = self.grid(model)
+    self.select(grid, 0, 0)
+    try await self.step(model) {
+      grid.paste([[.typed("p"), .typed("2")], [.typed("q"), .typed("3")]])
+    }
+    #expect(grid.message == nil)
+    #expect(try self.columns(model) == ["a: p q", "b: 2 3"])
+    #expect(self.table(model).source.area?.description == "A1:B3")
+    // Nothing is cut off
+    let old = model.workbook
+    self.select(grid, 1, 0)
+    grid.paste([[.typed("p"), .typed("2")]])
+    #expect(grid.message != nil && model.workbook == old)
+    // A single value fills the selection
+    grid.select(GridSelection(CellPosition(column: 1, row: 0))
+      .extended(to: CellPosition(column: 1, row: 1)))
+    try await self.step(model) { grid.paste([[.typed("7")]]) }
+    #expect(try self.columns(model)[1] == "b: 7 7")
+    // Copied values keep their types
+    grid.select(GridSelection(CellPosition(column: 0, row: 1), .rows))
+    let clip = try #require(grid.clip())
+    #expect(TableGridState.inputs(of: clip) == [[.value(CellValue("q")), .value(CellValue(7))]])
+    try await self.step(model) { grid.clear() }
+    #expect(try self.input("A3", model) == nil && self.input("B3", model) == nil)
+  }
+
+  @Test func showsInvalidRowsOnly() async throws {
+    let model = try await self.makeRegion(
+      ["A1": "a", "A2": "1", "A3": "x", "A4": "3", "A5": "y"], "A1:A5",
+      columns: [TableColumn("a", .integer)])
+    let grid = self.grid(model)
+    grid.showInvalidRows(true)
+    #expect(grid.recordCount == 2 && grid.row(at: 1) == 3 && !grid.hasNewRow)
+    grid.edit("2")
+    try await self.step(model) { _ = grid.commit() }
+    #expect(try self.input("A3", model) == "2")
+    // The row stays until the filter changes
+    #expect(grid.recordCount == 2)
+    self.undoManager.beginUndoGrouping()
+    await grid.deleteRows()
+    self.undoManager.endUndoGrouping()
+    await model.waitUntilIdle()
+    #expect(grid.recordCount == 1 && grid.row(at: 0) == 2)
+    #expect(try self.content(model).original(row: 2, column: 0) == .string("y"))
+  }
+
+  @Test func togglesBooleans() async throws {
+    let model = try await self.makeRegion(["A1": "a", "A2": "true", "B1": "b", "B2": "1", "B3": "2"],
+                                          "A1:B3", columns: [TableColumn("a", .boolean),
+                                                             TableColumn("b", .integer)])
+    let grid = self.grid(model)
+    try await self.step(model) { #expect(grid.toggleByKey()) }
+    #expect(try self.input("A2", model) == "false")
+    self.select(grid, 0, 1)
+    try await self.step(model) { #expect(grid.toggleByKey()) }
+    #expect(try self.input("A3", model) == "true")
+    self.select(grid, 1, 1)
+    #expect(!grid.toggleByKey())
+  }
 }
