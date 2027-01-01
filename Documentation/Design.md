@@ -1162,6 +1162,103 @@ or be computed, so there is not always a record to change. Views are treated lik
 Further sources, such as a web address, can be added to `TableSource` later. An older app keeps a
 source it does not know, and shows the table as unavailable.
 
+### Working with tables
+
+*This section is a proposal. None of it is implemented.*
+
+Every table is edited where its rows are stored: in the cells of the sheet, in the file, or in the
+database. There is no second copy. There is a [mockup](https://claude.ai/artifact/DNNE3WRHDeDthm1UCUgfmk).
+
+| Source | Values | Rows | Columns |
+| --- | --- | --- | --- |
+| Region of the sheet | Editable, except for formulas | Add, delete | Rename |
+| CSV, TSV | Editable | Add, delete | Rename, insert, delete |
+| JSON | Editable, except for lists and objects | Add, delete | No |
+| SQLite table | Editable | Add, delete | No |
+| YAML, SQLite view, SQLite query, program | No | No | No |
+
+The type of a column belongs to the definition of the table, so it can be changed for every source.
+YAML files stay read only, since writing them could lose comments and layout.
+
+**Tables in a sheet**
+
+- **Creating.** "New Table from Selection…" is in the context menu of the cells if several are
+  selected, and in the menu Insert. A small dialog asks for the name and whether the first row
+  contains the names of the columns, and shows the columns with the types that it has found. Without
+  such a row, the columns are called `column1`, `column2` and so on, and get other names in the
+  inspector. The cells do not change.
+- **Outline.** A thin line in a muted color surrounds each table. If the active cell is in the table,
+  a tag with its name is above it, and a handle at the lower right corner changes its area. A click on
+  the tag selects the table. A value that does not fit the type of its column has an orange
+  background, and rows that are not valid have a mark at the outline. Nothing else of the sheet looks
+  different, and the outline is not printed or copied.
+- **Inspector.** If the active cell is in a table, the toolbar offers "Table" beside "Format", like
+  "View" for an active view. The tab has the definition of the table. The context menu of a cell in a
+  table can open the table, change the type of the column, and remove the table. The cells stay.
+- **Growing.** A value that the user types or pastes into the empty row directly below a table extends
+  the table by this row, in the same undo step. Formulas do not, so a row with totals can follow. A
+  column is added with the handle, or by inserting one inside the table.
+- **Names of columns.** If the user changes the cell with the name of a column, the column gets the
+  new name in the definition and the row invariant, and in formulas that mention it after the table,
+  such as `Data.Sales.amount`. The app shows where else the old name appears.
+- **No overlap.** Two new tables cannot share cells. Workbooks that already have such tables still
+  work.
+
+**Table view**
+
+- **Look.** The table view looks like a sheet: the names and types of the columns stay at the top, the
+  numbers of the rows at the left, numbers are on the right, and booleans are checkboxes. A value that
+  does not fit is shown as it is in the source, with an orange background. Until now, it is missing.
+- **Widths.** The user drags the border of a column, or double-clicks it to fit the content. Widths
+  are saved with the table. Columns without one fit their first rows.
+- **Columns.** A click on a name opens a menu with the type, and with renaming, inserting and deleting
+  where the source allows it.
+- **Rows.** The last line is for a new row. Below the table are buttons for adding and deleting rows,
+  the number of rows, and a filter for those that are not valid. If a table cannot be edited, the
+  reason is there.
+- **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste.
+- **iPhone and iPad** have the same view in the panel Tables.
+
+**Editing files**
+
+- **Only what changes is written.** The app replaces the changed field in the text. All other
+  characters stay, including quotes, line ends, and columns that the table does not declare.
+- **Values that do not fit** the type of their column are refused while typing, with an explanation.
+  Values that the row invariant rejects are accepted, and the row is marked.
+- **Other users of the file**, such as other tables, formulas and the text editor, follow at once, even
+  if tables are only refreshed on request. Programs cannot change a locked file, but the user can.
+- **Undo.** Each edit is one undo step. Today, undo keeps the whole file for each step. For edits of
+  tables, it keeps only the parts that differ.
+
+**Databases**
+
+- **Choosing tables.** "New Table from Database…" lists the tables and views of a database in the
+  assets, or of a new file. For the selected one, it shows the columns with their types and
+  constraints, and the first rows. The user can add several tables at once. The inspector of the
+  database asset has the same list, and the one of a table shows its schema.
+- **Queries.** The same dialog takes an SQL query and shows its first rows. There is one field for each
+  parameter. It takes a value or a formula, such as `=B1`, so the rows follow the cells. Such a query
+  is only run in a trusted workbook.
+- **Editing.** The app finds a record by its `rowid`, or by its primary key if the table has none. Each
+  edit is one transaction. A new record is written when the user leaves its row, since its columns may
+  depend on each other. If the database rejects an edit, the error is shown and nothing changes.
+  Triggers and cascades of the database run as usual, and undo also takes back what they have changed.
+- **Live files.** If a program uses the database through `live-asset-path`, edits go to this file.
+- **Not in the app:** changing the schema. Programs can do this.
+
+**Format.** A column gets an optional width, a region the information that it has no row with names,
+and a parameter of a query can be a formula.
+
+**Steps.** Each one is a pull request:
+
+1. Tables in a sheet: creating, outline, inspector, growing, renaming columns
+2. The new table view with column widths, and editing tables that are regions
+3. Editing CSV, TSV and JSON files
+4. Databases: choosing tables, parameters with formulas, editing records
+
+Not part of this: procedures with which programs change the rows of a table, sheet views for tables,
+and sorting in the table view.
+
 ### Assets
 
 Assets are files that are stored in the workbook bundle, in its folder assets, with subfolders if
