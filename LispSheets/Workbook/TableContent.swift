@@ -401,16 +401,15 @@ nonisolated enum TableValue: Hashable, Sendable {
       case .string(let string):
         return string
       case .date(let date):
-        let calendar = Calendar(identifier: .gregorian)
-        let parts = calendar.dateComponents([.year, .month, .day, .hour, .minute, .second],
-                                            from: date)
-        let day = String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0,
-                         parts.day ?? 0)
-        guard parts.hour != 0 || parts.minute != 0 || parts.second != 0 else {
-          return day
+        let parts = Calendar.gregorian.dateComponents(
+          [.year, .month, .day, .hour, .minute, .second], from: date)
+        guard var cellDate = CellDate(parts) else {
+          return ""
         }
-        return day + String(format: " %02d:%02d:%02d", parts.hour ?? 0, parts.minute ?? 0,
-                            parts.second ?? 0)
+        if cellDate.time == CellDate.Time(hour: 0, minute: 0) {
+          cellDate.time = nil
+        }
+        return cellDate.text.replacing("T", with: " ")
       case .data(let data):
         return "\(data.count) bytes"
       case .array(let values):
@@ -436,7 +435,7 @@ nonisolated extension Date {
       text.replaceSubrange(space...space, with: "T")
     }
     guard let cellDate = CellDate(text: text), cellDate.exists,
-          let date = Calendar(identifier: .gregorian).date(from: cellDate.components) else {
+          let date = Calendar.gregorian.date(from: cellDate.components) else {
       return nil
     }
     self = date

@@ -26,7 +26,7 @@ nonisolated struct FillNames: Sendable {
   let lists: [[String]]
 
   init(_ locale: Locale) {
-    var calendar = Calendar(identifier: .gregorian)
+    var calendar = Calendar.gregorian
     calendar.locale = locale
     // In some languages, a name has another form if it is not part of a date
     self.lists = [calendar.standaloneWeekdaySymbols, calendar.weekdaySymbols,
@@ -211,11 +211,7 @@ nonisolated struct FillSeries {
 
   // MARK: - Dates
 
-  private static let calendar: Calendar = {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .gmt
-    return calendar
-  }()
+  private static let calendar = Calendar.gregorian(in: .gmt)
 
   private static let years = 1...99_999
 

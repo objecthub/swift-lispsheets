@@ -65,6 +65,107 @@ struct WorkbookCodingTests {
     #expect(CellDate(text: text) == nil)
   }
 
+  /// SplitMix64, so that failures can be repeated
+  private struct SeededGenerator: RandomNumberGenerator {
+    var state: UInt64
+
+    mutating func next() -> UInt64 {
+      self.state &+= 0x9E3779B97F4A7C15
+      var z = self.state
+      z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+      z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+      return z ^ (z >> 31)
+    }
+  }
+
+  /// The format as a regular expression, which is too slow for the app
+  private static func match(_ text: String) -> CellDate? {
+    guard let match = text.wholeMatch(of: #/
+      (-?[0-9]{4,9})-([0-9]{2})-([0-9]{2})
+      (?:T([0-9]{2}):([0-9]{2})(?::([0-9]{2})(?:\.([0-9]{1,9}))?)?
+        (?:(Z)|([+\-])([0-9]{2}):([0-9]{2})(?::([0-9]{2}))?(?:\[([^\[\]]+)\])?)?
+      )?
+      /#) else {
+      return nil
+    }
+    let (_, year, month, day, hour, minute, second, fraction, utc, sign, zoneHour, zoneMinute,
+         zoneSecond, identifier) = match.output
+    func number(_ digits: Substring?) -> Int {
+      return digits.flatMap { Int($0) } ?? 0
+    }
+    guard 1...12 ~= number(month), 1...31 ~= number(day), 0...23 ~= number(hour),
+          0...59 ~= number(minute), 0...60 ~= number(second) else {
+      return nil
+    }
+    var date = CellDate(year: number(year), month: number(month), day: number(day))
+    if hour != nil {
+      let digits = (fraction ?? "").padding(toLength: 9, withPad: "0", startingAt: 0)
+      date.time = CellDate.Time(hour: number(hour), minute: number(minute), second: number(second),
+                                nanosecond: number(digits[...]))
+    }
+    if utc != nil {
+      date.zone = CellDate.Zone(offset: 0)
+    } else if let sign {
+      let offset = number(zoneHour) * 3600 + number(zoneMinute) * 60 + number(zoneSecond)
+      date.zone = CellDate.Zone(offset: sign == "-" ? -offset : offset,
+                                identifier: identifier.map { String($0) })
+    }
+    return date
+  }
+
+  @Test(arguments: 1...4) func datesLikeRegularExpression(_ seed: UInt64) {
+    var generator = SeededGenerator(state: seed)
+    func pick(_ options: [String]) -> String {
+      return options.randomElement(using: &generator)!
+    }
+    func number(_ range: ClosedRange<Int>, _ count: Int = 2) -> String {
+      let digits = String(Int.random(in: range, using: &generator))
+      return String(repeating: "0", count: max(0, count - digits.count)) + digits
+    }
+    let parts = ["-", "+", ":", ".", "T", "Z", "[", "]", " ", "0", "9", "12", "t", "z", "\n",
+                 "\r\n", "\u{301}", "\u{200D}", "\u{FE0F}", "\u{600}", "\u{661}", "\u{FF11}",
+                 "\u{FF1A}", "\u{2212}", "é", "👍🏽", "\0", "/", "a"]
+    let names = ["Europe/Zurich", "Mars/Olympus", "é", "Zu\u{308}rich", "a\r\nb", " ", "東京",
+                 "\u{301}"]
+    var validCount = 0
+    for _ in 0..<5_000 {
+      var text = pick(["", "", "", "-"]) +
+        pick([number(0...9999, 4), number(10_000...999_999_999)]) +
+        "-" + number(1...13) + "-" + number(1...32)
+      if Bool.random(using: &generator) {
+        text += "T" + number(0...24) + ":" + number(0...60)
+        text += pick(["", ":" + number(0...61), ":" + number(0...60) + "." + number(0...999, 1),
+                      ":" + number(0...60) + "." + number(0...999_999_999, 9)])
+        let offset = pick(["+", "-"]) + number(0...99) + ":" + number(0...99)
+        text += pick(["", "Z", offset, offset + ":" + number(0...99),
+                      offset + "[" + pick(names) + "]"])
+      }
+      // Most mistakes are small
+      for _ in 0..<Int(pick(["0", "0", "1", "2"]))! {
+        var scalars = Array(text.unicodeScalars)
+        let index = Int.random(in: 0...scalars.count, using: &generator)
+        let end = min(scalars.count, index + Int.random(in: 0...1, using: &generator))
+        scalars.replaceSubrange(index..<end, with: Array(pick(parts + [""]).unicodeScalars))
+        text = String(String.UnicodeScalarView(scalars))
+      }
+      let expected = WorkbookCodingTests.match(text)
+      let date = CellDate(text: text)
+      // Equal strings can have different characters
+      #expect(date == expected && date?.zone?.identifier.map { Array($0.utf8) } ==
+                expected?.zone?.identifier.map { Array($0.utf8) }, "\(text.debugDescription)")
+      validCount += expected == nil ? 0 : 1
+    }
+    #expect(1_000...4_000 ~= validCount)
+  }
+
+  @Test func calendarsHaveTimeZones() throws {
+    #expect(Calendar.gregorian == Calendar(identifier: .gregorian))
+    #expect(Calendar.gregorian.timeZone == .current)
+    let timeZone = try #require(TimeZone(identifier: "Asia/Tokyo"))
+    #expect(Calendar.gregorian(in: timeZone).timeZone == timeZone)
+    #expect(Calendar.gregorian.timeZone == .current)
+  }
+
   @Test func datesFromComponents() throws {
     var components = DateComponents(year: 2026, month: 7, day: 1, hour: 8, minute: 30)
     #expect(CellDate(components)?.text == "2026-07-01T08:30:00")

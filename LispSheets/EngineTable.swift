@@ -810,8 +810,8 @@ nonisolated extension TableValue {
       case .string(let string):
         return .makeString(string)
       case .date(let date):
-        return .object(NativeDateTime(Calendar(identifier: .gregorian)
-          .dateComponents(in: TimeZone.current, from: date)))
+        return .object(NativeDateTime(Calendar.gregorian
+          .dateComponents(in: .current, from: date)))
       case .data(let data):
         return .bytes(MutableBox([UInt8](data)))
       case .array(let values):
@@ -847,7 +847,7 @@ nonisolated extension TableValue {
         self = .data(Data(bytes.value))
       case .object(let object):
         let date = (object as? NativeDateTime).flatMap {
-          Calendar(identifier: .gregorian).date(from: $0.value)
+          Calendar.gregorian.date(from: $0.value)
         }
         self = date.map { .date($0) } ?? .unsupported
       case .null:

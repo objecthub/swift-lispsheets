@@ -84,6 +84,19 @@ struct TableTests {
     return .region(try #require(CellArea(name)))
   }
 
+  @Test(arguments: [([2026, 12, 25], "2026-12-25"), ([2026, 1, 2, 3, 4, 5], "2026-01-02 03:04:05"),
+                    ([2026, 7, 1, 0, 0, 1], "2026-07-01 00:00:01"),
+                    ([33, 4, 3, 15, 0, 0], "0033-04-03 15:00:00"), ([12026, 1, 1], "12026-01-01"),
+                    ([-43, 3, 15], "0044-03-15")])
+  func textsOfDates(_ parts: [Int], _ text: String) throws {
+    var components = DateComponents(year: parts[0], month: parts[1], day: parts[2])
+    if parts.count > 3 {
+      (components.hour, components.minute, components.second) = (parts[3], parts[4], parts[5])
+    }
+    let date = try #require(Calendar(identifier: .gregorian).date(from: components))
+    #expect(TableValue.date(date).text == text)
+  }
+
   // MARK: - Tables in formulas
 
   @Test func formulasReadTables() throws {

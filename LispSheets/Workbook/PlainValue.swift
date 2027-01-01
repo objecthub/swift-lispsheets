@@ -176,7 +176,7 @@ nonisolated final class ValueFormatter {
     } else {
       formatter = DateFormatter()
       formatter.locale = Locale(identifier: locale)
-      formatter.calendar = Calendar(identifier: .gregorian)
+      formatter.calendar = .gregorian
       formatter.timeZone = timeZone
       if let pattern = format.pattern {
         formatter.dateFormat = pattern
@@ -186,8 +186,8 @@ nonisolated final class ValueFormatter {
       }
       self.dateFormatters[key] = formatter
     }
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = timeZone
-    return calendar.date(from: date.components).map { formatter.string(from: $0) }
+    return Calendar.gregorian(in: timeZone).date(from: date.components).map {
+      formatter.string(from: $0)
+    }
   }
 }

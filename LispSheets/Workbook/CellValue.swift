@@ -643,10 +643,8 @@ nonisolated extension CellDate {
 
   /// Is this a day of the calendar? February 30 is not.
   var exists: Bool {
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = .gmt
     return DateComponents(year: self.year, month: self.month, day: self.day)
-      .isValidDate(in: calendar)
+      .isValidDate(in: .gregorian(in: .gmt))
   }
 
   /// The date of a literal of LispKit CS, e.g. `#date[2026-12-25T08:30 Europe/Zurich]`. Without a
@@ -678,8 +676,7 @@ nonisolated extension CellDate {
     var components = self.components
     let timeZone = components.timeZone ?? TimeZone.current
     components.timeZone = timeZone
-    var calendar = Calendar(identifier: .gregorian)
-    calendar.timeZone = timeZone
+    let calendar = Calendar.gregorian(in: timeZone)
     return calendar.date(from: components).map {
       NativeDateTime(calendar.dateComponents(in: timeZone, from: $0))
     }
