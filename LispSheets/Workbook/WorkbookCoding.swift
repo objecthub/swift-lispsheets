@@ -590,14 +590,17 @@ nonisolated extension WorkbookSheet {
     return message
   }
 
-  /// Adds the cells row by row, and each of their styles once.
+  /// Adds the cells row by row, and each of their styles once. Changing a list in `message`
+  /// copies it, so both lists are complete before they are set.
   private func addCells(to message: inout ProtoSheet) {
     var styles: [CellStyle: UInt32] = [:]
+    var styleMessages: [ProtoStyle] = []
+    var rows: [ProtoRow] = []
     var row = ProtoRow()
     for (pos, cell) in self.cells.sorted(by: { $0.key < $1.key }) where !cell.isEmpty {
       if pos.row != Int(row.row) {
         if !row.cells.isEmpty {
-          message.rows.append(row)
+          rows.append(row)
         }
         row = ProtoRow()
         row.row = UInt32(pos.row)
@@ -610,15 +613,17 @@ nonisolated extension WorkbookSheet {
         } else {
           let index = UInt32(styles.count)
           styles[style] = index
-          message.cellStyles.append(style.message)
+          styleMessages.append(style.message)
           cellMessage.style = index
         }
       }
       row.cells.append(cellMessage)
     }
     if !row.cells.isEmpty {
-      message.rows.append(row)
+      rows.append(row)
     }
+    message.cellStyles = styleMessages
+    message.rows = rows
   }
 }
 
