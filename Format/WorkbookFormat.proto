@@ -377,11 +377,22 @@ message Table {
     bool off = 3;
   }
 
+  message TableInvariant {
+    // It receives the whole table.
+    Code predicate = 1;
+    // Is it not applied?
+    bool off = 2;
+    // Is it only checked when the user asks for it?
+    bool on_request = 3;
+  }
+
   string id = 1;
   string name = 2;
   repeated Column columns = 3;
+  // The row invariant
   Invariant invariant = 4;
   TableSource source = 5;
+  TableInvariant table_invariant = 6;
 }
 
 // A view of a sheet

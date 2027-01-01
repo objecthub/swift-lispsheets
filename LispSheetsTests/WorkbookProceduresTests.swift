@@ -591,6 +591,32 @@ struct WorkbookProceduresTests {
     #expect(try self.text("D1", model) == "#t")
   }
 
+  @Test func tablesCanBeInvalidWithoutInvalidRows() async throws {
+    var workbook = try self.makeWorkbook([
+      "A1": "n", "A2": "1", "A3": "2", "C1": "3", "D1": "@=(table-valid? #f \"T\")",
+      "D2": "@=(table-invalid-rows #f \"T\")"
+    ])
+    workbook.sheets[0].tables = [
+      TableDefinition(name: "T", tableInvariant: WholeTableInvariant(
+        predicate: "t => if C1 == 0 then unique-column-values(t, 0) else sum(t.n) <= C1"),
+                      source: .region(try #require(CellArea("A1:A3"))))
+    ]
+    let model = try await self.makeModel(workbook)
+    let sheet = model.workbook.sheets[0].id
+    func results(_ input: String, _ pos: String) async throws -> [String?] {
+      try model.setCell(input, at: try self.position(pos), sheet: sheet)
+      await model.waitUntilIdle()
+      return [try self.text("D1", model), try self.text("D2", model)]
+    }
+    #expect(try self.text("D1", model) == "#t")
+    #expect(try await results("2", "C1") == ["#f", "()"])
+    #expect(try await results("1", "A3") == ["#t", "()"])
+    #expect(try await results("0", "C1") == ["#f", "(0 1)"])
+    #expect(try await results("7", "A2") == ["#t", "()"])
+    #expect(try await results("x", "C1") == ["#f", "()"])
+    #expect(model.tableState(model.workbook.sheets[0].tables[0].id).failure != nil)
+  }
+
   @Test func commandsRefreshTables() async throws {
     var workbook = try self.makeWorkbook(["A1": "=sum(self.T.n)"], initializer: """
       (define count 0)

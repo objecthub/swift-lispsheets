@@ -1071,7 +1071,8 @@ struct TableDefinition: Identifiable, Sendable {
   let id: TableID
   var name: String                 // e.g. Sales; unique in its sheet. In sheet Data, formulas use Data.Sales
   var columns: [TableColumn]       // name and type
-  var invariant: TableInvariant?   // predicate and the columns it receives
+  var invariant: TableInvariant?   // row invariant: predicate and the columns it receives
+  var tableInvariant: WholeTableInvariant?   // predicate that receives the whole table
   var source: TableSource
 }
 
@@ -1083,14 +1084,21 @@ struct TableInvariant: Sendable {
   var predicate: String            // e.g. (amount, units) => amount >= 0 and units > 0
   var syntax: CSSyntax
 }
+
+struct WholeTableInvariant: Sendable {
+  var isOn: Bool
+  var isOnRequest: Bool            // it is not checked when the table is loaded
+  var predicate: String            // e.g. table => unique-column-values(table, "Name")
+  var syntax: CSSyntax
+}
 ```
 
-The invariant names the columns that its predicate receives. That is how `data-frame-filter` calls
+The row invariant names the columns that its predicate receives. That is how `data-frame-filter` calls
 predicates, so no new calling convention is needed. Missing values arrive as `#f`, as they do there.
 
 **Valid rows.** Every table has an additional last column `valid?` of type `boolean`, which the app
-computes when it loads the table. It is true if all values fit their column types and the invariant
-returns true; a table without an invariant only checks the types. An invariant that fails with an
+computes when it loads the table. It is true if all values fit their column types, the row invariant
+returns true, and the table invariant does not list the row. A row invariant that fails with an
 error makes the row invalid, and the app shows the first error with its row. A value that does
 not fit its type is read as missing. A value that is missing in the source fits every type.
 
@@ -1101,8 +1109,50 @@ table-filter(self.Sales, r => r[2])      // the valid rows of a table with two c
 ```
 
 In Scheme, `(data-frame-ref sales 3 "valid?")` reads it. Programs cannot set it, it is not saved,
-and the invariant does not receive it. The name `valid?` is reserved, so a source column of that
+and the row invariant does not receive it. The name `valid?` is reserved, so a source column of that
 name needs another name, for example with `AS` in a query.
+
+**Table invariant.** A table can also have one invariant for the table as a whole, e.g. that each name
+appears only once. Its predicate receives the table as a data frame. The column `valid?` already has
+the results for the types and the row invariant. The app calls it each time it loads the table, so
+after each change of the table and of anything else that the predicate reads.
+
+| Result | Meaning |
+| --- | --- |
+| true, or an empty list | The table satisfies the invariant |
+| A list of rows, counted from 0 | These rows violate it. They are not valid, and are marked like other such rows |
+| false | The table violates it as a whole. The outline of the table in the sheet is orange, and the inspector, the sidebar and the table view say so |
+| An error, a row that does not exist, or anything else | The app shows the error. No rows are marked |
+
+- **Marks only.** As for row invariants, the app never refuses an input. Otherwise, the user could not
+  swap two names, since one of them appears twice in between.
+- **`table-valid?`** is false in all cases but the first one, also if each row is valid.
+- **One invariant.** Since it is code, it can check several conditions. `unique-column-values`
+  checks that no value appears more than once, and `merge-invariant-results` combines results. Both
+  are in `(lispsheets workbook)`: see [Workbook.md](Workbook.md).
+- **Checks on request.** A table invariant can take long, e.g. if it compares all pairs of rows. So the
+  user can choose for each table that the app only checks it on request: with _Check Now_ in the
+  inspector and the table view, or _Check Table Invariant_ in the menus of its cells and in the sidebar.
+  Loading the table and editing it never run such a predicate. The check runs in the background, and
+  the user can stop it.
+  - The result stays until the table, its definition, or anything else changes that the predicate has
+    read. Then, the app discards it and removes the marks. It is not saved, and a check is no step for
+    undo.
+  - Without a result, `valid?` only covers the types and the row invariant, and `table-valid?` is false.
+    This is no error, so the sidebar shows no symbol; the inspector and the table view say that the
+    invariant is not checked.
+  - A check makes everything pending that depends on the table, before and after the predicate runs. So
+    a predicate that reads cells that depend on its table fails with a circular reference, like when
+    the table is loaded. Otherwise, the result would change these cells and so discard itself.
+  - If the user changes something else while the check runs, it starts again. If the change affects the
+    table, it ends without a result.
+- **Equality by type.** The type of a column determines which of its values are the same, e.g. dates
+  that are the same point in time. Code gets this comparison as a procedure with `column-equality`. It
+  and `unique-column-values` compare the same keys, so they always agree.
+- **Names of columns** are text in the predicate. If the user renames a column, the app does not change
+  them, but shows that the old name still appears there.
+- **The table itself.** The predicate cannot use the table by its name, such as `Data.Sales`. This is a
+  circular reference, since the table is still being loaded.
 
 **Columns.** A table without declared columns has all columns of its source, with the types that fit
 most of the values. A declared column can also have the type `automatic`, which means the same: the
@@ -1493,7 +1543,7 @@ a program may write.
   discarded, and the app says so.
 - **Tables.** All tables are loaded before the program starts. No other code can run while the program
   runs, so a table that depends on changed cells can only be read again if this needs no code: it is a
-  region without pending formulas and without an invariant. Reading another changed table is an
+  region without pending formulas and without invariants. Reading another changed table is an
   error. All tables are up to date again after the run.
 
 ### Library `(lispsheets workbook)`
@@ -1509,7 +1559,7 @@ A `sheet` argument of `#f` means the current sheet. A `cell` is a cell identifie
 | Merged cells | `range-merge!`, `range-unmerge!`, `merged-ranges`, `cell-merged-range` |
 | Rows, columns | `rows-insert!`, `rows-delete!`, `columns-insert!`, `columns-delete!`, `rows-move!`, `columns-move!`, `row-count`, `column-count`, `rows-add!`, `columns-add!`, `column-width`, `column-width-set!`, `row-height`, `row-height-set!`, `columns-hide!`, `columns-unhide!`, `hidden-columns`, `rows-hide!`, `rows-unhide!`, `hidden-rows`, `frozen-columns`, `frozen-columns-set!`, `frozen-rows`, `frozen-rows-set!` |
 | Styles | `cell-style` (own), `cell-effective-style` (with the defaults), `cell-style-set!`, `cell-style-update!`, `range-style-update!` |
-| Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!` |
+| Tables | `table-names`, `table-schema`, `table-valid?`, `table-invalid-rows`, `table-refresh!`, `unique-column-values`, `column-equality`, `merge-invariant-results` |
 | Assets | `asset-names`, `asset-exists?`, `read-asset`, `image-asset`, `asset-path`, `live-asset-path`, `write-asset!`, `delete-asset!` |
 | Buttons | `button`, `button-cell`: see [Buttons in sheets](#buttons-in-sheets) |
 | Views | `add-view!`, `views`, `view-rows`, `remove-view!`: see [Sheet views](#sheet-views) |

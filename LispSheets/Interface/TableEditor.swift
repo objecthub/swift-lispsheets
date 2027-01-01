@@ -45,8 +45,10 @@ final class TableDraft {
   private func set(_ table: TableDefinition) {
     // An invariant without an expression is not in the document
     let invariant = self.table.invariant.flatMap { $0.isEmpty ? $0 : nil }
+    let tableInvariant = self.table.tableInvariant.flatMap { $0.isEmpty ? $0 : nil }
     self.table = table
     self.table.invariant = table.invariant ?? invariant
+    self.table.tableInvariant = table.tableInvariant ?? tableInvariant
     self.saved = table
     self.columns = table.columns.map { Column(column: $0) }
     self.parameters = []
@@ -69,6 +71,9 @@ final class TableDraft {
     }
     if table.invariant?.isEmpty ?? false {
       table.invariant = nil
+    }
+    if table.tableInvariant?.isEmpty ?? false {
+      table.tableInvariant = nil
     }
     switch table.source {
       case .region(_, let hasNames):
@@ -218,6 +223,7 @@ struct TableFields: View {
     case query
     case program
     case predicate
+    case tablePredicate
     case column(UUID)
     case parameter(UUID)
   }
@@ -256,6 +262,7 @@ struct TableFields: View {
       self.columnList
     }
     self.invariant
+    self.tableInvariant
   }
 
   // MARK: - Source
@@ -357,6 +364,10 @@ struct TableFields: View {
     return self.draft.table.invariant?.predicate ?? ""
   }
 
+  private var tablePredicate: String {
+    return self.draft.table.tableInvariant?.predicate ?? ""
+  }
+
   /// Lets the user choose between a table of a database and a query.
   private func databaseKind(_ asset: String) -> some View {
     Picker("Rows", selection: Binding {
@@ -446,7 +457,7 @@ struct TableFields: View {
     return columns?.map(\.name).filter { !$0.isEmpty } ?? []
   }
 
-  // MARK: - Invariant
+  // MARK: - Invariants
 
   private var invariant: some View {
     Section {
@@ -489,29 +500,42 @@ struct TableFields: View {
         self.invariantStatus
       }
     } header: {
-      VStack(alignment: .leading, spacing: 2) {
-        HStack {
-          Text("Row invariant")
-          Spacer()
-          Toggle("Apply the row invariant", isOn: Binding {
-            self.draft.table.invariant?.isOn ?? false
-          } set: { isOn in
-            var invariant = self.draft.table.invariant ?? TableInvariant(columns: [], predicate: "")
-            invariant.isOn = isOn
-            self.draft.table.invariant = invariant
-            self.changed()
-          })
+      self.invariantHeader("Row invariant", "Columns passed as arguments, by position",
+                           toggle: "Apply the row invariant", isOn: Binding {
+        self.draft.table.invariant?.isOn ?? false
+      } set: { isOn in
+        var invariant = self.draft.table.invariant ?? TableInvariant(columns: [], predicate: "")
+        invariant.isOn = isOn
+        self.draft.table.invariant = invariant
+        self.changed()
+      })
+    }
+  }
+
+  private func invariantHeader(_ title: LocalizedStringKey,
+                               _ caption: LocalizedStringKey,
+                               toggle: LocalizedStringKey,
+                               isOn: Binding<Bool>) -> some View {
+    VStack(alignment: .leading, spacing: 2) {
+      HStack {
+        Text(title)
+          #if os(macOS)
+          // After a section without rows, the form would show it like a footer
+          .font(.headline)
+          .foregroundStyle(.primary)
+          #endif
+        Spacer()
+        Toggle(toggle, isOn: isOn)
           .labelsHidden()
           .toggleStyle(.switch)
           .controlSize(.small)
-        }
-        if self.draft.table.invariant?.isOn ?? false {
-          Text("Columns passed as arguments, by position")
-            .font(.caption)
-            .fontWeight(.regular)
-            .foregroundStyle(.secondary)
-            .textCase(nil)
-        }
+      }
+      if isOn.wrappedValue {
+        Text(caption)
+          .font(.caption)
+          .fontWeight(.regular)
+          .foregroundStyle(.secondary)
+          .textCase(nil)
       }
     }
   }
@@ -528,6 +552,79 @@ struct TableFields: View {
       Text("\(content.invalidRows.count) of \(content.rowCount) rows are not valid")
         .font(.caption)
         .foregroundStyle(.orange)
+    }
+  }
+
+  private var tableInvariant: some View {
+    Section {
+      if let invariant = self.draft.table.tableInvariant, invariant.isOn {
+        self.syntaxPicker(Binding { invariant.syntax } set: {
+          self.draft.table.tableInvariant?.syntax = $0
+          self.changed()
+        })
+        self.code("Table Predicate", .tablePredicate, Binding { self.tablePredicate } set: {
+          self.draft.table.tableInvariant?.predicate = $0
+        })
+        Text("""
+          True, false or the rows that are not valid, e.g. \
+          table => unique-column-values(table, "Name")
+          """)
+          .font(.caption)
+          .foregroundStyle(.secondary)
+        Picker("Check", selection: Binding { invariant.isOnRequest } set: {
+          self.draft.table.tableInvariant?.isOnRequest = $0
+          self.changed()
+        }) {
+          Text("Automatically").tag(false)
+          Text("On Request").tag(true)
+        }
+        self.tableInvariantStatus
+        // A new table has to be added first
+        if let table = self.savedTable {
+          TableCheckStatus(model: self.model, table: table, commit: self.changed)
+            .font(.caption)
+        }
+      }
+    } header: {
+      self.invariantHeader("Table invariant", "The whole table is passed as the argument",
+                           toggle: "Apply the table invariant", isOn: Binding {
+        self.draft.table.tableInvariant?.isOn ?? false
+      } set: { isOn in
+        var invariant = self.draft.table.tableInvariant ?? WholeTableInvariant(predicate: "")
+        invariant.isOn = isOn
+        self.draft.table.tableInvariant = invariant
+        self.changed()
+      })
+    }
+  }
+
+  /// The table in the document
+  private var savedTable: TableDefinition? {
+    return self.model.workbook[sheet: self.sheet]?.tables.first { $0.id == self.draft.table.id }
+  }
+
+  @ViewBuilder
+  private var tableInvariantStatus: some View {
+    switch self.model.tableState(self.draft.table.id).invariantResult {
+      case .failed(let error):
+        Text(verbatim: error)
+          .font(.caption)
+          .foregroundStyle(.red)
+          .textSelection(.enabled)
+      case .violated(let rows):
+        Group {
+          if rows.isEmpty {
+            Text("The table violates this invariant")
+          } else if rows.count == 1 {
+            Text("1 row violates this invariant")
+          } else {
+            Text("\(rows.count) rows violate this invariant")
+          }
+        }
+        .font(.caption)
+        .foregroundStyle(.orange)
+      case .satisfied, nil:
+        EmptyView()
     }
   }
 
@@ -561,6 +658,57 @@ struct TableFields: View {
     Button("Delete", systemImage: "minus.circle", role: .destructive, action: action)
       .labelStyle(.iconOnly)
       .buttonStyle(.borderless)
+  }
+}
+
+///
+/// Tells whether a table invariant was checked that is only checked on request, and checks it.
+/// Empty for other tables.
+///
+struct TableCheckStatus: View {
+  let model: WorkbookModel
+  let table: TableDefinition
+  /// Puts what the user is editing into the document before the check
+  var commit: () -> Void = {}
+
+  var body: some View {
+    if self.table.requestedTableInvariant != nil {
+      let state = self.model.tableState(self.table.id)
+      HStack {
+        if self.model.isChecking(self.table.id) {
+          ProgressView()
+            .controlSize(.small)
+          Text("Checking the table invariant…")
+            .foregroundStyle(.secondary)
+          Spacer()
+          Button("Stop") {
+            self.model.stopCheck(ofTable: self.table.id)
+          }
+        } else {
+          Group {
+            if state.invariantResult == .satisfied {
+              Text("The table satisfies its table invariant")
+            } else if state.invariantResult != nil {
+              // The result is shown elsewhere
+              EmptyView()
+            } else if state.hasBeenChecked {
+              Text("Table invariant not checked since the last change")
+            } else {
+              Text("Table invariant not checked yet")
+            }
+          }
+          .foregroundStyle(.secondary)
+          Spacer()
+          Button("Check Now") {
+            self.commit()
+            Task {
+              try? await self.model.checkTable(self.table.id)
+            }
+          }
+          .disabled(!self.model.isTrusted)
+        }
+      }
+    }
   }
 }
 

@@ -46,7 +46,8 @@ nonisolated extension Workbook {
           uses.append(.table(sheet.id, table.id))
         }
         if AssetReference.isMentioned(keys, in: table.source.code) ||
-            AssetReference.isMentioned(keys, in: table.invariant?.predicate) {
+            AssetReference.isMentioned(keys, in: table.invariant?.predicate) ||
+            AssetReference.isMentioned(keys, in: table.tableInvariant?.predicate) {
           uses.append(.tableCode(sheet.id, table.id))
         }
       }

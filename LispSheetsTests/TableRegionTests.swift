@@ -311,6 +311,274 @@ struct TableRegionTests {
     }
   }
 
+  @Test func tableInvariantsFollowEdits() async throws {
+    let model = try await self.makeModel()
+    let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
+    var table = self.table(model)
+    table.tableInvariant = WholeTableInvariant(predicate: "t => unique-column-values(t, \"item\")")
+    try await self.step { try model.setTable(table, ofSheet: sheet) }
+    await model.waitUntilIdle()
+    #expect(model.tableState(id).invariantResult == .satisfied)
+    // The input is not refused, and the row is added to the table
+    try await self.set("Pen", "A4", model)
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.invalidRows == [0, 2])
+    table = self.table(model)
+    table.tableInvariant?.isOn = false
+    try await self.step { try model.setTable(table, ofSheet: sheet) }
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.invalidRows == [])
+    #expect(model.tableState(id).invariantResult == nil)
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.invalidRows == [0, 2])
+    self.undoManager.undo()
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(self.table(model).tableInvariant == nil)
+    #expect(self.content(model)?.invalidRows == [])
+  }
+
+  // MARK: - Checks on request
+
+  /// A predicate that does not end. Tables with it can only be loaded if it does not run.
+  nonisolated private static let endless = "(lambda (t) (let loop () (loop)))"
+
+  private func makeModel(onRequest predicate: String,
+                         _ syntax: CSSyntax = .cs,
+                         _ cells: [String: String] = [:]) async throws -> WorkbookModel {
+    let model = try await self.makeModel(TableRegionTests.cells.merging([
+      "E1": "@=(table-valid? #f \"Sales\")", "E2": "@=(table-invalid-rows #f \"Sales\")"
+    ].merging(cells) { $1 }) { $1 })
+    var table = self.table(model)
+    table.tableInvariant = WholeTableInvariant(predicate: predicate, syntax: syntax)
+    table.tableInvariant?.isOnRequest = true
+    try await self.step { try model.setTable(table, ofSheet: model.workbook.sheets[0].id) }
+    await model.waitUntilIdle()
+    return model
+  }
+
+  private func state(_ model: WorkbookModel) -> TableState {
+    return model.tableState(self.table(model).id)
+  }
+
+  private func check(_ model: WorkbookModel) async throws {
+    try await model.checkTable(self.table(model).id)
+    await model.waitUntilIdle()
+    #expect(!model.isChecking(self.table(model).id))
+  }
+
+  @Test func checksOnRequestFollowChanges() async throws {
+    let model = try await self.makeModel(
+      onRequest: "t => if C1 == 1 then true else unique-column-values(t, \"item\")")
+    try await self.set("Pen", "A4", model)
+    await model.waitUntilIdle()
+    func isUnchecked() throws -> Bool {
+      let texts = [try self.text("E1", model), try self.text("E2", model)]
+      return self.state(model).invariantResult == nil && self.state(model).failure == nil &&
+        self.content(model)?.invalidRows == [] && texts == ["#f", "()"]
+    }
+    #expect(try isUnchecked())
+    #expect(!self.state(model).hasBeenChecked && !self.state(model).isUnchecked)
+    let workbook = model.workbook
+    let canUndo = self.undoManager.undoActionName
+    try await self.check(model)
+    #expect(self.state(model).invariantResult == .violated([0, 2]))
+    #expect(self.content(model)?.invalidRows == [0, 2])
+    #expect(try self.text("E1", model) == "#f")
+    #expect(try self.text("E2", model) == "(0 2)")
+    #expect(model.workbook == workbook && self.undoManager.undoActionName == canUndo)
+    // Other cells do not matter
+    try await self.set("7", "G9", model)
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.invalidRows == [0, 2])
+    // A cell that the predicate has read
+    try await self.set("1", "C1", model)
+    await model.waitUntilIdle()
+    #expect(try isUnchecked())
+    #expect(self.state(model).hasBeenChecked)
+    try await self.check(model)
+    #expect(self.state(model).invariantResult == .satisfied)
+    #expect(try self.text("E1", model) == "#t")
+    // A cell of the table
+    try await self.set("Cup", "A4", model)
+    await model.waitUntilIdle()
+    #expect(try isUnchecked())
+    try await self.check(model)
+    #expect(try self.text("E1", model) == "#t")
+    try await model.recalculate()
+    await model.waitUntilIdle()
+    #expect(try isUnchecked())
+    try await self.check(model)
+    // The definition
+    var table = self.table(model)
+    table.tableInvariant?.predicate = "t => [1]"
+    try await self.step { try model.setTable(table, ofSheet: model.workbook.sheets[0].id) }
+    await model.waitUntilIdle()
+    #expect(try isUnchecked())
+    try await self.check(model)
+    #expect(self.content(model)?.invalidRows == [1])
+    table.tableInvariant?.isOnRequest = false
+    try await self.step { try model.setTable(table, ofSheet: model.workbook.sheets[0].id) }
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.invalidRows == [1])
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(try isUnchecked())
+  }
+
+  @Test func checksOnRequestOnlyRunOnRequest() async throws {
+    let model = try await self.makeModel(onRequest: TableRegionTests.endless, .lispkit)
+    let id = self.table(model).id
+    try await self.set("Cup", "A3", model)
+    await model.waitUntilIdle()
+    try await model.refreshTables()
+    await model.waitUntilIdle()
+    #expect(self.content(model)?.rowCount == 2)
+    // The user stops it
+    try await model.checkTable(id)
+    #expect(model.isChecking(id) && model.activity == .calculating)
+    try await Task.sleep(for: .milliseconds(100))
+    model.stopCheck(ofTable: id)
+    await model.waitUntilIdle()
+    #expect(!model.isChecking(id))
+    #expect(self.state(model).invariantResult == nil && self.state(model).content?.rowCount == 2)
+    #expect(self.state(model).failure == nil)
+    #expect(try self.text("E1", model) == "#f")
+    // A change of the table ends it, too
+    try await model.checkTable(id)
+    try await Task.sleep(for: .milliseconds(100))
+    try await self.set("Bag", "A3", model)
+    await model.waitUntilIdle()
+    #expect(!model.isChecking(id) && self.state(model).invariantResult == nil)
+    // After another change, it goes on
+    try await model.checkTable(id)
+    try await Task.sleep(for: .milliseconds(100))
+    try await self.set("1", "G9", model)
+    try await Task.sleep(for: .milliseconds(300))
+    #expect(model.isChecking(id))
+    model.stopCheck(ofTable: id)
+    await model.waitUntilIdle()
+    #expect(!model.isChecking(id))
+  }
+
+  @Test(arguments: [
+    // The predicate reads cells that depend on the table
+    ("t => G1 == 1", ["G1": "@=(if (table-valid? #f \"Sales\") 1 2)"]),
+    ("t => G2 > 0", ["G1": "=table-size(Data.Sales)", "G2": "=G1 + 1"]),
+    ("t => table-size(Data.Sales) > 0", [:])
+  ]) func checksOnRequestFindCircularReferences(_ predicate: String,
+                                                 _ cells: [String: String]) async throws {
+    let model = try await self.makeModel(onRequest: predicate, .cs, cells)
+    let expected = try cells.keys.sorted().map { try self.text($0, model) }
+    for _ in 0..<2 {
+      try await self.check(model)
+      #expect(self.state(model).failure?.contains("circular") ?? false)
+      #expect(self.content(model)?.invalidRows == [])
+      #expect(try self.text("E1", model) == "#f")
+      #expect(try cells.keys.sorted().map { try self.text($0, model) } == expected)
+    }
+    try await self.set("Cup", "A3", model)
+    await model.waitUntilIdle()
+    #expect(self.state(model).invariantResult == nil && self.state(model).failure == nil)
+  }
+
+  @Test func checksOnRequestOfTablesThatReadThemselves() async throws {
+    let model = try await self.makeModel(onRequest: "t => true", .cs, [
+      "B3": "@=(if (table-valid? #f \"Sales\") 1 2)"
+    ])
+    let (text, content) = (try self.text("B3", model), self.content(model))
+    try await self.check(model)
+    #expect(self.state(model).failure?.contains("circular") ?? false)
+    #expect(try self.text("B3", model) == text)
+    #expect(self.content(model) == content)
+  }
+
+  @Test func checksOnRequestOfFiles() async throws {
+    var sheet = WorkbookSheet(name: "Data")
+    var invariant = WholeTableInvariant(predicate: "t => if C1 == 1 then [0] else true")
+    invariant.isOnRequest = true
+    sheet.tables = [TableDefinition(name: "T", tableInvariant: invariant,
+                                    source: .csv(asset: "t.csv")),
+                    TableDefinition(name: "U", source: .program(
+                      "make-table([\"v\"], [[x] for x in Data.T.valid?])", syntax: .cs))]
+    sheet.setContent(try CellContent(input: "1"), at: try self.position("C1"))
+    sheet.setContent(try CellContent(input: "=Data.T.valid?[0]"), at: try self.position("D1"))
+    var workbook = Workbook()
+    workbook.sheets = [sheet]
+    let defaults = try #require(UserDefaults(suiteName: "test." + UUID().uuidString))
+    let model = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
+    try model.addAssets([ImportedFile(path: "t.csv", data: Data("a\n1\n".utf8))])
+    await model.waitUntilIdle()
+    let (table, other) = (sheet.tables[0].id, sheet.tables[1].id)
+    #expect(try self.text("D1", model) == "true")
+    try await self.check(model)
+    #expect(model.tableState(table).content?.valid == [false])
+    #expect(model.tableState(other).content?.values == [[.boolean(false)]])
+    #expect(try self.text("D1", model) == "false")
+    try model.setCell("2", at: try self.position("C1"), sheet: sheet.id)
+    await model.waitUntilIdle()
+    #expect(model.tableState(table).content?.valid == [true])
+    #expect(model.tableState(table).invariantResult == nil)
+    #expect(model.tableState(other).content?.values == [[.boolean(true)]])
+    #expect(try self.text("D1", model) == "true")
+  }
+
+  @Test func programsReadTablesCheckedOnRequest() async throws {
+    let model = try await self.makeModel(onRequest: TableRegionTests.endless, .lispkit)
+    let sheet = model.workbook.sheets[0].id
+    var workbook = model.workbook
+    workbook.sheets[0].initializer = WorkbookProgram(
+      name: "Initializer", syntax: .lispkit, source: """
+        (import (lispkit data-frame))
+        (add-command! "Change" (lambda ()
+          (cell-set! #f "A3" "Pen")
+          (cell-set! #f "G1" (data-frame-row-count (table-ref (current-sheet) 'Sales)))
+          (cell-set! #f "G2" (table-valid? #f "Sales"))))
+        """)
+    let defaults = try #require(UserDefaults(suiteName: "test." + UUID().uuidString))
+    let other = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
+    other.trust()
+    await other.waitUntilIdle()
+    try await other.runCommand(try #require(other.commands.first), sheet: sheet)
+    await other.waitUntilIdle()
+    #expect(other.commandError == nil)
+    #expect(try self.text("G1", other) == "2")
+    #expect(try self.text("G2", other) == "false")
+  }
+
+  @Test func checksOnRequestNeedTrust() async throws {
+    let workbook = try await self.makeModel(onRequest: "t => false").workbook
+    let defaults = try #require(UserDefaults(suiteName: "test." + UUID().uuidString))
+    let model = WorkbookModel(opening: workbook, codeTrust: CodeTrust(defaults: defaults))
+    await model.waitUntilIdle()
+    #expect(!model.isTrusted)
+    await #expect(throws: (any Error).self) {
+      try await model.checkTable(self.table(model).id)
+    }
+    model.trust()
+    await model.waitUntilIdle()
+    #expect(self.state(model).invariantResult == nil)
+    try await self.check(model)
+    #expect(self.state(model).isViolatedAsWhole)
+  }
+
+  @Test func findsOldNamesInTableInvariants() async throws {
+    let model = try await self.makeModel()
+    let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
+    var table = self.table(model)
+    // It does not contain the name of the table
+    table.tableInvariant = WholeTableInvariant(predicate: "t => unique-column-values(t, \"item\")")
+    try await self.step { try model.setTable(table, ofSheet: sheet) }
+    try await self.step { try model.renameColumn("amount", to: "n", ofTable: id, sheet: sheet) }
+    #expect(model.leftUses == [])
+    try await self.step { try model.renameColumn("item", to: "name", ofTable: id, sheet: sheet) }
+    #expect(model.leftUses == [.tableCode(sheet, id)])
+    #expect(self.table(model).tableInvariant == table.tableInvariant)
+    await model.waitUntilIdle()
+    #expect(model.tableState(id).failure?.contains("item") ?? false)
+  }
+
   @Test func invariantsCanBeOff() async throws {
     let model = try await self.makeModel()
     var table = self.table(model)

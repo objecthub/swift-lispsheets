@@ -803,7 +803,9 @@ struct SheetGrid: View {
     }
     return TableMenu(table: table.map { table in
       TableMenu.Table(id: table.id, name: table.name,
-                      column: table.column(at: pos, self.model.tableState(table.id).content))
+                      column: table.column(at: pos, self.model.tableState(table.id).content),
+                      isCheckedOnRequest: table.requestedTableInvariant != nil,
+                      canCheck: self.model.isTrusted)
     }, isEditable: self.isEditable) { action in
       self.perform(action, selection)
     }

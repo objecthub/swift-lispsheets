@@ -15,6 +15,8 @@ enum TableCommand {
   case open
   /// Chooses the type of a column
   case setType(ColumnType, column: String)
+  /// Checks the table invariant
+  case check
   /// Gives the table other cells
   case resize(CellArea)
   /// Removes the table. Its cells stay.
@@ -24,7 +26,8 @@ enum TableCommand {
 ///
 /// Where the tables of a sheet are in a part of the grid: a thin line around each, an orange
 /// background for values that do not fit the type of their column, and marks at the left for rows
-/// that are not valid. It is above the cells, but below the selection.
+/// that are not valid. The line is orange if a table violates its invariant as a whole. It is above
+/// the cells, but below the selection.
 ///
 struct TableMarks: View {
   let model: WorkbookModel
@@ -67,9 +70,10 @@ struct TableMarks: View {
   }
 
   private func marks(of table: TableDefinition, _ cells: CellArea, _ frame: CGRect) -> some View {
-    let content = self.model.tableState(table.id).content
+    let state = self.model.tableState(table.id)
+    let content = state.content
     let isActive = table.id == self.active
-    let color = TableMarks.color(self.colorScheme)
+    let color = state.isViolatedAsWhole ? Color.orange : TableMarks.color(self.colorScheme)
     return Canvas { context, _ in
       context.translateBy(x: -self.area.minX, y: -self.area.minY)
       let first = table.source.firstDataRow
@@ -207,6 +211,9 @@ struct TableMenu: View {
     let name: String
     /// The column of the active cell if its type can be changed
     let column: TableColumn?
+    /// Is its table invariant only checked on request?
+    let isCheckedOnRequest: Bool
+    let canCheck: Bool
   }
 
   /// Nil if the selected cells can become a table
@@ -223,6 +230,12 @@ struct TableMenu: View {
         }
         Button("Open Table") {
           self.perform(.table(table.id, .open))
+        }
+        if table.isCheckedOnRequest {
+          Button("Check Table Invariant") {
+            self.perform(.table(table.id, .check))
+          }
+          .disabled(!table.canCheck)
         }
         if self.isEditable {
           if let column = table.column {

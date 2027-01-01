@@ -1674,6 +1674,7 @@ nonisolated struct ProtoTable: Sendable {
 
   var columns: [ProtoTable.Column] = []
 
+  /// The row invariant
   var invariant: ProtoTable.Invariant {
     get {_invariant ?? ProtoTable.Invariant()}
     set {_invariant = newValue}
@@ -1691,6 +1692,15 @@ nonisolated struct ProtoTable: Sendable {
   var hasSource: Bool {self._source != nil}
   /// Clears the value of `source`. Subsequent reads from it will return its default value.
   mutating func clearSource() {self._source = nil}
+
+  var tableInvariant: ProtoTable.TableInvariant {
+    get {_tableInvariant ?? ProtoTable.TableInvariant()}
+    set {_tableInvariant = newValue}
+  }
+  /// Returns true if `tableInvariant` has been explicitly set.
+  var hasTableInvariant: Bool {self._tableInvariant != nil}
+  /// Clears the value of `tableInvariant`. Subsequent reads from it will return its default value.
+  mutating func clearTableInvariant() {self._tableInvariant = nil}
 
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -1799,10 +1809,39 @@ nonisolated struct ProtoTable: Sendable {
     fileprivate var _predicate: ProtoCode? = nil
   }
 
+  nonisolated struct TableInvariant: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    /// It receives the whole table.
+    var predicate: ProtoCode {
+      get {_predicate ?? ProtoCode()}
+      set {_predicate = newValue}
+    }
+    /// Returns true if `predicate` has been explicitly set.
+    var hasPredicate: Bool {self._predicate != nil}
+    /// Clears the value of `predicate`. Subsequent reads from it will return its default value.
+    mutating func clearPredicate() {self._predicate = nil}
+
+    /// Is it not applied?
+    var off: Bool = false
+
+    /// Is it only checked when the user asks for it?
+    var onRequest: Bool = false
+
+    var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    init() {}
+
+    fileprivate var _predicate: ProtoCode? = nil
+  }
+
   init() {}
 
   fileprivate var _invariant: ProtoTable.Invariant? = nil
   fileprivate var _source: ProtoTableSource? = nil
+  fileprivate var _tableInvariant: ProtoTable.TableInvariant? = nil
 }
 
 /// A view of a sheet
@@ -4484,7 +4523,7 @@ nonisolated extension ProtoBorders.Edge: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension ProtoTable: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Table"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}columns\0\u{1}invariant\0\u{1}source\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}columns\0\u{1}invariant\0\u{1}source\0\u{3}table_invariant\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4497,6 +4536,7 @@ nonisolated extension ProtoTable: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 3: try { try decoder.decodeRepeatedMessageField(value: &self.columns) }()
       case 4: try { try decoder.decodeSingularMessageField(value: &self._invariant) }()
       case 5: try { try decoder.decodeSingularMessageField(value: &self._source) }()
+      case 6: try { try decoder.decodeSingularMessageField(value: &self._tableInvariant) }()
       default: break
       }
     }
@@ -4522,6 +4562,9 @@ nonisolated extension ProtoTable: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     try { if let v = self._source {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 5)
     } }()
+    try { if let v = self._tableInvariant {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
+    } }()
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4531,6 +4574,7 @@ nonisolated extension ProtoTable: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs.columns != rhs.columns {return false}
     if lhs._invariant != rhs._invariant {return false}
     if lhs._source != rhs._source {return false}
+    if lhs._tableInvariant != rhs._tableInvariant {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -4614,6 +4658,50 @@ nonisolated extension ProtoTable.Invariant: SwiftProtobuf.Message, SwiftProtobuf
     if lhs.columns != rhs.columns {return false}
     if lhs._predicate != rhs._predicate {return false}
     if lhs.off != rhs.off {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoTable.TableInvariant: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = ProtoTable.protoMessageName + ".TableInvariant"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}predicate\0\u{1}off\0\u{3}on_request\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularMessageField(value: &self._predicate) }()
+      case 2: try { try decoder.decodeSingularBoolField(value: &self.off) }()
+      case 3: try { try decoder.decodeSingularBoolField(value: &self.onRequest) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    // The use of inline closures is to circumvent an issue where the compiler
+    // allocates stack space for every if/case branch local when no optimizations
+    // are enabled. https://github.com/apple/swift-protobuf/issues/1034 and
+    // https://github.com/apple/swift-protobuf/issues/1182
+    try { if let v = self._predicate {
+      try visitor.visitSingularMessageField(value: v, fieldNumber: 1)
+    } }()
+    if self.off != false {
+      try visitor.visitSingularBoolField(value: self.off, fieldNumber: 2)
+    }
+    if self.onRequest != false {
+      try visitor.visitSingularBoolField(value: self.onRequest, fieldNumber: 3)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoTable.TableInvariant, rhs: ProtoTable.TableInvariant) -> Bool {
+    if lhs._predicate != rhs._predicate {return false}
+    if lhs.off != rhs.off {return false}
+    if lhs.onRequest != rhs.onRequest {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

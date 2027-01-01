@@ -670,7 +670,12 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
   /// The number of steps for which it is faster to go through all formulas than to index them
   private static let maxStepsWithoutIndex = 3
 
-  private func invalidate(_ changes: EngineChanges) {
+  /// Makes everything pending that depends on the changes, directly or indirectly, and discards
+  /// the results of table invariants. Returns true if this includes the table `spared`, which stays
+  /// as it is.
+  @discardableResult
+  private func invalidate(_ changes: EngineChanges, sparing spared: EngineTable? = nil) -> Bool {
+    var isSparedAffected = false
     var changes = changes
     var step = 0
     var indices: [FormulaIndex] = []
@@ -683,12 +688,20 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       for (index, sheet) in self.sheets.enumerated() {
         next.add(indices.isEmpty ? sheet.invalidate(dependingOn: changes) :
                    sheet.invalidate(dependingOn: changes, index: indices[index]), of: sheet)
-        for table in sheet.tables where table.dependencies.contains(where: { changes.affect($0) }) {
-          if self.refreshesTables || table.definition.source.isRegion {
+        for table in sheet.tables {
+          let isAffected = table.dependencies.contains { changes.affect($0) }
+          if table === spared {
+            isSparedAffected = isSparedAffected || isAffected
+          } else if isAffected && (self.refreshesTables || table.definition.source.isRegion) {
             table.invalidate()
             next.add(tables: [table.definition.name], of: sheet)
-          } else if !table.isOutdated {
-            table.markOutdated()
+          } else {
+            if isAffected && !table.isOutdated {
+              table.markOutdated()
+            }
+            if table.isCheckAffected(by: changes) && table.discardCheck() {
+              next.add(tables: [table.definition.name], of: sheet)
+            }
           }
         }
       }
@@ -698,6 +711,7 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       }
       changes = next
     }
+    return isSparedAffected
   }
 
   // MARK: - Tables
@@ -723,6 +737,26 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     self.invalidate(changes)
   }
 
+  /// Makes everything pending that depends on a table, but not the table itself. Returns true if it
+  /// also depends on itself.
+  @discardableResult
+  func invalidateDependents(of table: EngineTable) -> Bool {
+    var changes = EngineChanges()
+    changes.add(tables: [table.definition.name], of: table.sheet)
+    return self.invalidate(changes, sparing: table)
+  }
+
+  /// Discards the results of table invariants that the user has asked for.
+  private func discardChecks(where condition: (EngineTable) -> Bool) {
+    var changes = EngineChanges()
+    for sheet in self.sheets {
+      for table in sheet.tables where condition(table) && table.discardCheck() {
+        changes.add(tables: [table.definition.name], of: sheet)
+      }
+    }
+    self.invalidate(changes)
+  }
+
   /// Has to be called when the data of assets has changed. `names` are their keys (see
   /// `AssetCatalog.key`).
   func assetsChanged(_ names: Set<String>) {
@@ -735,6 +769,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       for table in self.sheets.flatMap(\.tables) where isAffected(table) && !table.isPending {
         table.markOutdated()
       }
+    }
+    self.discardChecks {
+      AssetReference.isMentioned(names, in: $0.definition.tableInvariant?.predicate)
     }
   }
 
@@ -881,8 +918,10 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
 
   // MARK: - Formulas
 
-  /// Makes all formulas pending, and the views, since they can use the same definitions.
+  /// Makes all formulas pending, and the views, since they can use the same definitions. So can
+  /// table invariants, whose results are discarded.
   func invalidateFormulas() {
+    self.discardChecks { _ in true }
     for sheet in self.sheets {
       sheet.invalidateFormulas()
     }

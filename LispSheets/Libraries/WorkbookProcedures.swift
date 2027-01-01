@@ -6,6 +6,7 @@
 import Foundation
 import LispKit
 import LispKitCS
+import TabularData
 #if os(macOS)
 import AppKit
 #else
@@ -33,6 +34,9 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
 
   /// Set when the workbook is created
   weak var workbook: EngineWorkbook? = nil
+
+  /// The procedures of `value-equality`. There is one for each type, so code can recognize them.
+  private var equalities: [ValueType: Procedure] = [:]
 
   /// Registers the library with the library manager of `context`. The CS context of `context` has
   /// to be created before the library is imported.
@@ -103,6 +107,9 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     self.define(Procedure("cell-style-update!", self.cellStyleUpdate))
     self.define(Procedure("range-style-update!", self.rangeStyleUpdate))
     self.define(Procedure("table-names", self.tableNames))
+    self.define(Procedure("table-invariant-satisfied?", self.tableInvariantSatisfied))
+    self.define(Procedure("value-equality", self.valueEquality))
+    self.define(Procedure("equal-value-rows", self.equalValueRows))
     self.define(Procedure("table-refresh!", self.tableRefresh))
     self.define(Procedure("asset-names", self.assetNames))
     self.define(Procedure("asset-exists?", self.assetExists))
@@ -1043,17 +1050,96 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
     return .makeList(Exprs(try self.sheet(sheet).tableNames.map { .makeString($0) }))
   }
 
+  /// Has the table invariant of a loaded table neither failed nor found a violation? False if it is
+  /// only checked on request and was not checked since the last change.
+  private func tableInvariantSatisfied(_ sheet: Expr, _ name: Expr) throws -> Expr {
+    let table = try self.table(name, of: self.sheet(sheet))
+    switch table.invariantResult {
+      case nil:
+        return .makeBoolean(table.definition.requestedTableInvariant == nil)
+      case .satisfied:
+        return .true
+      case .violated, .failed:
+        return .false
+    }
+  }
+
+  /// `(value-equality table name)` returns the procedure that compares values of a column.
+  private func valueEquality(_ table: Expr, _ name: Expr) throws -> Expr {
+    let type = ValueType(try self.column(name, of: table))
+    if let procedure = self.equalities[type] {
+      return .procedure(procedure)
+    }
+    let procedure = Procedure("column-equality", { (value: Expr, other: Expr) -> Expr in
+      guard let key = type.key(of: value) else {
+        return .false
+      }
+      return .makeBoolean(key == type.key(of: other))
+    })
+    self.equalities[type] = procedure
+    return .procedure(procedure)
+  }
+
+  /// `(equal-value-rows table names columns comparison)` returns the numbers of the rows that have
+  /// the same values as another row in the given columns, whose values are in the vectors
+  /// `columns`. It takes linear time. Rows with a missing value are ignored. Returns `#f` if it
+  /// does not know how to compare the values of one of the columns in this way.
+  private func equalValueRows(_ table: Expr,
+                              _ names: Expr,
+                              _ columns: Expr,
+                              _ comparison: Expr) throws -> Expr {
+    guard let comparison = self.name(comparison).flatMap(ValueComparison.init) else {
+      return .false
+    }
+    var keys: [[TableValue]?] = []
+    var (names, columns) = (names, columns)
+    while case .pair(let name, let otherNames) = names,
+          case .pair(.vector(let values), let otherColumns) = columns {
+      let type = ValueType(try self.column(name, of: table))
+      if keys.isEmpty {
+        keys = Array(repeating: [], count: values.exprs.count)
+      }
+      for (row, value) in values.exprs.enumerated() {
+        guard let key = comparison.key(of: value, type) else {
+          return .false
+        }
+        if key == .missing {
+          keys[row] = nil
+        } else {
+          keys[row]?.append(key)
+        }
+      }
+      (names, columns) = (otherNames, otherColumns)
+    }
+    let rows = Dictionary(grouping: keys.indices.filter { keys[$0] != nil }) { keys[$0] }
+    return .makeList(Exprs(rows.values.filter { $0.count > 1 }.joined().sorted().map {
+      .makeNumber($0)
+    }))
+  }
+
+  private func column(_ name: Expr, of table: Expr) throws -> AnyColumn {
+    guard case .object(let object) = table, let frame = (object as? NativeDataFrame)?.frame else {
+      throw RuntimeError.type(table, expected: [NativeDataFrame.type])
+    }
+    guard let index = self.name(name).flatMap(frame.indexOfColumn) else {
+      throw self.failure("the table has no column $0", name)
+    }
+    return frame.columns[index]
+  }
+
+  private func table(_ name: Expr, of sheet: EngineSheet) throws -> EngineTable {
+    guard let table = self.name(name).flatMap({ sheet.table($0) }) else {
+      throw self.failure("the sheet $0 has no table $1", .makeString(sheet.name), name)
+    }
+    return table
+  }
+
   /// `(table-refresh! sheet [name])` lets a table, or all tables of a sheet, be loaded again after
   /// the program has ended.
   private func tableRefresh(_ sheet: Expr, _ name: Expr?) throws -> Expr {
     _ = try self.writingRun()
     let sheet = try self.sheet(sheet)
-    let table = try name.map { name -> EngineTable in
-      guard let table = self.name(name).flatMap({ sheet.table($0) }) else {
-        throw self.failure("the sheet $0 has no table $1", .makeString(sheet.name), name)
-      }
-      return table
-    }
+    let table = try name.map { try self.table($0, of: sheet) }
     try self.engine().invalidateTables { other in
       table.map { $0 === other } ?? (other.sheet === sheet)
     }
@@ -1730,5 +1816,154 @@ nonisolated struct StyleCoder {
     }
     return self.list([("top", expr(borders.top)), ("left", expr(borders.left)),
                       ("bottom", expr(borders.bottom)), ("right", expr(borders.right))])
+  }
+}
+
+///
+/// The types of columns as far as they determine which values are the same
+///
+nonisolated private enum ValueType {
+  case number
+  case boolean
+  case string
+  case date
+  case data
+  case array
+  case object
+
+  init(_ column: AnyColumn) {
+    switch ObjectIdentifier(column.wrappedElementType) {
+      case ObjectIdentifier(Int.self), ObjectIdentifier(Double.self):
+        self = .number
+      case ObjectIdentifier(Bool.self):
+        self = .boolean
+      case ObjectIdentifier(Date.self):
+        self = .date
+      case ObjectIdentifier(Data.self):
+        self = .data
+      case ObjectIdentifier([Any?].self):
+        self = .array
+      case ObjectIdentifier([String: Any?].self):
+        self = .object
+      default:
+        self = .string
+    }
+  }
+
+  /// Returns a key for a value as code sees it: two values of a column are the same if and only if
+  /// their keys are equal. Returns nil if the value does not have this type.
+  func key(of value: Expr) -> TableValue? {
+    switch (self, value) {
+      case (_, .void):
+        return .missing
+      case (.boolean, .true), (.boolean, .false):
+        return .boolean(value.isTrue)
+      case (_, .false):
+        // The procedures of `(lispkit data-frame)` use it for missing values
+        return .missing
+      case (.number, .fixnum), (.number, .flonum), (.string, .string), (.date, .object),
+           (.data, .bytes):
+        return ValueType.key(ofContent: value)
+      case (.array, .null), (.array, .pair):
+        return ValueType.elements(value).map { .array($0) }
+      case (.object, .null):
+        return .object([:])
+      case (.object, .pair):
+        return ValueType.members(value).map { .object($0) }
+      default:
+        return nil
+    }
+  }
+
+  /// Returns a key for a value whose type is not known, e.g. an element of an array.
+  private static func key(ofContent value: Expr) -> TableValue? {
+    switch value {
+      case .void:
+        return .missing
+      case .true, .false:
+        return .boolean(value.isTrue)
+      case .fixnum(let number):
+        return .integer(Int(number))
+      case .flonum(let number):
+        return Int(exactly: number).map { .integer($0) } ?? .double(number)
+      case .string(let text):
+        return .string(text as String)
+      case .object(let object):
+        return (object as? NativeDateTime)?.value.date.map { .date($0) }
+      case .bytes(let bytes):
+        return .data(Data(bytes.value))
+      case .null, .pair:
+        // For code, an empty object is the same as an empty array
+        return ValueType.members(value).flatMap { $0.isEmpty ? nil : .object($0) } ??
+               ValueType.elements(value).map { .array($0) }
+      default:
+        return nil
+    }
+  }
+
+  private static func elements(_ list: Expr) -> [TableValue]? {
+    var (list, elements): (Expr, [TableValue]) = (list, [])
+    while case .pair(let value, let rest) = list {
+      guard let element = ValueType.key(ofContent: value) else {
+        return nil
+      }
+      elements.append(element)
+      list = rest
+    }
+    return list.isNull ? elements : nil
+  }
+
+  /// The members of an object, which is an association list with symbols as keys
+  private static func members(_ list: Expr) -> [String: TableValue]? {
+    var (list, members): (Expr, [String: TableValue]) = (list, [:])
+    while case .pair(.pair(.symbol(let name), let value), let rest) = list {
+      guard let member = ValueType.key(ofContent: value) else {
+        return nil
+      }
+      members[name.identifier] = member
+      list = rest
+    }
+    return list.isNull ? members : nil
+  }
+}
+
+///
+/// Comparisons of the values of a column that do not need to compare all pairs of values, since two
+/// values are the same if they have the same key
+///
+nonisolated private enum ValueComparison: String {
+  /// By the type of the column
+  case type
+  case stringIgnoringCase = "string-ci=?"
+  case string = "string=?"
+  case number = "="
+  case equal = "equal?"
+
+  /// Returns nil if the procedure fails for such a value, or if it is not known to be the same as
+  /// the comparison of keys. Then, the procedure itself has to be called.
+  func key(of value: Expr, _ type: ValueType) -> TableValue? {
+    guard let key = type.key(of: value), key != .missing else {
+      return type.key(of: value)
+    }
+    switch (self, key) {
+      case (.type, _), (.string, .string), (.number, .integer), (.number, .double):
+        return key
+      case (.stringIgnoringCase, .string(let text)):
+        // Like in LispKit
+        return .string(text.lowercased())
+      case (.equal, .boolean), (.equal, .data):
+        return key
+      case (.equal, .integer):
+        // 0.0 and -0.0 are different for `equal?`
+        if case .fixnum = value {
+          return key
+        }
+        return nil
+      case (.equal, .string(let text)):
+        // Unlike `string=?`, it distinguishes different encodings of the same character
+        return .data(Data(text.utf8))
+      default:
+        return nil
+    }
   }
 }

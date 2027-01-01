@@ -700,6 +700,16 @@ nonisolated extension TableDefinition {
     } else {
       self.invariant = nil
     }
+    if message.hasTableInvariant {
+      let code = message.tableInvariant.predicate
+      self.tableInvariant = WholeTableInvariant(predicate: code.source,
+                                                syntax: try CSSyntax(code.syntax))
+      self.tableInvariant?.isOn = !message.tableInvariant.off
+      self.tableInvariant?.isOnRequest = message.tableInvariant.onRequest
+      self.tableInvariant?.unknown = UnknownFields(message.tableInvariant.withUnknownFields)
+    } else {
+      self.tableInvariant = nil
+    }
     self.source = try TableSource(message.source)
     self.unknownSource = UnknownFields(message.source.withUnknownFields)
     self.unknown = UnknownFields(message.withUnknownFields)
@@ -721,6 +731,13 @@ nonisolated extension TableDefinition {
       invariantMessage.predicate = ProtoCode(invariant.predicate, invariant.syntax)
       invariantMessage.off = !invariant.isOn
       message.invariant = invariantMessage
+    }
+    if let invariant = self.tableInvariant {
+      var invariantMessage = invariant.unknown.message(ProtoTable.TableInvariant.self)
+      invariantMessage.predicate = ProtoCode(invariant.predicate, invariant.syntax)
+      invariantMessage.off = !invariant.isOn
+      invariantMessage.onRequest = invariant.isOnRequest
+      message.tableInvariant = invariantMessage
     }
     var source = self.unknownSource.message(ProtoTableSource.self)
     if let kind = self.source.message {

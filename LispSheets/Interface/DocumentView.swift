@@ -942,6 +942,10 @@ struct WorkbookView: View {
         self.attempt {
           try self.model.setType(type, ofColumn: column, table: id, sheet: sheet.id)
         }
+      case .check:
+        Task {
+          try? await self.model.checkTable(id)
+        }
       case .resize(let area):
         self.attempt {
           try self.model.setArea(area, ofTable: id, sheet: sheet.id)

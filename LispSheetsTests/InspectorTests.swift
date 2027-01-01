@@ -70,6 +70,10 @@ struct InspectorTests {
     draft.commit(to: model, sheet: sheet.id)
     #expect(draft.error == nil && draft.table.invariant != nil)
     #expect(model.workbook.sheets[0].tables == sheet.tables)
+    draft.table.tableInvariant = WholeTableInvariant(predicate: "")
+    draft.commit(to: model, sheet: sheet.id)
+    #expect(draft.error == nil && draft.table.tableInvariant != nil)
+    #expect(model.workbook.sheets[0].tables == sheet.tables)
   }
 
   @Test func findsAssetsWithText() async throws {
