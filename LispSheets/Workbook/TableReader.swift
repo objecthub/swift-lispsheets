@@ -66,7 +66,8 @@ nonisolated enum TableReader {
       }
     }
     var result = TableRows(names: names, rows: rows, format: .text)
-    result.hasPlaceholderNames = !hasHeader
+    result.columns.hasPlaceholderNames = !hasHeader
+    result.origins = .records
     result.incompleteRows = incomplete
     return result
   }

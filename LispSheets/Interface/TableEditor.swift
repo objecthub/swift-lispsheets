@@ -12,12 +12,6 @@ import SwiftUI
 @Observable
 final class TableDraft {
 
-  /// A column with an identity, so that the user can change its name
-  struct Column: Identifiable {
-    let id = UUID()
-    var column: TableColumn
-  }
-
   /// A value for a parameter of a query, as the user types it into a cell
   struct Parameter: Identifiable {
     let id = UUID()
@@ -26,9 +20,9 @@ final class TableDraft {
     var value: CellValue? = nil
   }
 
-  /// Its columns, its parameters and its range are in the other properties.
+  /// Its parameters and its range are in the other properties. Changes of its columns get into the
+  /// document at once.
   var table: TableDefinition
-  var columns: [Column] = []
   var parameters: [Parameter] = []
   var region = ""
   var error: String? = nil
@@ -50,7 +44,6 @@ final class TableDraft {
     self.table.invariant = table.invariant ?? invariant
     self.table.tableInvariant = table.tableInvariant ?? tableInvariant
     self.saved = table
-    self.columns = table.columns.map { Column(column: $0) }
     self.parameters = []
     if case .sqliteQuery(_, _, let values) = table.source {
       self.parameters = values.map { Parameter(input: $0.input ?? $0.text, value: $0) }
@@ -65,10 +58,6 @@ final class TableDraft {
   /// The definition that the user has entered. An invariant without a predicate is left out.
   func definition() throws -> TableDefinition {
     var table = self.table
-    table.columns = self.columns.map(\.column)
-    guard !table.columns.contains(where: { $0.name.allSatisfy(\.isWhitespace) }) else {
-      throw TableError(String(localized: "Each column needs a name."))
-    }
     if table.invariant?.isEmpty ?? false {
       table.invariant = nil
     }
@@ -115,7 +104,8 @@ final class TableDraft {
         self.saved = table
         if let area = table.source.area {
           self.region = area.description
-          self.columns = table.columns.map { Column(column: $0) }
+          self.table.columns = table.columns
+          self.table.columnWidths = table.columnWidths
         }
       }
       self.error = nil
@@ -224,7 +214,6 @@ struct TableFields: View {
     case program
     case predicate
     case tablePredicate
-    case column(UUID)
     case parameter(UUID)
   }
 
@@ -255,11 +244,10 @@ struct TableFields: View {
         .textSelection(.enabled)
     }
     self.source
-    if self.draft.table.source.isRegion {
-      RegionColumns(model: self.model, sheet: self.sheet, draft: self.draft,
-                    changing: self.changed)
-    } else {
-      self.columnList
+    // The columns of a new table are known when it is added
+    if self.savedTable != nil {
+      TableColumns(model: self.model, sheet: self.sheet, draft: self.draft,
+                   changing: self.changed)
     }
     self.invariant
     self.tableInvariant
@@ -410,51 +398,10 @@ struct TableFields: View {
 
   // MARK: - Columns
 
-  private var columnList: some View {
-    Section {
-      ForEach(self.$draft.columns) { $column in
-        HStack {
-          TextField("Name", text: $column.column.name)
-            .labelsHidden()
-            .autocorrectionDisabled()
-            .focused(self.$field, equals: .column(column.id))
-          Picker("Type", selection: Binding { column.column.type } set: {
-            column.column.type = $0
-            self.changed()
-          }) {
-            ColumnTypeItems(type: column.column.type)
-          }
-          .labelsHidden()
-          .fixedSize()
-          self.deleteButton {
-            self.draft.columns.removeAll { $0.id == column.id }
-            self.changed()
-          }
-        }
-      }
-      if self.draft.columns.isEmpty,
-         let content = self.model.tableState(self.draft.table.id).content {
-        Button("Choose Columns and Types") {
-          self.draft.columns = content.columns.map { TableDraft.Column(column: $0) }
-          self.changed()
-        }
-      }
-      Button("Add Column") {
-        self.draft.columns.append(TableDraft.Column(column: TableColumn("", .string)))
-      }
-    } header: {
-      Text("Columns")
-    } footer: {
-      if self.draft.columns.isEmpty {
-        Text("The table has all columns of its source, with the types that fit best.")
-      }
-    }
-  }
-
   private var columnNames: [String] {
-    let columns = self.draft.columns.isEmpty ?
-      self.model.tableState(self.draft.table.id).content?.columns : self.draft.columns.map(\.column)
-    return columns?.map(\.name).filter { !$0.isEmpty } ?? []
+    let columns = self.draft.table.columns
+    return (columns.isEmpty ?
+              self.model.tableState(self.draft.table.id).content?.columns ?? [] : columns).map(\.name)
   }
 
   // MARK: - Invariants
@@ -731,36 +678,181 @@ struct ColumnTypeItems: View {
 }
 
 ///
-/// The columns of a table in cells. Their names are in the cells, or belong to the definition if the
-/// cells have none. Changes get into the document at once.
+/// The columns of a table. Changes get into the document at once. Of a table in cells, the names are
+/// in the cells, or belong to the definition if the cells have none. All other tables can have some
+/// columns of their source, in any order, under other names.
 ///
-private struct RegionColumns: View {
+private struct TableColumns: View {
   let model: WorkbookModel
   let sheet: SheetID
   let draft: TableDraft
   /// Called before the document changes, so that it has what the user has typed before
   let changing: () -> Void
 
+  private var id: TableID {
+    return self.draft.table.id
+  }
+
+  private var isRegion: Bool {
+    return self.draft.table.source.isRegion
+  }
+
   var body: some View {
-    let id = self.draft.table.id
-    let state = self.model.tableState(id)
-    Section("Columns") {
+    let state = self.model.tableState(self.id)
+    // While a column of the source is missing, the table has no content
+    let columns = state.error == nil ? state.content?.columns ?? self.draft.table.columns :
+      self.draft.table.columns
+    Section {
       if let error = state.error {
         Text(verbatim: error)
           .font(.caption)
           .foregroundStyle(.red)
       }
-      ForEach(state.content?.columns ?? [], id: \.name) { column in
-        HStack {
-          ColumnNameField(name: column.name) { name in
-            self.draft.attempt {
-              try self.model.renameColumn(column.name, to: name, ofTable: id, sheet: self.sheet)
-            }
+      if self.isRegion {
+        ForEach(columns, id: \.name) { column in
+          self.nameAndType(column)
+        }
+      } else {
+        ReorderableRows(count: columns.count, rowHeight: TableColumns.rowHeight) { source, target in
+          self.change {
+            $0.insert($0.remove(at: source), at: target)
           }
-          self.typeMenu(column)
+        } row: { index in
+          if columns.indices.contains(index) {
+            self.row(columns[index], at: index, of: columns, state.sourceColumns)
+          }
+        }
+        self.addMenu(columns, state.sourceColumns)
+      }
+    } header: {
+      Text("Columns")
+    } footer: {
+      if !self.isRegion {
+        if self.draft.table.columns.isEmpty {
+          Text("The table has all columns of its source, with the types that fit best.")
+        } else {
+          Text("The source itself does not change.")
         }
       }
     }
+  }
+
+  #if os(macOS)
+  private static let rowHeight: CGFloat = 48
+  #else
+  private static let rowHeight: CGFloat = 76
+  #endif
+
+  private func nameAndType(_ column: TableColumn) -> some View {
+    HStack {
+      ColumnNameField(name: column.name) { name in
+        self.draft.attempt {
+          try self.model.renameColumn(column.name, to: name, ofTable: self.id, sheet: self.sheet)
+        }
+      }
+      self.typeMenu(column)
+    }
+  }
+
+  private func row(_ column: TableColumn,
+                   at position: Int,
+                   of columns: [TableColumn],
+                   _ source: TableSourceColumns?) -> some View {
+    HStack {
+      VStack(alignment: .leading, spacing: 2) {
+        self.nameAndType(column)
+        self.sourceMenu(column, at: position, source)
+      }
+      Button("Remove from Table", systemImage: "minus.circle") {
+        self.change {
+          $0.remove(at: position)
+        }
+      }
+      .labelStyle(.iconOnly)
+      .buttonStyle(.borderless)
+      // Something has to remain
+      .disabled(columns.count == 1)
+      .help("Remove the column from the table, but not from its source")
+    }
+  }
+
+  private func change(_ change: (inout [TableColumn]) -> Void) {
+    self.changing()
+    self.draft.attempt {
+      try self.model.changeColumns(ofTable: self.id, sheet: self.sheet, change)
+    }
+  }
+
+  // MARK: - Columns of the source
+
+  /// Returns what a column of the source is called in the interface.
+  private func title(_ name: String) -> String {
+    if !self.draft.table.source.hasNames,
+       let number = Int(name.dropFirst(TableColumn.placeholderName(0).count - 1)) {
+      return String(localized: "Column \(String(number))")
+    }
+    return name
+  }
+
+  /// The column of the source, and the others that the user can choose instead
+  private func sourceMenu(_ column: TableColumn,
+                          at position: Int,
+                          _ source: TableSourceColumns?) -> some View {
+    let hasNames = self.draft.table.source.hasNames
+    let name = column.sourceName ??
+      (hasNames ? column.name : TableColumn.placeholderName(position + 1))
+    let isMissing = source.map { !$0.names.contains(name) } ?? false
+    return Menu {
+      Picker("Source Column", selection: Binding { name } set: { new in
+        self.change {
+          $0[position].sourceName = new
+        }
+      }) {
+        ForEach(source?.names.uniqued ?? [name], id: \.self) { name in
+          Text(verbatim: self.title(name)).tag(name)
+        }
+      }
+      .pickerStyle(.inline)
+      .labelsHidden()
+    } label: {
+      if isMissing {
+        Label("\(self.title(name)) is missing", systemImage: "exclamationmark.triangle.fill")
+          .foregroundStyle(.orange)
+      } else {
+        Text("from \(self.title(name))")
+          .foregroundStyle(.secondary)
+      }
+    }
+    .menuStyle(.button)
+    .buttonStyle(.borderless)
+    .font(.caption)
+    .lineLimit(1)
+    .disabled(source == nil)
+    .help(isMissing ? "The source has no such column. Choose another one." :
+            "The column of the source with the values")
+  }
+
+  private func addMenu(_ columns: [TableColumn], _ source: TableSourceColumns?) -> some View {
+    let used = Set(TableColumn.withSourceNames(columns, hasNames: self.draft.table.source.hasNames)
+      .compactMap(\.sourceName))
+    let unused = (source?.names ?? []).uniqued.filter {
+      !used.contains($0) && !$0.isEmpty && $0 != TableColumn.validName
+    }
+    return Menu("Add Column") {
+      ForEach(unused, id: \.self) { name in
+        Button {
+          self.change { columns in
+            let newName = name.unusedName { name in columns.contains { $0.name == name } }
+            columns.append(TableColumn(newName, .automatic, sourceName: name))
+          }
+        } label: {
+          Text(verbatim: self.title(name))
+        }
+      }
+    }
+    .disabled(unused.isEmpty)
+    .help(unused.isEmpty ? "The table has all columns of its source" :
+            "Add a column of the source to the table")
   }
 
   /// For an automatic type, this shows which one was found.
@@ -771,8 +863,7 @@ private struct RegionColumns: View {
       Picker("Type", selection: Binding { type } set: { type in
         self.changing()
         self.draft.attempt {
-          try self.model.setType(type, ofColumn: column.name, table: self.draft.table.id,
-                                 sheet: self.sheet)
+          try self.model.setType(type, ofColumn: column.name, table: self.id, sheet: self.sheet)
         }
       }) {
         ColumnTypeItems(type: type)
@@ -785,6 +876,14 @@ private struct RegionColumns: View {
     }
     .fixedSize()
     .help(type == .automatic ? "This type fits the values best" : "You have chosen this type")
+  }
+}
+
+private extension [String] {
+  /// The names without repetitions, in the same order
+  var uniqued: [String] {
+    var names: Set<String> = []
+    return self.filter { names.insert($0).inserted }
   }
 }
 

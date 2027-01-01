@@ -258,6 +258,14 @@ nonisolated extension CSFormula {
   /// Returns the source of the formula after columns or rows of the sheet called `name` were moved,
   /// or nil if it stays the same. `isInSheet` tells whether the formula belongs to this sheet.
   func source(after plan: MovePlan, ofSheet name: String, isInSheet: Bool) -> String? {
+    return self.source(ofSheet: name, isInSheet: isInSheet) { plan.moved($0) }
+  }
+
+  /// Returns the source of the formula with other references to the sheet called `name`, or nil if it
+  /// stays the same. `isInSheet` tells whether the formula belongs to this sheet.
+  func source(ofSheet name: String,
+              isInSheet: Bool,
+              _ moved: (CSReference) throws -> CSReference) rethrows -> String? {
     guard self.relocatable else {
       return nil
     }
@@ -265,7 +273,7 @@ nonisolated extension CSFormula {
     var result = String.UnicodeScalarView()
     var offset = 0
     for ref in self.references where ref.inCurrentSheet ? isInSheet : ref.sheetName == name {
-      let reference = plan.moved(ref.reference)
+      let reference = try moved(ref.reference)
       if reference != ref.reference {
         result.append(contentsOf: scalars[offset..<ref.offset])
         result.append(contentsOf: reference.text.unicodeScalars)

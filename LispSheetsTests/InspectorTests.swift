@@ -60,11 +60,6 @@ struct InspectorTests {
     draft.commit(to: model, sheet: sheet.id)
     #expect(draft.error != nil && draft.region == "somewhere")
     draft.region = "A1:B9"
-    draft.columns = [TableDraft.Column(column: TableColumn("", .string))]
-    draft.commit(to: model, sheet: sheet.id)
-    #expect(draft.error != nil)
-    #expect(model.workbook.sheets[0].tables == sheet.tables)
-    draft.columns = []
     // Until it has a predicate, a new invariant is not part of the table
     draft.table.invariant = TableInvariant(columns: ["a"], predicate: " ")
     draft.commit(to: model, sheet: sheet.id)

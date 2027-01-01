@@ -687,9 +687,13 @@ nonisolated extension TableDefinition {
     self.id = try TableID(checking: message.id)
     self.name = message.name
     self.columns = message.columns.map { message in
-      var column = TableColumn(message.name, ColumnType(message.type))
+      var column = TableColumn(message.name, ColumnType(message.type),
+                               sourceName: message.sourceName.isEmpty ? nil : message.sourceName)
       column.unknown = UnknownFields(message.withUnknownFields)
       return column
+    }
+    self.columnWidths = Dictionary(message.columnWidths.map { ($0.column, $0.width) }) {
+      first, _ in first
     }
     if message.hasInvariant {
       let code = message.invariant.predicate
@@ -723,7 +727,14 @@ nonisolated extension TableDefinition {
       var message = column.unknown.message(ProtoTable.Column.self)
       message.name = column.name
       message.type = column.type.message
+      message.sourceName = column.sourceName ?? ""
       return message
+    }
+    message.columnWidths = self.columnWidths.sorted { $0.key < $1.key }.map { entry in
+      .with {
+        $0.column = entry.key
+        $0.width = entry.value
+      }
     }
     if let invariant = self.invariant {
       var invariantMessage = invariant.unknown.message(ProtoTable.Invariant.self)

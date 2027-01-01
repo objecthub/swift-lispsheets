@@ -119,7 +119,7 @@ struct TableMarks: View {
         continue
       }
       let column = cells.columns.lowerBound + index
-      for row in visible where rows.contains(row - firstRow) {
+      for row in visible where rows[row - firstRow] != nil {
         context.fill(Path(self.geometry.frame(of: CellPosition(column: column, row: row))),
                      with: .color(.orange.opacity(0.22)))
       }

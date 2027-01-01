@@ -1702,6 +1702,9 @@ nonisolated struct ProtoTable: Sendable {
   /// Clears the value of `tableInvariant`. Subsequent reads from it will return its default value.
   mutating func clearTableInvariant() {self._tableInvariant = nil}
 
+  /// The other columns have the default width
+  var columnWidths: [ProtoTable.ColumnWidth] = []
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   nonisolated enum ColumnType: SwiftProtobuf.Enum, Swift.CaseIterable {
@@ -1776,6 +1779,25 @@ nonisolated struct ProtoTable: Sendable {
     var name: String = String()
 
     var type: ProtoTable.ColumnType = .unspecified
+
+    /// What the column is called in the source; empty if it has the same name there
+    var sourceName: String = String()
+
+    var unknownFields = SwiftProtobuf.UnknownStorage()
+
+    init() {}
+  }
+
+  /// The width of a column in the table view
+  nonisolated struct ColumnWidth: Sendable {
+    // SwiftProtobuf.Message conformance is added in an extension below. See the
+    // `Message` and `Message+*Additions` files in the SwiftProtobuf library for
+    // methods supported on all messages.
+
+    /// The name of the column
+    var column: String = String()
+
+    var width: Double = 0
 
     var unknownFields = SwiftProtobuf.UnknownStorage()
 
@@ -4523,7 +4545,7 @@ nonisolated extension ProtoBorders.Edge: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension ProtoTable: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Table"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}columns\0\u{1}invariant\0\u{1}source\0\u{3}table_invariant\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}id\0\u{1}name\0\u{1}columns\0\u{1}invariant\0\u{1}source\0\u{3}table_invariant\0\u{3}column_widths\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4537,6 +4559,7 @@ nonisolated extension ProtoTable: SwiftProtobuf.Message, SwiftProtobuf._MessageI
       case 4: try { try decoder.decodeSingularMessageField(value: &self._invariant) }()
       case 5: try { try decoder.decodeSingularMessageField(value: &self._source) }()
       case 6: try { try decoder.decodeSingularMessageField(value: &self._tableInvariant) }()
+      case 7: try { try decoder.decodeRepeatedMessageField(value: &self.columnWidths) }()
       default: break
       }
     }
@@ -4565,6 +4588,9 @@ nonisolated extension ProtoTable: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     try { if let v = self._tableInvariant {
       try visitor.visitSingularMessageField(value: v, fieldNumber: 6)
     } }()
+    if !self.columnWidths.isEmpty {
+      try visitor.visitRepeatedMessageField(value: self.columnWidths, fieldNumber: 7)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -4575,6 +4601,7 @@ nonisolated extension ProtoTable: SwiftProtobuf.Message, SwiftProtobuf._MessageI
     if lhs._invariant != rhs._invariant {return false}
     if lhs._source != rhs._source {return false}
     if lhs._tableInvariant != rhs._tableInvariant {return false}
+    if lhs.columnWidths != rhs.columnWidths {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -4586,7 +4613,7 @@ nonisolated extension ProtoTable.ColumnType: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension ProtoTable.Column: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = ProtoTable.protoMessageName + ".Column"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}type\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}name\0\u{1}type\0\u{3}source_name\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -4596,6 +4623,7 @@ nonisolated extension ProtoTable.Column: SwiftProtobuf.Message, SwiftProtobuf._M
       switch fieldNumber {
       case 1: try { try decoder.decodeSingularStringField(value: &self.name) }()
       case 2: try { try decoder.decodeSingularEnumField(value: &self.type) }()
+      case 3: try { try decoder.decodeSingularStringField(value: &self.sourceName) }()
       default: break
       }
     }
@@ -4608,12 +4636,51 @@ nonisolated extension ProtoTable.Column: SwiftProtobuf.Message, SwiftProtobuf._M
     if self.type != .unspecified {
       try visitor.visitSingularEnumField(value: self.type, fieldNumber: 2)
     }
+    if !self.sourceName.isEmpty {
+      try visitor.visitSingularStringField(value: self.sourceName, fieldNumber: 3)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
   static func ==(lhs: ProtoTable.Column, rhs: ProtoTable.Column) -> Bool {
     if lhs.name != rhs.name {return false}
     if lhs.type != rhs.type {return false}
+    if lhs.sourceName != rhs.sourceName {return false}
+    if lhs.unknownFields != rhs.unknownFields {return false}
+    return true
+  }
+}
+
+nonisolated extension ProtoTable.ColumnWidth: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
+  static let protoMessageName: String = ProtoTable.protoMessageName + ".ColumnWidth"
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}column\0\u{1}width\0")
+
+  mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
+    while let fieldNumber = try decoder.nextFieldNumber() {
+      // The use of inline closures is to circumvent an issue where the compiler
+      // allocates stack space for every case branch when no optimizations are
+      // enabled. https://github.com/apple/swift-protobuf/issues/1034
+      switch fieldNumber {
+      case 1: try { try decoder.decodeSingularStringField(value: &self.column) }()
+      case 2: try { try decoder.decodeSingularDoubleField(value: &self.width) }()
+      default: break
+      }
+    }
+  }
+
+  func traverse<V: SwiftProtobuf.Visitor>(visitor: inout V) throws {
+    if !self.column.isEmpty {
+      try visitor.visitSingularStringField(value: self.column, fieldNumber: 1)
+    }
+    if self.width.bitPattern != 0 {
+      try visitor.visitSingularDoubleField(value: self.width, fieldNumber: 2)
+    }
+    try unknownFields.traverse(visitor: &visitor)
+  }
+
+  static func ==(lhs: ProtoTable.ColumnWidth, rhs: ProtoTable.ColumnWidth) -> Bool {
+    if lhs.column != rhs.column {return false}
+    if lhs.width != rhs.width {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

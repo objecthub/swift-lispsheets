@@ -81,6 +81,7 @@ final class WorkbookModel {
     case invalidTableName(String)
     case duplicateTableName(String)
     case overlappingTables(String)
+    case tableNotLoaded(String)
     case invalidColumnName(String)
     case duplicateColumnName(String)
     case computedColumnName(String)
@@ -142,6 +143,8 @@ final class WorkbookModel {
           return "The sheet already has a table “\(name)”."
         case .overlappingTables(let name):
           return "Some of these cells belong to the table “\(name)”. Tables cannot overlap."
+        case .tableNotLoaded(let name):
+          return "The table “\(name)” is being loaded. Try again when it is complete."
         case .invalidColumnName(let name):
           return "“\(name)” cannot be the name of a column."
         case .duplicateColumnName(let name):
@@ -1236,7 +1239,7 @@ final class WorkbookModel {
   /// Changes the contents of cells for the user, as one undo step. If a program has added change
   /// handlers for the cells, they run next. While a change handler is running, the edit is only
   /// shown; the document gets it afterwards.
-  private func setContents(_ contents: [CellPosition: CellContent?],
+  func setContents(_ contents: [CellPosition: CellContent?],
                            sheet id: SheetID,
                            _ name: String = "Edit Cell") throws {
     let index = try self.index(of: id)
@@ -3056,7 +3059,7 @@ final class WorkbookModel {
   }
 
   /// Does the active view hide some of the rows of `area`?
-  private func hidesRows(in area: StyleArea, ofSheet id: SheetID) -> Bool {
+  func hidesRows(in area: StyleArea, ofSheet id: SheetID) -> Bool {
     guard let hidden = self.activeViews[id]?.hiddenRows else {
       return false
     }
@@ -3264,17 +3267,43 @@ final class WorkbookModel {
     try self.setTable(sheet.table(table, hasNames: hasNames), ofSheet: sheetID)
   }
 
+  // MARK: - Columns of tables
+
+  /// Returns the columns of a table for changing one of them. If the definition has none, these are
+  /// the ones of its source with automatic types.
+  private func columns(of table: TableDefinition, sheet: SheetID) throws -> [TableColumn] {
+    guard table.columns.isEmpty else {
+      return table.columns
+    }
+    let content: TableContent?
+    if table.source.isRegion {
+      content = try self.preview(of: table, ofSheet: sheet)
+    } else {
+      let state = self.tableState(table.id)
+      content = state.isPending ? nil : state.content
+    }
+    guard let content else {
+      throw ModelError.tableNotLoaded(table.name)
+    }
+    return content.columns.map {
+      TableColumn($0.name, .automatic, sourceName: $0.sourceName)
+    }
+  }
+
+  private func table(_ id: TableID, ofSheet sheet: SheetID) throws -> TableDefinition {
+    guard let table = self.workbook[sheet: sheet]?.tables.first(where: { $0.id == id }) else {
+      throw ModelError.unknownTable
+    }
+    return table
+  }
+
   /// Chooses the type of a column. The other columns keep their types.
   func setType(_ type: ColumnType,
                ofColumn name: String,
                table id: TableID,
                sheet sheetID: SheetID) throws {
-    var table = try self.region(id, ofSheet: sheetID)
-    if table.columns.isEmpty {
-      table.columns = try self.preview(of: table, ofSheet: sheetID).columns.map {
-        TableColumn($0.name, .automatic)
-      }
-    }
+    var table = try self.table(id, ofSheet: sheetID)
+    table.columns = try self.columns(of: table, sheet: sheetID)
     guard let index = table.columns.firstIndex(where: { $0.name == name }) else {
       throw ModelError.unknownTable
     }
@@ -3283,7 +3312,49 @@ final class WorkbookModel {
     try self.setTable(sheet.simplified(table), ofSheet: sheetID)
   }
 
-  /// Renames a column. If its name is in a cell, this is an edit of the cell. Formulas follow.
+  /// Changes which columns of its source a table has, and their order. In `change`, every column
+  /// has a source name.
+  func changeColumns(ofTable id: TableID,
+                     sheet sheetID: SheetID,
+                     _ change: (inout [TableColumn]) -> Void) throws {
+    var table = try self.table(id, ofSheet: sheetID)
+    guard !table.source.isRegion else {
+      throw ModelError.unknownTable
+    }
+    let old = try self.columns(of: table, sheet: sheetID)
+    var columns = TableColumn.withSourceNames(old, hasNames: table.source.hasNames)
+    change(&columns)
+    // Without columns, the table would have all of them
+    guard !columns.isEmpty else {
+      return
+    }
+    table.removeColumns(Set(old.map(\.name)).subtracting(columns.map(\.name)))
+    table.columns = TableColumn.withoutSourceNames(columns, hasNames: table.source.hasNames)
+    try self.setTable(table, ofSheet: sheetID)
+  }
+
+  /// Sets the widths of columns in the table view; nil is the default width.
+  func setColumnWidths(_ widths: [String: Double?],
+                       ofTable id: TableID,
+                       sheet sheetID: SheetID) throws {
+    let index = try self.index(of: sheetID)
+    try self.checkUndamaged(.sheet(sheetID))
+    guard let position = self.workbook.sheets[index].tables.firstIndex(where: { $0.id == id }) else {
+      throw ModelError.unknownTable
+    }
+    var table = self.workbook.sheets[index].tables[position]
+    for (name, width) in widths {
+      table.columnWidths[name] = width
+    }
+    if table != self.workbook.sheets[index].tables[position] {
+      self.change("Change Column Width") { workbook in
+        workbook.sheets[index].tables[position] = table
+      }
+    }
+  }
+
+  /// Renames a column. If its name is in a cell, this is an edit of the cell. The source of other
+  /// tables stays the same. Formulas follow.
   func renameColumn(_ name: String,
                     to newName: String,
                     ofTable id: TableID,
@@ -3291,12 +3362,14 @@ final class WorkbookModel {
     guard name != newName else {
       return
     }
-    var table = try self.region(id, ofSheet: sheetID)
-    let names = try self.preview(of: table, ofSheet: sheetID).columns.map(\.name)
+    var table = try self.table(id, ofSheet: sheetID)
+    let columns = table.source.isRegion ?
+      try self.preview(of: table, ofSheet: sheetID).columns :
+      try self.columns(of: table, sheet: sheetID)
     guard !newName.allSatisfy(\.isWhitespace), newName != TableColumn.validName else {
       throw ModelError.invalidColumnName(newName)
     }
-    guard !names.contains(newName) else {
+    guard !columns.contains(where: { $0.name == newName }) else {
       throw ModelError.duplicateColumnName(newName)
     }
     let index = try self.index(of: sheetID)
@@ -3309,16 +3382,15 @@ final class WorkbookModel {
       try self.setContents([pos: .value(CellValue(newName))], sheet: sheetID, "Rename Column")
       return
     }
-    table.columns = table.positionalColumns
-    guard let column = table.columns.firstIndex(where: { $0.name == name }),
+    table.columns = table.source.isRegion ? table.positionalColumns :
+      TableColumn.withSourceNames(columns, hasNames: table.source.hasNames)
+    guard table.columns.contains(where: { $0.name == name }),
           let position = sheet.tables.firstIndex(where: { $0.id == id }) else {
       throw ModelError.unknownTable
     }
     try self.checkUndamaged(.sheet(sheetID))
-    table.columns[column].name = newName
-    if let columns = table.invariant?.columns {
-      table.invariant?.columns = columns.map { $0 == name ? newName : $0 }
-    }
+    table.renameColumns([name: newName])
+    table.columns = TableColumn.withoutSourceNames(table.columns, hasNames: table.source.hasNames)
     let change = NameChange(kind: .column(sheet: sheet.name, table: table.name), old: name,
                             new: newName)
     self.change("Rename Column") { workbook in
@@ -3326,6 +3398,63 @@ final class WorkbookModel {
       workbook.renameUses(change)
     }
     self.findUses(after: change)
+  }
+
+  // MARK: - Rows of tables
+
+  /// Shows an edit of the rows of a table until it is loaded again. Does nothing if the table was
+  /// loaded meanwhile.
+  func showEdit(ofTable id: TableID,
+                _ old: TableOrigins,
+                _ change: (inout TableContent) -> Void) {
+    if self.tableStates[id]?.content?.origins == old {
+      self.tableStates[id]?.content.map { content in
+        var content = content
+        change(&content)
+        self.tableStates[id]?.content = content
+      }
+    }
+  }
+
+  /// Deletes rows of a table in cells (see `TableRowRemoval`). Formulas that refer to the cells
+  /// below them follow. This waits until the engine is free, since it finds the references.
+  /// `origins` is where the rows of the table were when the user has chosen them.
+  func deleteRows(_ rows: Set<Int>,
+                  ofTable id: TableID,
+                  _ origins: TableOrigins,
+                  sheet sheetID: SheetID) async throws {
+    guard !rows.isEmpty else {
+      return
+    }
+    try await self.whenFree {
+      let index = try self.index(of: sheetID)
+      let table = try self.region(id, ofSheet: sheetID)
+      for sheet in self.workbook.sheets {
+        try self.checkUndamaged(.sheet(sheet.id))
+      }
+      guard let area = table.source.area, origins == table.source.origins else {
+        throw ModelError.tableNotLoaded(table.name)
+      }
+      guard let engine = self.engine else {
+        throw ModelError.notLoaded
+      }
+      let removal = TableRowRemoval(rows, of: area)
+      let changed = StyleArea(removal.changedArea)
+      guard !self.hidesRows(in: changed, ofSheet: sheetID) else {
+        throw TableRowRemoval.RemovalError.hiddenRows
+      }
+      var workbook = self.workbook
+      WorkbookModel.setSources(try engine.sources(after: removal, ofSheet: sheetID), in: &workbook)
+      workbook.setPredicates(engine.predicates(in: self.workbook, after: removal, ofSheet: sheetID))
+      try workbook.sheets[index].apply(removal, toTable: id)
+      self.commitPaste(workbook, rows.count == 1 ? "Delete Row" : "Delete Rows",
+                       edited: [(sheetID, changed)])
+      self.showEdit(ofTable: id, origins) { content in
+        let first = table.source.firstDataRow ?? 0
+        content.remove(Set(rows.map { $0 - first }))
+        content.setArea(removal.remainingArea)
+      }
+    }
   }
 
   // MARK: - Files of tables

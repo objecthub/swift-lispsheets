@@ -24,7 +24,7 @@ a separate environment per sheet, and it is final. LispKitCS itself is unchanged
 | Document app: opening, saving, undo, trust | Implemented |
 | Tables: sources, types, invariants, refresh, definitions in the app | Implemented |
 | [Tables in a sheet](#working-with-tables): creating them from cells, outline, growing, renaming columns | Implemented |
-| [New table view, editing files and databases as tables](#working-with-tables) | Not implemented |
+| [Editing files and databases as tables](#working-with-tables) | Not implemented |
 | Writing from programs: `(lispsheets workbook)`, `populate`, commands in the menu | Implemented |
 | Console for expressions and errors | Implemented on macOS |
 | [Buttons in sheets](#buttons-in-sheets) | Implemented |
@@ -1217,7 +1217,8 @@ source it does not know, and shows the table as unavailable.
 
 ### Working with tables
 
-*The part "Tables in a sheet" is implemented. The rest of this section is a proposal.*
+*The parts "Tables in a sheet", "Table view" and "Columns of files and databases" are implemented, and
+of the editable sources the regions of a sheet. The rest of this section is a proposal.*
 
 Every table is edited where its rows are stored: in the cells of the sheet, in the file, or in the
 database. There is no second copy. There is a [mockup](https://claude.ai/artifact/DNNE3WRHDeDthm1UCUgfmk).
@@ -1263,16 +1264,40 @@ YAML files stay read only, since writing them could lose comments and layout.
 
 - **Look.** The table view looks like a sheet: the names and types of the columns stay at the top, the
   numbers of the rows at the left, numbers are on the right, and booleans are checkboxes. A value that
-  does not fit is shown as it is in the source, with an orange background. Until now, it is missing.
+  does not fit is shown as it is in the source, with an orange background. For formulas, it is
+  missing. Rows are numbered from 0, as in formulas.
 - **Widths.** The user drags the border of a column, or double-clicks it to fit the content. Widths
-  are saved with the table. Columns without one fit their first rows.
+  are saved with the table by the names of its columns. They follow when a column is renamed, and two
+  tables from the same file have their own. Changing a width does not load the table again. Columns
+  without one fit their first rows.
 - **Columns.** A click on a name opens a menu for changing the type, renaming the column, and removing
-  it from the table. For CSV and TSV, it can also insert a column into the file or delete one from it.
+  it from the table. A column of a region cannot be removed, since it is a part of the cells. For CSV
+  and TSV, the menu will also insert a column into the file or delete one from it.
 - **Rows.** The last line is for a new row. Below the table are buttons for adding and deleting rows,
   the number of rows, and a filter for those that are not valid. If a table cannot be edited, the
   reason is there.
-- **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste.
+- **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste. Pasting
+  more rows than the table has adds rows. Pasting more columns is refused, and nothing is cut off.
 - **iPhone and iPad** have the same view in the panel Tables.
+
+**Editing a region in the table view**
+
+Every change is an edit of the cells, with one undo step, so formulas, change handlers and the size of
+the table follow as in the sheet. What is not possible has a reason, which is shown below the rows.
+
+- **Values.** Cells with formulas are read only, and formulas cannot be typed here. A value that does
+  not fit its column is accepted and marked. If the user has chosen the type Text for the column, all
+  input is text, also `42`. With an automatic type, input is read as in the sheet, so that it can
+  change the type.
+- **New rows** use the first empty row of the area, or the one below it. If this row has content, no
+  row can be added. Nothing is pushed down.
+- **Deleting rows** moves only cells in the columns of the table up, with their styles. Cells beside and
+  below the table stay, and the area gets smaller. References to a deleted cell become `#REF`.
+  References to cells that move, and ranges that start or end among them, follow. Other ranges stay as
+  they are, such as one that goes beyond the end of the table. It is refused if merged cells are in the
+  way, if a sheet view hides some of the rows, or if a range starts or ends among the cells that move
+  and also contains cells beside the table.
+- **Without rows**, the table keeps its names, or one empty row if it has no names.
 
 **Columns of files and databases**
 
@@ -1283,8 +1308,14 @@ YAML files stay read only, since writing them could lose comments and layout.
 - **Choosing columns.** "Add Column" offers the columns of the source that the table does not use.
   Removing a column from the table does not delete it from the source. Dragging changes the order.
 - **Missing columns.** If the source no longer has a column, for example after the file was replaced,
-  the inspector marks it, and the user chooses another one. The name and the type stay.
+  the table fails to load, as before. The inspector marks the column, and the user chooses another one.
+  The name and the type stay.
 - **Files without names** in the first row have the columns 1, 2 and so on.
+
+**Where rows come from.** For each row, the app knows its place in the source: the row of the sheet, the
+position of the record in the file, or the key of the record in the database, which is its `rowid`, or
+the primary key if the table has none. Rows of views, queries and programs have no such place. The
+following parts need it.
 
 **Editing files**
 
@@ -1326,7 +1357,7 @@ of a query can be a formula.
 
 1. Tables in a sheet: creating, outline, inspector, growing, renaming columns (implemented)
 2. The new table view with column widths, the mapping of columns, and editing tables that are
-   regions
+   regions (implemented)
 3. Editing CSV, TSV and JSON files
 4. Databases: choosing tables, parameters with formulas, editing records
 

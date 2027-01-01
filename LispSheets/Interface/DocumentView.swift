@@ -464,7 +464,8 @@ struct WorkbookView: View {
       case .table(let id, let sheetID):
         if let sheet = self.model.snapshot(ofSheet: sheetID),
            let table = sheet.tables.first(where: { $0.id == id }) {
-          TableContentView(model: self.model, table: table, sheetName: sheet.name)
+          TableContentView(model: self.model, table: table, sheet: sheetID,
+                           sheetName: sheet.name, isEditable: self.canChange)
             .id(id)
             .padding()
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -2847,7 +2848,7 @@ struct WorkbookView: View {
   }
 }
 
-private extension KeyEquivalent {
+extension KeyEquivalent {
   /// What a Mac sends for Tab with the Shift key
   static let backTab = KeyEquivalent("\u{19}")
 }

@@ -144,10 +144,40 @@ struct TableReaderTests {
     CREATE VIEW cheap AS SELECT name FROM items WHERE price < 3;
     """
 
+  @Test func rowsKnowWhereTheyComeFrom() throws {
+    let csv = try TableReader.csv(Data("a\n1\n\n2\n".utf8), delimiter: ",", hasHeader: true)
+    #expect(csv.origins[1] == .record(1))
+    #expect(try TableReader.json(Data("[{}]".utf8)).origins[0] == .record(0))
+    let reader = try DatabaseReader(try TableReaderTests.database("""
+      CREATE TABLE plain (name TEXT);
+      INSERT INTO plain VALUES ('a'), ('b'), ('c');
+      DELETE FROM plain WHERE name = 'b';
+      CREATE TABLE odd (rowid TEXT, _ROWID_ TEXT);
+      INSERT INTO odd VALUES ('x', 'y');
+      CREATE TABLE full (rowid TEXT, _rowid_ TEXT, oid TEXT);
+      INSERT INTO full VALUES ('x', 'y', 'z');
+      CREATE TABLE keyed (v TEXT, "b ""c" INTEGER, a TEXT, PRIMARY KEY (a, "b ""c")) WITHOUT ROWID;
+      INSERT INTO keyed VALUES ('v', 2, 'k');
+      CREATE VIEW names AS SELECT name FROM plain;
+      """))
+    let plain = try reader.rows(ofTable: "plain")
+    #expect(plain.columns.names == ["name"] && plain.rows == [[.string("a")], [.string("c")]])
+    #expect(plain.origins == .keys([[.integer(1)], [.integer(3)]], names: ["rowid"]))
+    let odd = try reader.rows(ofTable: "odd")
+    #expect(odd.columns.names == ["rowid", "_ROWID_"])
+    #expect(odd.origins[0] == .key([.integer(1)], names: ["oid"]))
+    #expect(try reader.rows(ofTable: "full").origins == .none)
+    let keyed = try reader.rows(ofTable: "keyed")
+    #expect(keyed.columns.names == ["v", "b \"c", "a"])
+    #expect(keyed.origins[0] == .key([.string("k"), .integer(2)], names: ["a", "b \"c"]))
+    #expect(try reader.rows(ofTable: "names").origins == .none)
+    #expect(try reader.rows("SELECT * FROM plain").origins == .none)
+  }
+
   @Test func readsDatabases() throws {
     let reader = try DatabaseReader(try TableReaderTests.database(TableReaderTests.shop))
     #expect(try reader.tableNames() == ["cheap", "items", "odd \"name"])
-    #expect(try reader.rows(ofTable: "odd \"name").names == ["id", "note"])
+    #expect(try reader.rows(ofTable: "odd \"name").columns.names == ["id", "note"])
     let items = try TableContent(reader.rows(ofTable: "items"), columns: [
       TableColumn("name", .string), TableColumn("active", .boolean), TableColumn("added", .date),
       TableColumn("image", .data)
@@ -162,7 +192,7 @@ struct TableReaderTests {
     let reader = try DatabaseReader(try TableReaderTests.database(TableReaderTests.shop))
     let rows = try reader.rows("SELECT name, price * ? AS total FROM items WHERE name = ?;",
                                parameters: [CellValue(2), CellValue("Mate")])
-    #expect(rows.names == ["name", "total"])
+    #expect(rows.columns.names == ["name", "total"])
     #expect(rows.rows == [[.string("Mate"), .double(6)]])
     for query in ["", "SELECT", "SELECT * FROM missing", "DELETE FROM items", "SELECT ?",
                   "SELECT 1; SELECT 2", "CREATE TABLE t (a)"] {

@@ -302,6 +302,7 @@ private struct PasteSpecialItems: View {
 ///
 struct ClipboardCommands: Commands {
   @FocusedValue(\.cellAction) private var cellAction
+  @FocusedValue(\.tableAction) private var tableAction
 
   var body: some Commands {
     CommandGroup(replacing: .pasteboard) {
@@ -342,8 +343,8 @@ struct ClipboardCommands: Commands {
                       _ action: CellAction,
                       _ textAction: Selector) -> some View {
     Button(title) {
-      if let cellAction = self.cellAction {
-        cellAction(action)
+      if let perform = self.cellAction ?? self.tableAction {
+        perform(action)
       } else {
         #if os(macOS)
         NSApp.sendAction(textAction, to: nil, from: nil)
@@ -398,6 +399,17 @@ struct InsertCommands: Commands {
 extension FocusedValues {
   private struct CellActionKey: FocusedValueKey {
     typealias Value = (CellAction) -> Void
+  }
+
+  private struct TableActionKey: FocusedValueKey {
+    typealias Value = (CellAction) -> Void
+  }
+
+  /// Cuts, copies, pastes, deletes or selects values while the table view has the focus. It has none
+  /// of the other actions.
+  var tableAction: ((CellAction) -> Void)? {
+    get { self[TableActionKey.self] }
+    set { self[TableActionKey.self] = newValue }
   }
 
   /// Performs an action with the selected cells while the grid has the focus

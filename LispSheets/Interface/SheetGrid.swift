@@ -646,9 +646,9 @@ struct SheetGrid: View {
   }
 
   #if os(macOS)
-  private static let outside = Color(nsColor: .underPageBackgroundColor)
+  static let outside = Color(nsColor: .underPageBackgroundColor)
   #else
-  private static let outside = Color(uiColor: .secondarySystemBackground)
+  static let outside = Color(uiColor: .secondarySystemBackground)
   #endif
 
   /// The button after the last name for adding columns or rows
@@ -2385,10 +2385,10 @@ private struct CellDrop: DropDelegate {
 /// Opens a menu that depends on where the user clicks. The modifier `contextMenu` cannot do this,
 /// and one for each visible cell makes scrolling slower.
 ///
-private struct ContextMenuArea: NSViewRepresentable {
+struct ContextMenuArea<Content: View>: NSViewRepresentable {
 
   final class MenuView: NSView {
-    var content: ((CGPoint) -> CellMenu)? = nil
+    var content: ((CGPoint) -> Content)? = nil
 
     override var isFlipped: Bool {
       return true
@@ -2410,7 +2410,7 @@ private struct ContextMenuArea: NSViewRepresentable {
     }
   }
 
-  let content: (CGPoint) -> CellMenu
+  let content: (CGPoint) -> Content
 
   func makeNSView(context: Context) -> MenuView {
     return MenuView()
@@ -2426,7 +2426,7 @@ private struct ContextMenuArea: NSViewRepresentable {
 /// Shows where the user can drag the border between two names. On macOS, it is visible while the
 /// pointer is over it.
 ///
-private struct ResizeHandle: View {
+struct ResizeHandle: View {
   let isColumn: Bool
   let isDragged: Bool
 

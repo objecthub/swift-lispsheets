@@ -103,7 +103,7 @@ struct TableRegionTests {
     try await self.set("many", "B3", model)
     await model.waitUntilIdle()
     let content = try #require(self.content(model))
-    #expect(content.misfits == [0: [1]] && content.sourceColumns == [1])
+    #expect(content.misfits == [0: [1: .string("many")]] && content.sourceColumns == [1])
     #expect(content.invalidRows == [1])
     #expect(self.table(model).column(at: try self.position("B2"), content)?.type == .integer)
     #expect(self.table(model).column(at: try self.position("A2"), content) == nil)

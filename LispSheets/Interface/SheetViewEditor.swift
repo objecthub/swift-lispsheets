@@ -446,13 +446,20 @@ struct ReorderableRows<Row: View>: View {
   @GestureState private var drag: (index: Int, offset: CGFloat)? = nil
 
   #if os(macOS)
-  private static var rowHeight: CGFloat { 26 }
+  private static var defaultRowHeight: CGFloat { 26 }
   #else
-  private static var rowHeight: CGFloat { 40 }
+  private static var defaultRowHeight: CGFloat { 40 }
   #endif
 
-  init(count: Int, move: @escaping (Int, Int) -> Void, @ViewBuilder row: @escaping (Int) -> Row) {
+  /// All rows have the same height
+  private let rowHeight: CGFloat
+
+  init(count: Int,
+       rowHeight: CGFloat? = nil,
+       move: @escaping (Int, Int) -> Void,
+       @ViewBuilder row: @escaping (Int) -> Row) {
     self.count = count
+    self.rowHeight = rowHeight ?? Self.defaultRowHeight
     self.move = move
     self.row = row
   }
@@ -465,7 +472,7 @@ struct ReorderableRows<Row: View>: View {
             self.handle(index)
             self.row(index)
           }
-          .frame(height: Self.rowHeight)
+          .frame(height: self.rowHeight)
           .offset(y: self.offset(of: index))
           .zIndex(self.drag?.index == index ? 1 : 0)
         }
@@ -474,7 +481,7 @@ struct ReorderableRows<Row: View>: View {
   }
 
   private func target(of index: Int, _ offset: CGFloat) -> Int {
-    return max(0, min(self.count - 1, index + Int((offset / Self.rowHeight).rounded())))
+    return max(0, min(self.count - 1, index + Int((offset / self.rowHeight).rounded())))
   }
 
   /// The other rows make room for the dragged one.
@@ -486,9 +493,9 @@ struct ReorderableRows<Row: View>: View {
     if index == drag.index {
       return drag.offset
     } else if drag.index < index && index <= target {
-      return -Self.rowHeight
+      return -self.rowHeight
     } else if target <= index && index < drag.index {
-      return Self.rowHeight
+      return self.rowHeight
     }
     return 0
   }
@@ -496,7 +503,7 @@ struct ReorderableRows<Row: View>: View {
   private func handle(_ index: Int) -> some View {
     Image(systemName: "line.3.horizontal")
       .foregroundStyle(.tertiary)
-      .frame(width: 24, height: Self.rowHeight)
+      .frame(width: 24, height: self.rowHeight)
       .contentShape(Rectangle())
       // The handle moves with the row
       .highPriorityGesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)

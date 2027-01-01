@@ -56,14 +56,15 @@ nonisolated extension WorkbookSheet {
       }
     }
     if source.nameRow != nil {
-      guard !table.columns.isEmpty else {
-        return result
-      }
       let oldNames = old.typedNames(of: table.source)
       let kept = Set(origins.values.compactMap { oldNames[$0] })
       let removed = Set(oldNames.values).subtracting(kept)
+      guard !table.columns.isEmpty else {
+        result.removeColumns(removed)
+        return result
+      }
       let hasAll = Set(oldNames.values).isSubset(of: table.columns.map(\.name))
-      result.columns.removeAll { removed.contains($0.name) }
+      result.removeColumns(removed)
       if hasAll {
         let names = self.typedNames(of: source)
         for column in area.columns where origins[column] == nil {
@@ -105,10 +106,23 @@ nonisolated extension WorkbookSheet {
     }
     var result = table
     result.source = .region(area, hasNames: hasNames)
+    let names = self.typedNames(of: .region(area))
+    let positions = Dictionary(uniqueKeysWithValues: area.columns.enumerated().map { ($1, $0) })
+    // The widths stay with the columns, too
+    let oldColumns = table.positionalColumns
+    var widths: [String: Double] = [:]
+    for (column, position) in positions {
+      let name = names[column]
+      let old = !hasNames ? name : position < oldColumns.count ? oldColumns[position].name : nil
+      if let old, let width = table.columnWidths[old],
+         let new = hasNames ? name : TableColumn.placeholderName(position + 1) {
+        widths[new] = width
+      }
+    }
+    result.columnWidths = widths
     guard !table.columns.isEmpty else {
       return result
     }
-    let names = self.typedNames(of: .region(area))
     if hasNames {
       result.columns = zip(area.columns, table.columns).compactMap { column, old in
         names[column].map { TableColumn($0, old.type) }
@@ -287,15 +301,8 @@ nonisolated extension WorkbookSheet {
         }
       }
     }
-    for position in columns.indices {
-      if let name = renames[columns[position].name] {
-        columns[position].name = name
-      }
-    }
     update.tables[index].columns = columns
-    update.tables[index].invariant?.columns = (table.invariant?.columns ?? []).map {
-      renames[$0] ?? $0
-    }
+    update.tables[index].renameColumns(renames)
     update.renames += renames.sorted { $0.key < $1.key }.map {
       TableUpdate.Rename(table: table.name, old: $0.key, new: $0.value)
     }
