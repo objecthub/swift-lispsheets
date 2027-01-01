@@ -885,8 +885,8 @@ final class WorkbookModel {
     return self.states[id]?[pos]
   }
 
-  /// Returns the cells whose formulas used the rows of a view when they were computed last. This goes
-  /// through all cells.
+  /// Returns the cells whose formulas used the rows of a view when they were computed last. This
+  /// goes through all cells.
   func cells(usingView name: String, ofSheet id: SheetID) -> [ViewUser] {
     let view = ViewUse(sheet: id, name: name)
     return self.workbook.sheets.flatMap { sheet in
