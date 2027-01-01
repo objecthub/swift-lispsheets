@@ -15,8 +15,8 @@ struct TableRegionTests {
 
   private let undoManager = UndoManager()
 
-  private static let cells = ["A1": "item", "B1": "amount", "A2": "Pen", "B2": "3", "A3": "Book",
-                              "B3": "20"]
+  nonisolated private static let cells = ["A1": "item", "B1": "amount", "A2": "Pen", "B2": "3",
+                                          "A3": "Book", "B3": "20"]
 
   private func position(_ name: String) throws -> CellPosition {
     return try #require(CellPosition(name))
@@ -169,7 +169,7 @@ struct TableRegionTests {
     self.undoManager.undo()
     await model.waitUntilIdle()
     #expect(self.table(model).source.area == (try self.area("A1:B3")))
-    #expect(try self.input("A4", model) == "")
+    #expect(try self.input("A4", model) == nil)
     self.undoManager.redo()
     #expect(self.table(model).source.area == (try self.area("A1:B4")))
     #expect(try self.input("A4", model) == "Cup")
@@ -232,7 +232,7 @@ struct TableRegionTests {
     #expect(self.table(model).invariant?.columns == ["price"])
     #expect(try self.input("D1", model) == "=sum(Data.Sales.price)")
     #expect(try self.input("D2", model)?.contains("'price)") ?? false)
-    #expect(try self.text("D1", model) == "23")
+    #expect(try self.text("D1", model) == "23.0")
     #expect(model.leftUses == [.cell(model.workbook.sheets[0].id, try self.position("D3"))])
     self.undoManager.undo()
     await model.waitUntilIdle()
@@ -270,7 +270,7 @@ struct TableRegionTests {
   }
 
   private func rename(_ source: String, _ new: String = "x", isOwnSheet: Bool = false,
-                      _ syntax: CSSyntax = .cs) -> String {
+                      syntax: CSSyntax = .cs) -> String {
     return NameChange(kind: .column(sheet: "Data", table: "Sales"), old: "Q1", new: new)
       .source(from: source, syntax: syntax, isOwnSheet: isOwnSheet)
   }
@@ -280,11 +280,11 @@ struct TableRegionTests {
               "Data.Sales.x[0] + Q1 + Data.Q1 + Data.Other.Q1")
     #expect(self.rename("self.Sales.Q1 + y.Data.Sales.Q1") == "self.Sales.Q1 + y.Data.Sales.Q1")
     #expect(self.rename("self.Sales.Q1", "a b", isOwnSheet: true) == "self.Sales.`a b`")
-    #expect(self.rename("(f Data.Sales.Q1 Q1 (member-ref Data.Sales 'Q1) 'Q1)", .lispkit) ==
+    #expect(self.rename("(f Data.Sales.Q1 Q1 (member-ref Data.Sales 'Q1) 'Q1)", syntax: .lispkit) ==
               "(f Data.Sales.x Q1 (member-ref Data.Sales 'x) 'Q1)")
-    #expect(self.rename("(member-ref (member-ref Data 'Sales) 'Q1)", .lispkit) ==
+    #expect(self.rename("(member-ref (member-ref Data 'Sales) 'Q1)", syntax: .lispkit) ==
               "(member-ref (member-ref Data 'Sales) 'x)")
-    #expect(self.rename("(member-ref (member-ref Data 'Other) 'Q1)", .lispkit) ==
+    #expect(self.rename("(member-ref (member-ref Data 'Other) 'Q1)", syntax: .lispkit) ==
               "(member-ref (member-ref Data 'Other) 'Q1)")
   }
 

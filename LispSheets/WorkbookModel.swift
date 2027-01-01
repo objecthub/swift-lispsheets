@@ -3309,7 +3309,9 @@ final class WorkbookModel {
     }
     try self.checkUndamaged(.sheet(sheetID))
     table.columns[column].name = newName
-    table.invariant?.columns = (table.invariant?.columns ?? []).map { $0 == name ? newName : $0 }
+    if let columns = table.invariant?.columns {
+      table.invariant?.columns = columns.map { $0 == name ? newName : $0 }
+    }
     let change = NameChange(kind: .column(sheet: sheet.name, table: table.name), old: name,
                             new: newName)
     self.change("Rename Column") { workbook in
