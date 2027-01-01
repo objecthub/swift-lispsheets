@@ -662,8 +662,8 @@ It does not move or change any cell. There is a
   sidebar is hidden. On iPhone and iPad, which have no sidebar, it also has the commands to create,
   edit, duplicate and delete views.
 - **No View** is always there and cannot be changed. It shows the sheet without the rows and columns
-  that are hidden in the sheet itself. Each sheet starts with it when the workbook opens. Which view is active is not part of the document, like the selected sheet, so switching is
-  not an undo step.
+  that are hidden in the sheet itself. Each sheet starts with it when the workbook opens. Which view
+  is active is not part of the document, like the selected sheet, so switching is not an undo step.
 - **Changes** of views are saved with the sheet. Creating, changing and deleting a view is one undo
   step each. Deleting the active view switches to "No View". Duplicating a sheet copies its views.
 - **Inspector.** While a view is active, the inspector has two tabs with a button each in the
