@@ -137,8 +137,16 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
   /// The files that programs change directly. They are more recent than all other data.
   let live = LiveAssets()
 
-  /// The data of assets by their digests. It is kept when an asset is removed, for undo.
-  private var data: [String: Data] = [:]
+  /// The data of a version of an asset
+  private nonisolated enum Version {
+    case full(Data)
+    /// The version consists of the parts in which it differs from another one
+    case difference(DataPatch, from: String)
+  }
+
+  /// The data of assets by their digests. It is kept when an asset is removed, for undo. After an
+  /// edit of a table, only the differences of the older version are kept.
+  private var data: [String: Version] = [:]
 
   /// The digests of new and changed assets by their keys
   private var digests: [String: String] = [:]
@@ -169,11 +177,79 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
   func add(_ data: Data, name: String, isLocked: Bool = false) -> AssetCatalog.Entry {
     let digest = WorkbookAssets.digest(of: data)
     self.lock.withLock {
-      self.data[digest] = data
+      // If this version was known by its differences, others may still be based on it
+      self.data[digest] = .full(data)
       self.liveDigests = self.liveDigests.filter { $0.value != digest }
     }
     return AssetCatalog.Entry(name: name, size: data.count, digest: digest,
                               isLocked: isLocked)
+  }
+
+  /// Keeps new data of an asset that `patch` has created from the version with the digest `old`,
+  /// which is known. Of this version, only the differences are kept unless another asset uses it.
+  /// Returns the entry of the catalog.
+  func add(_ data: Data,
+           replacing old: String,
+           undoneBy inverse: DataPatch,
+           name: String) -> AssetCatalog.Entry {
+    let entry = self.add(data, name: name)
+    guard let digest = entry.digest, digest != old else {
+      return entry
+    }
+    self.lock.withLock {
+      let key = AssetCatalog.key(name)
+      if case .full(let oldData) = self.data[old], inverse.size < oldData.count,
+         !self.digests.contains(where: { $0.key != key && $0.value == old }) {
+        self.data[old] = .difference(inverse, from: digest)
+      }
+    }
+    return entry
+  }
+
+  /// Returns the data of a version. The lock must be held.
+  private func version(_ digest: String) -> Data? {
+    var patches: [DataPatch] = []
+    var current = digest
+    while true {
+      switch self.data[current] {
+        case nil:
+          return nil
+        case .full(let data):
+          return patches.reversed().reduce(data) { $1.applied(to: $0).data }
+        case .difference(let patch, let other):
+          patches.append(patch)
+          current = other
+      }
+    }
+  }
+
+  /// Keeps all data of a version, and only the differences of those on which it was based. The lock
+  /// must be held.
+  private func makeFull(_ digest: String) {
+    guard case .difference(let patch, let other) = self.data[digest] else {
+      return
+    }
+    self.makeFull(other)
+    guard case .full(let data) = self.data[other] else {
+      return
+    }
+    let (version, inverse) = patch.applied(to: data)
+    self.data[digest] = .full(version)
+    self.data[other] = .difference(inverse, from: digest)
+  }
+
+  /// The number of bytes that are kept in memory, for tests
+  var keptSize: Int {
+    return self.lock.withLock {
+      self.data.values.reduce(0) { sum, version in
+        switch version {
+          case .full(let data):
+            return sum + data.count
+          case .difference(let patch, _):
+            return sum + patch.size
+        }
+      }
+    }
   }
 
   /// Keeps the data of an asset before it is removed, since saving then removes its file.
@@ -201,7 +277,7 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
         self.data[old] = nil
       }
       if self.data[content.digest] == nil {
-        self.data[content.digest] = content.data
+        self.data[content.digest] = .full(content.data)
         self.liveDigests[key] = content.digest
       }
       self.digests[key] = content.digest
@@ -251,6 +327,7 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
       for name in names {
         if let entry = new[name] {
           self.digests[name] = entry.digest ?? self.kept[name]
+          self.digests[name].map { self.makeFull($0) }
           self.removed.remove(name)
         } else {
           self.digests[name] = nil
@@ -264,7 +341,7 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
   /// The data of new and changed assets by their keys
   var newAssets: [String: Data] {
     return self.lock.withLock {
-      self.digests.compactMapValues { self.data[$0] }
+      self.digests.compactMapValues { self.version($0) }
     }
   }
 
@@ -274,7 +351,7 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
     }
     let key = AssetCatalog.key(name)
     let (data, isRemoved) = self.lock.withLock {
-      (self.digests[key].flatMap { self.data[$0] }, self.removed.contains(key))
+      (self.digests[key].flatMap { self.version($0) }, self.removed.contains(key))
     }
     if let data {
       return data

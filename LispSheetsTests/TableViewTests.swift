@@ -385,10 +385,10 @@ struct TableViewTests {
   }
 
   @Test func otherSourcesTellWhyTheyCannotBeEdited() async throws {
-    let model = try await self.makeModel(file: Self.file, TableDefinition(
-      name: "Sales", source: .csv(asset: "sales.csv")))
+    let model = try await self.makeModel([:], TableDefinition(
+      name: "Sales", source: .program("make-eq-hashtable()", syntax: .cs)))
     let editor = self.editor(model)
-    #expect(editor.obstacle == "Tables from CSV files cannot be edited in this version.")
+    #expect(editor.obstacle != nil)
     #expect(throws: TableEditingError.self) { try editor.set([:]) }
   }
 
@@ -535,9 +535,12 @@ struct TableViewTests {
   }
 
   @Test func menusKnowWhatIsPossible() async throws {
-    // Files cannot be edited
     let file = try await self.makeModel(
       file: "a,b\n1,2\n", TableDefinition(name: "Sales", source: .csv(asset: "sales.csv")))
+    try self.check(self.grid(file), copies: true, changes: true, pastes: true)
+    try await self.step(file) {
+      try file.setAsset("sales.csv", isLocked: true)
+    }
     try self.check(self.grid(file), copies: true, changes: false, pastes: false)
     let model = try await self.makeRegion(
       ["A1": "a", "B1": "b", "A2": "x", "B2": "=1 + 1"], "A1:B2")

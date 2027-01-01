@@ -759,13 +759,18 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
 
   /// Has to be called when the data of assets has changed. `names` are their keys (see
   /// `AssetCatalog.key`).
-  func assetsChanged(_ names: Set<String>) {
+  func assetsChanged(_ names: Set<String>, refreshing refreshed: Set<String> = []) {
     let isAffected = { (table: EngineTable) in
       table.definition.source.asset.map { names.contains(AssetCatalog.key($0)) } ?? false
     }
     if self.refreshesTables {
       self.invalidateTables(where: isAffected)
     } else {
+      if !refreshed.isEmpty {
+        self.invalidateTables { table in
+          table.definition.source.asset.map { refreshed.contains(AssetCatalog.key($0)) } ?? false
+        }
+      }
       for table in self.sheets.flatMap(\.tables) where isAffected(table) && !table.isPending {
         table.markOutdated()
       }

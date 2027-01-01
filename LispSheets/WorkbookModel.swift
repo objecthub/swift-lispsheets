@@ -104,6 +104,10 @@ final class WorkbookModel {
     case cutNeedsPaste
     case cannotMerge
     case assetInUse(String, String)
+    case lockedAsset(String)
+    case changedFile(String)
+    case lastFileColumn
+    case lastTableColumn
 
     var errorDescription: String? {
       switch self {
@@ -194,6 +198,15 @@ final class WorkbookModel {
         case .assetInUse(let name, let reason):
           return "A program is still using “\(name)”, so its latest changes cannot be read. " +
             "Run the command that ends its transaction, or run the programs again. (\(reason))"
+        case .lockedAsset(let name):
+          return "The file “\(name)” is locked. Unlock it to change the table."
+        case .changedFile(let name):
+          return "The file “\(name)” has changed, so nothing was written. The table now shows its " +
+            "current rows. Please repeat your change."
+        case .lastFileColumn:
+          return "The last column of a file cannot be deleted."
+        case .lastTableColumn:
+          return "The last column of a table cannot be deleted."
       }
     }
   }
@@ -486,6 +499,14 @@ final class WorkbookModel {
   /// The keys of assets whose data changed in the document but not yet in the engine
   @ObservationIgnored private var editedAssets: Set<String> = []
 
+  /// The keys of assets among these that the user has edited in a table. All tables that use them
+  /// are loaded again, also if tables are only refreshed on request.
+  @ObservationIgnored private var refreshedAssets: Set<String> = []
+
+  /// The text of the file that was used last by an edit of a table, with the digest of its data
+  @ObservationIgnored private var lastFileText: (source: TableSource, version: String,
+                                                 text: TableFileText)? = nil
+
   /// Were sheets added, removed, renamed or moved in the document, but not yet in the engine?
   @ObservationIgnored private var hasChangedSheets = false
 
@@ -747,9 +768,11 @@ final class WorkbookModel {
     self.undoManager?.setActionName(edit.actionName)
   }
 
-  private func registerRestoring(_ revision: Revision, _ actionName: String) {
+  private func registerRestoring(_ revision: Revision,
+                                 _ actionName: String,
+                                 refreshesTables: Bool = false) {
     self.registerUndo(actionName) { model in
-      model.change(actionName, to: revision)
+      model.change(actionName, to: revision, refreshesTables: refreshesTables)
     }
   }
 
@@ -761,11 +784,13 @@ final class WorkbookModel {
   }
 
   /// `edit` is given if this is an edit of the user that can call change handlers. If `step` is
-  /// given and the last change of the document had the same one, both are a single undo step.
+  /// given and the last change of the document had the same one, both are a single undo step. With
+  /// `refreshesTables`, all tables that use changed assets are loaded again.
   private func change(_ actionName: String,
                       to revision: Revision,
                       edit: Edit? = nil,
-                      step: AnyHashable? = nil) {
+                      step: AnyHashable? = nil,
+                      refreshesTables: Bool = false) {
     let previous = self.revision
     if let edit {
       self.registerUndo(of: edit) { model in
@@ -774,7 +799,7 @@ final class WorkbookModel {
     } else if let step {
       self.registerUndo(of: step, previous, actionName)
     } else {
-      self.registerRestoring(previous, actionName)
+      self.registerRestoring(previous, actionName, refreshesTables: refreshesTables)
     }
     let old = self.workbook
     var new = revision.workbook
@@ -809,6 +834,9 @@ final class WorkbookModel {
     if new.assets != old.assets {
       editedAssets = self.assets.update(from: old.assets, to: new.assets)
       self.editedAssets.formUnion(editedAssets)
+      if refreshesTables {
+        self.refreshedAssets.formUnion(editedAssets)
+      }
       // Programs may have read them
       self.needsRun = self.needsRun || !editedAssets.isEmpty && (
         editedAssets.contains { EngineWorkbook.syntax(ofAsset: $0) != nil } ||
@@ -2493,7 +2521,7 @@ final class WorkbookModel {
     return index
   }
 
-  private func checkUndamaged(_ part: WorkbookBundle.Part) throws {
+  func checkUndamaged(_ part: WorkbookBundle.Part) throws {
     if self.workbook.damagedParts.contains(part) {
       throw ModelError.damaged(part)
     }
@@ -2704,7 +2732,7 @@ final class WorkbookModel {
     }.map { .code($0) }
   }
 
-  private func findUses(after change: NameChange) {
+  func findUses(after change: NameChange) {
     self.findUses(after: [change])
   }
 
@@ -3271,7 +3299,7 @@ final class WorkbookModel {
 
   /// Returns the columns of a table for changing one of them. If the definition has none, these are
   /// the ones of its source with automatic types.
-  private func columns(of table: TableDefinition, sheet: SheetID) throws -> [TableColumn] {
+  func columns(of table: TableDefinition, sheet: SheetID) throws -> [TableColumn] {
     guard table.columns.isEmpty else {
       return table.columns
     }
@@ -3290,7 +3318,7 @@ final class WorkbookModel {
     }
   }
 
-  private func table(_ id: TableID, ofSheet sheet: SheetID) throws -> TableDefinition {
+  func table(_ id: TableID, ofSheet sheet: SheetID) throws -> TableDefinition {
     guard let table = self.workbook[sheet: sheet]?.tables.first(where: { $0.id == id }) else {
       throw ModelError.unknownTable
     }
@@ -3455,6 +3483,76 @@ final class WorkbookModel {
         content.setArea(removal.remainingArea)
       }
     }
+  }
+
+  // MARK: - Editing files of tables
+
+  /// Returns the text of the file of a table. `version` is the digest of the data from which the
+  /// table was loaded. If the file has changed since, the table is loaded again and this fails, as
+  /// the records could be in other places.
+  func fileText(of source: TableSource, version: String) throws -> TableFileText {
+    let data = try self.currentData(ofAsset: source.asset ?? "", version: version)
+    if let last = self.lastFileText, last.source == source, last.version == version {
+      return last.text
+    }
+    let text = try TableFileText(data, source)
+    self.lastFileText = (source, version, text)
+    return text
+  }
+
+  private func currentData(ofAsset name: String, version: String) throws -> Data {
+    guard self.workbook.assets[name] != nil else {
+      throw ModelError.unknownAsset(name)
+    }
+    let data = try self.assets.data(ofAsset: name)
+    guard WorkbookAssets.digest(of: data) == version else {
+      let key = AssetCatalog.key(name)
+      Task {
+        try? await self.whenFree {
+          self.engine?.invalidateTables {
+            $0.definition.source.asset.map { AssetCatalog.key($0) } == key
+          }
+          self.refresh()
+          self.needsRecalculation = true
+        }
+      }
+      throw ModelError.changedFile(name)
+    }
+    return data
+  }
+
+  /// Changes some bytes of a file from which tables are read, as one undo step, and with `change`
+  /// other parts of the document. All tables that use the file are loaded again. Returns the digest
+  /// of the new data.
+  @discardableResult
+  func editFile(_ name: String,
+                version: String,
+                _ patch: DataPatch,
+                _ actionName: String,
+                _ change: (inout Workbook) throws -> Void = { _ in }) throws -> String {
+    guard !patch.isEmpty else {
+      return version
+    }
+    // Otherwise, the changes of the program would have to be discarded
+    guard !self.isWriting else {
+      throw ModelError.programIsWriting
+    }
+    try self.keepLiveAssets(at: name)
+    guard let entry = self.workbook.assets[name] else {
+      throw ModelError.unknownAsset(name)
+    }
+    guard !entry.isLocked else {
+      throw ModelError.lockedAsset(entry.name)
+    }
+    let (data, inverse) = patch.applied(to: try self.currentData(ofAsset: name, version: version))
+    var workbook = self.workbook
+    try change(&workbook)
+    self.endLiveAssets([name])
+    try self.assets.keep(entry.name)
+    let new = self.assets.add(data, replacing: version, undoneBy: inverse, name: entry.name)
+    workbook.assets.set(new)
+    self.change(actionName, to: self.revision(of: workbook), refreshesTables: true)
+    return new.digest ?? ""
   }
 
   // MARK: - Files of tables
@@ -4267,6 +4365,7 @@ final class WorkbookModel {
     self.edited = [:]
     self.editedTables = []
     self.editedAssets = []
+    self.refreshedAssets = []
     self.hasChangedSheets = false
   }
 
@@ -4314,8 +4413,9 @@ final class WorkbookModel {
       engine.setTables(self.workbook[sheet: id]?.tables ?? [], ofSheet: id)
     }
     self.editedTables = []
-    engine.assetsChanged(self.editedAssets)
+    engine.assetsChanged(self.editedAssets, refreshing: self.refreshedAssets)
     self.editedAssets = []
+    self.refreshedAssets = []
     let edited = self.edited
     self.edited = [:]
     for (id, positions) in edited {
@@ -4368,11 +4468,22 @@ final class WorkbookModel {
     var states: [TableID: TableState] = [:]
     for table in engine.sheets.flatMap(\.tables) {
       let previous = self.tableStates[table.definition.id]
+      if previous != nil && self.isEdited(table.definition.source) {
+        // Rows from the old data must not replace what the user has edited
+        states[table.definition.id] = previous
+        continue
+      }
       states[table.definition.id] = table.takeChange(previous: previous) ?? previous
     }
     if states != self.tableStates {
       self.tableStates = states
     }
+  }
+
+  /// Has the file of a table changed since the engine was updated?
+  private func isEdited(_ source: TableSource) -> Bool {
+    return !self.refreshedAssets.isEmpty &&
+      source.asset.map { self.refreshedAssets.contains(AssetCatalog.key($0)) } ?? false
   }
 
   private func updateProblems() {
@@ -4701,7 +4812,8 @@ final class WorkbookModel {
         model.rowHeights.changed(results.map(\.0.position), ofSheet: id)
       }
       for (table, state) in recalculation.takeTables()
-          where model.workbook[sheet: table.sheet.id]?.tables.contains(table.definition) ?? false {
+          where (model.workbook[sheet: table.sheet.id]?.tables.contains(table.definition) ??
+                   false) && !model.isEdited(table.definition.source) {
         model.tableStates[table.definition.id] = state
       }
       for (view, state) in recalculation.takeViews()

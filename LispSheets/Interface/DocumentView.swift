@@ -490,7 +490,7 @@ struct WorkbookView: View {
       case .asset(let id):
         if let entry = self.model.workbook.assets.node(id)?.entry {
           AssetEditor(model: self.model, draft: self.assetDraft, entry: entry,
-                      focus: self.$focus, isEditable: self.isEditable) {
+                      focus: self.$focus, isDocumentEditable: self.isEditable) {
             self.codeFocused()
           }
           .id(id)

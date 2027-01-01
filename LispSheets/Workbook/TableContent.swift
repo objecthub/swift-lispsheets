@@ -110,14 +110,17 @@ nonisolated struct TableContent: Hashable, Sendable {
 
   /// Shows an edit of the user until the table is loaded again. `value` is what the source
   /// contains then. A new row follows after the last one.
-  mutating func set(_ value: TableValue, row: Int, column: Int) {
+  mutating func set(_ value: TableValue,
+                    row: Int,
+                    column: Int,
+                    from format: TableRows.Format = .typed) {
     while row >= self.rowCount {
       for index in self.values.indices {
         self.values[index].append(.missing)
       }
       self.valid.append(true)
     }
-    let converted = value.converted(to: self.columns[column].type, from: .typed)
+    let converted = value.converted(to: self.columns[column].type, from: format)
     self.values[column][row] = converted ?? .missing
     self.misfits[column]?[row] = nil
     if converted == nil {
@@ -147,6 +150,11 @@ nonisolated struct TableContent: Hashable, Sendable {
     if case .cells(_, let hasNames) = self.origins {
       self.origins = .cells(area, hasNames: hasNames)
     }
+  }
+
+  /// Notes that the rows are in the data of the given version after an edit of the user.
+  mutating func setVersion(_ version: String) {
+    self.origins = .records(version: version)
   }
 
   // MARK: - Validity
@@ -199,7 +207,9 @@ nonisolated enum TableOrigins: Hashable, Sendable {
   case none
   /// The cells from which the rows were read, with the row with the names of the columns
   case cells(CellArea, hasNames: Bool)
-  case records
+  /// The records of a file. `version` is the digest of the data from which they were read, since the
+  /// place of a record is only valid for the same data.
+  case records(version: String)
   /// Each row of a database has a key
   case keys([[TableValue]], names: [String])
 
@@ -328,7 +338,7 @@ nonisolated struct TableRows: Hashable, Sendable {
 
   /// Creates rows from objects or mappings. The columns are in the order in which their names
   /// appear first.
-  init(objects: [[(key: String, value: TableValue)]], format: Format) {
+  init(objects: [[(key: String, value: TableValue)]], format: Format, version: String = "") {
     var positions: [String: Int] = [:]
     var names: [String] = []
     for object in objects {
@@ -347,7 +357,7 @@ nonisolated struct TableRows: Hashable, Sendable {
       return row
     }, format: format)
     self.columns.hasOptionalNames = true
-    self.origins = .records
+    self.origins = .records(version: version)
   }
 
   /// The columns of the source, except for empty ones without a name and for a column `valid?`,

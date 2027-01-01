@@ -275,6 +275,13 @@ final class TableGridState {
     }
   }
 
+  /// Unlocks the file of the table, so that the rows can be changed.
+  func unlock(_ asset: String) {
+    self.attempt {
+      try self.model.setAsset(asset, isLocked: false)
+    }
+  }
+
   /// Goes to the line for a new row, which becomes a row when the user types something.
   func addRow() {
     guard self.commit() else {

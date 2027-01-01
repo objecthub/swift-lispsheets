@@ -47,7 +47,10 @@ final class AssetDraft {
       return
     }
     // It may have been deleted
-    if model.workbook.assets[name] != nil {
+    if let entry = model.workbook.assets[name] {
+      guard !entry.isLocked else {
+        throw WorkbookModel.ModelError.lockedAsset(entry.name)
+      }
       try model.replaceAsset(name, with: Data(self.draft.utf8))
       // The editor must not get the old text for a moment, since the cursor would move
       self.saved = model.workbook.assets[name].map { ($0, self.draft) }
@@ -84,9 +87,14 @@ struct AssetEditor: View {
   let draft: AssetDraft
   let entry: AssetCatalog.Entry
   @FocusState.Binding var focus: WorkbookView.Field?
-  let isEditable: Bool
+  /// Can the document be edited? A locked asset cannot, until the user unlocks it.
+  let isDocumentEditable: Bool
   /// Called when the editor for code gets the focus
   let focused: () -> Void
+
+  private var isEditable: Bool {
+    return self.isDocumentEditable && !self.entry.isLocked
+  }
 
   @State private var editorState = CodeEditorState()
   @State private var error: String? = nil
@@ -96,6 +104,18 @@ struct AssetEditor: View {
       VStack(alignment: .leading, spacing: 8) {
         self.editor(text)
           .border(.separator)
+        if self.entry.isLocked {
+          HStack(spacing: 8) {
+            Label("The file is locked. Unlock it to change the text.", systemImage: "lock")
+              .foregroundStyle(.secondary)
+            Button("Unlock") {
+              self.unlock()
+            }
+            .controlSize(.small)
+            .disabled(!self.isDocumentEditable)
+          }
+          .font(.callout)
+        }
         if let error = self.error {
           Text(verbatim: error)
             .font(.caption)
@@ -142,6 +162,15 @@ struct AssetEditor: View {
       .autocorrectionDisabled()
       .focused(self.$focus, equals: .asset)
       .disabled(!self.isEditable)
+    }
+  }
+
+  private func unlock() {
+    do {
+      try self.model.setAsset(self.entry.name, isLocked: false)
+      self.error = nil
+    } catch {
+      self.error = error.localizedDescription
     }
   }
 

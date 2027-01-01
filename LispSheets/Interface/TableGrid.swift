@@ -227,12 +227,20 @@ private struct TableFooter: View {
         }
         .foregroundStyle(.red)
       } else if let reason = obstacle ?? editor.additionObstacle {
-        Label {
-          Text(verbatim: reason)
-        } icon: {
-          Image(systemName: obstacle == nil ? "info.circle" : "lock")
+        HStack(spacing: 8) {
+          Label {
+            Text(verbatim: reason)
+          } icon: {
+            Image(systemName: obstacle == nil ? "info.circle" : "lock")
+          }
+          .foregroundStyle(.secondary)
+          if let asset = editor.lockedAsset {
+            Button("Unlock") {
+              self.state.unlock(asset)
+            }
+            .controlSize(.small)
+          }
         }
-        .foregroundStyle(.secondary)
       }
     }
   }
@@ -353,6 +361,8 @@ struct TableGrid: View {
   /// The column that gets `newName`
   @State private var renamed = ""
   @State private var newName = ""
+  @State private var changesFile = false
+  @State private var fileAction: FileColumnAction? = nil
   #if os(iOS)
   @FocusState private var isTyping: Bool
   #endif
@@ -472,6 +482,25 @@ struct TableGrid: View {
     } message: {
       Text("Formulas that use the column follow.")
     }
+    .alert(self.fileAction?.title ?? "", isPresented: self.$changesFile,
+           presenting: self.fileAction) { action in
+      if action.kind != .delete {
+        TextField("Name", text: Binding {
+          self.fileAction?.name ?? ""
+        } set: {
+          self.fileAction?.name = $0
+        })
+      }
+      Button("Cancel", role: .cancel) {}
+      Button(action.button, role: action.kind == .delete ? .destructive : nil) {
+        self.attempt {
+          try self.fileAction?.perform(in: self.state.model, table: self.table.id,
+                                       sheet: self.state.sheetID)
+        }
+      }
+    } message: { action in
+      Text(verbatim: action.message)
+    }
   }
 
   private func attempt(_ action: () throws -> Void) {
@@ -562,6 +591,10 @@ struct TableGrid: View {
           }
         }
         .disabled(!self.state.isEditable || self.content.columns.count < 2)
+        FileColumnMenu(state: self.state, table: self.table, column: column) { action in
+          self.fileAction = action
+          self.changesFile = true
+        }
       }
     } label: {
       let alignment: HorizontalAlignment = column.type.isNumber ? .trailing :
