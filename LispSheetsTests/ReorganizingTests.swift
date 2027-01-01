@@ -337,9 +337,10 @@ struct ReorganizingTests {
   }
 
   @Test func duplicatesTables() async throws {
-    let model = try await self.makeModel([
-      self.makeSheet("Data", ["A1": "n", "A2": "1", "A3": "2", "B1": "=sum(self.Sales_2.n)"],
-                     tables: ["Sales", "Other"])])
+    var data = try self.makeSheet("Data", ["A1": "n", "A2": "1", "A3": "2",
+                                           "B1": "=sum(self.Sales_2.n)"], tables: ["Sales", "Other"])
+    data.tables[0].source = .program("(make-table '(\"n\") '((1) (2)))", syntax: .lispkit)
+    let model = try await self.makeModel([data])
     let original = model.workbook
     let sheet = original.sheets[0].id
     var copy: WorkbookItem? = nil
@@ -354,6 +355,10 @@ struct ReorganizingTests {
     #expect(model.workbook == original)
     #expect(throws: WorkbookModel.ModelError.unknownTable) {
       try model.duplicate(.table(TableID(), sheet))
+    }
+    // The copy would have the same cells
+    #expect(throws: WorkbookModel.ModelError.overlappingTables("Other")) {
+      try model.duplicate(.table(original.sheets[0].tables[1].id, sheet))
     }
   }
 

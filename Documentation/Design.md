@@ -1188,14 +1188,13 @@ YAML files stay read only, since writing them could lose comments and layout.
 - **Creating.** "New Table from Selection…" is in the context menu of the cells if several are
   selected, and in the menu Insert. A small dialog asks for the name and whether the first row
   contains the names of the columns, and shows the columns with the types that it has found. They
-  stay automatic until the user chooses a type. Without
-  such a row, the columns are called `column1`, `column2` and so on, and get other names in the
-  inspector. The cells do not change.
+  stay automatic until the user chooses a type. Without such a row, the columns are called `column1`,
+  `column2` and so on, and get other names in the inspector. The cells do not change.
 - **Outline.** A thin line in a muted color surrounds each table. If the active cell is in the table,
-  a tag with its name is above it, or beside it at the top of the sheet, and a handle at the lower right corner changes its area. A click on
-  the tag selects the table. A value that does not fit the type of its column has an orange
-  background, and rows that are not valid have a mark at the outline. Nothing else of the sheet looks
-  different, and the outline is not printed or copied.
+  a tag with its name is above it, or beside it at the top of the sheet, and a handle at the lower
+  right corner changes its area. A click on the tag selects the table. A value that does not fit the
+  type of its column has an orange background, and rows that are not valid have a mark at the outline.
+  Nothing else of the sheet looks different, and the outline is not printed or copied.
 - **Inspector.** If the active cell is in a table, the toolbar offers "Table" beside "Format", like
   "View" for an active view. The tab has the definition of the table. The context menu of a cell in a
   table can open the table, change the type of the column, and remove the table. The cells stay.
@@ -1207,8 +1206,8 @@ YAML files stay read only, since writing them could lose comments and layout.
   new name in the definition and the row invariant, and in formulas that mention it after the table,
   such as `Data.Sales.amount`. The app shows where else the old name appears.
   If names only change their places, or if a formula computes them, nothing is renamed.
-- **No overlap.** Two new tables cannot share cells. Workbooks that already have such tables still
-  work.
+- **No overlap.** Two new tables cannot share cells, so a table in cells cannot be duplicated. Workbooks
+  that already have tables with the same cells still work.
 
 **Table view**
 

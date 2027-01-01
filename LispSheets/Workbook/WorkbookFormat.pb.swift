@@ -1696,6 +1696,8 @@ nonisolated struct ProtoTable: Sendable {
 
   nonisolated enum ColumnType: SwiftProtobuf.Enum, Swift.CaseIterable {
     typealias RawValue = Int
+
+    /// The type that fits the values best
     case unspecified // = 0
     case integer // = 1
     case double // = 2
