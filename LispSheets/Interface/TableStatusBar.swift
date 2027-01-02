@@ -6,50 +6,6 @@
 import SwiftUI
 
 ///
-/// Something that the user should know about a table
-///
-struct TableNote: Identifiable {
-
-  enum Kind {
-    case error
-    case warning
-    case info
-    case progress
-  }
-
-  let kind: Kind
-  let text: String
-  /// The title of a button, and what it does
-  var action: (title: LocalizedStringKey, perform: () -> Void)? = nil
-
-  var id: String {
-    return self.text
-  }
-
-  var symbol: String {
-    switch self.kind {
-      case .error:
-        return "exclamationmark.circle"
-      case .warning:
-        return "exclamationmark.triangle.fill"
-      case .info, .progress:
-        return "info.circle"
-    }
-  }
-
-  var style: AnyShapeStyle {
-    switch self.kind {
-      case .error:
-        return AnyShapeStyle(.red)
-      case .warning:
-        return AnyShapeStyle(.orange)
-      case .info, .progress:
-        return AnyShapeStyle(.secondary)
-    }
-  }
-}
-
-///
 /// The bar below the rows of a table. The first line has the table, its source with the lock, the
 /// buttons for unsaved changes, and which rows are visible. The second one has a message, and the
 /// name of the table in formulas.
@@ -68,29 +24,19 @@ struct TableStatusBar: View {
   let content: TableContent?
   let sheetName: String
 
-  @State private var showsNotes = false
-  @State private var hasCopied = false
-
   private var model: WorkbookModel {
     return self.state.model
   }
 
   var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
+    StatusBar(notes: self.notes) {
       ViewThatFits(in: .horizontal) {
         self.firstLine(isNarrow: false)
         self.firstLine(isNarrow: true)
       }
-      .frame(minHeight: 22)
-      HStack(spacing: 12) {
-        self.message
-        Spacer(minLength: 0)
-        self.reference
-      }
-      .frame(minHeight: 20)
+    } trailing: {
+      self.reference
     }
-    .font(.callout)
-    .lineLimit(1)
   }
 
   // MARK: - First line
@@ -143,17 +89,11 @@ struct TableStatusBar: View {
       .accessibilityLabel("Source \(self.sourceName)")
       if let asset = self.table.source.asset, self.table.source.isSavable,
          let entry = self.model.workbook.assets[asset] {
-        Button {
+        LockButton(isLocked: entry.isLocked) {
           self.toggleLock(entry)
-        } label: {
-          Image(systemName: entry.isLocked ? "lock.fill" : "lock.open")
-            .frame(width: 16, height: 16)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.borderless)
         .disabled(!self.state.isEditable)
         .help(entry.isLocked ? "Unlock the file to edit its tables" : "Lock the file")
-        .accessibilityLabel(entry.isLocked ? "Unlock File" : "Lock File")
       }
     }
   }
@@ -280,117 +220,24 @@ struct TableStatusBar: View {
 
   // MARK: - Second line
 
-  @ViewBuilder
-  private var message: some View {
-    let notes = self.notes
-    if let note = notes.first {
-      HStack(spacing: 8) {
-        Button {
-          self.showsNotes = true
-        } label: {
-          HStack(spacing: 5) {
-            self.label(note)
-            if notes.count > 1 {
-              Text(verbatim: "+\(notes.count - 1)")
-                .font(.caption2)
-                .foregroundStyle(.secondary)
-                .padding(.horizontal, 5)
-                .background(.quaternary, in: .capsule)
-                .fixedSize()
-                .accessibilityLabel("\(notes.count - 1) more messages")
-            }
-          }
-          .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help(note.text)
-        .popover(isPresented: self.$showsNotes, arrowEdge: .top) {
-          self.allNotes(notes)
-        }
-        self.button(note)
-      }
-    }
-  }
-
-  private func label(_ note: TableNote) -> some View {
-    Label {
-      Text(verbatim: note.text)
-    } icon: {
-      if note.kind == .progress {
-        ProgressView()
-          .controlSize(.mini)
-      } else {
-        Image(systemName: note.symbol)
-      }
-    }
-    .foregroundStyle(note.style)
-  }
-
-  @ViewBuilder
-  private func button(_ note: TableNote) -> some View {
-    if let action = note.action {
-      Button(action.title) {
-        self.showsNotes = false
-        action.perform()
-      }
-      .controlSize(.small)
-      .fixedSize()
-    }
-  }
-
-  /// All messages without leaving anything out
-  private func allNotes(_ notes: [TableNote]) -> some View {
-    VStack(alignment: .leading, spacing: 10) {
-      ForEach(notes) { note in
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-          self.label(note)
-            .textSelection(.enabled)
-            .frame(maxWidth: .infinity, alignment: .leading)
-          self.button(note)
-        }
-      }
-    }
-    .font(.callout)
-    .lineLimit(nil)
-    .fixedSize(horizontal: false, vertical: true)
-    .frame(width: 320)
-    .padding()
-    .presentationCompactAdaptation(.popover)
-  }
-
   private var reference: some View {
     let reference = self.table.reference(inSheet: self.sheetName)
-    return Button {
-      CellClipboard.write(text: reference)
-      self.hasCopied = true
-    } label: {
-      Text(verbatim: self.hasCopied ? String(localized: "Copied") : reference)
-        .font(.caption.monospaced())
-        .foregroundStyle(.secondary)
-        .truncationMode(.middle)
-        .contentShape(Rectangle())
-    }
-    .buttonStyle(.plain)
-    .help("Copy the name of the table for formulas")
-    .accessibilityLabel("Copy \(reference)")
-    .task(id: self.hasCopied) {
-      if self.hasCopied, (try? await Task.sleep(for: .seconds(1))) != nil {
-        self.hasCopied = false
-      }
-    }
+    return CopyButton(text: reference, help: "Copy the name of the table for formulas")
+      .font(.caption.monospaced())
+      .foregroundStyle(.secondary)
   }
 
   // MARK: - Messages
 
   /// What has to be said about the table, the most important first
-  private var notes: [TableNote] {
-    var notes: [TableNote] = []
+  private var notes: [StatusNote] {
+    var notes: [StatusNote] = []
     let editor = self.state.editor
     let obstacle = (editor.obstacle ?? editor.additionObstacle).map {
-      TableNote(kind: .info, text: editor.isReadOnly ? String(localized: "Read only: \($0)") : $0)
-    } ?? self.state.valueObstacle.map { TableNote(kind: .info, text: $0) }
+      StatusNote(kind: .info, text: editor.isReadOnly ? String(localized: "Read only: \($0)") : $0)
+    } ?? self.state.valueObstacle.map { StatusNote(kind: .info, text: $0) }
     if let message = self.state.message {
-      notes.append(TableNote(kind: .error, text: message))
+      notes.append(StatusNote(kind: .error, text: message))
     }
     if self.state.triesToEdit, let obstacle {
       notes.append(obstacle)
@@ -402,39 +249,39 @@ struct TableStatusBar: View {
     return notes
   }
 
-  private func addStatus(to notes: inout [TableNote]) {
+  private func addStatus(to notes: inout [StatusNote]) {
     let id = self.table.id
     let state = self.model.shownState(ofTable: id)
     if let error = self.model.changeErrors[id] {
-      notes.append(TableNote(kind: .error, text: error))
+      notes.append(StatusNote(kind: .error, text: error))
     } else if let error = state.error {
-      notes.append(TableNote(kind: .error, text: error))
+      notes.append(StatusNote(kind: .error, text: error))
     }
     if self.model.hasNewerFile(self.table), self.model.changeErrors[id] == nil {
-      notes.append(TableNote(kind: .warning, text: String(localized: """
+      notes.append(StatusNote(kind: .warning, text: String(localized: """
         The file has changed since you edited the table. When you save, you can choose which version \
         remains.
         """)))
     }
     if let error = state.invariantError, state.error == nil {
-      notes.append(TableNote(kind: .error, text: String(localized: """
+      notes.append(StatusNote(kind: .error, text: String(localized: """
         The row invariant has failed: \(error)
         """)))
     }
     if let error = state.tableInvariantError {
-      notes.append(TableNote(kind: .error, text: String(localized: """
+      notes.append(StatusNote(kind: .error, text: String(localized: """
         The table invariant has failed: \(error)
         """)))
     } else if case .violated(let rows) = state.invariantResult {
-      notes.append(TableNote(kind: .error, text: self.violation(rows)))
+      notes.append(StatusNote(kind: .error, text: self.violation(rows)))
     }
     if state.isUnchecked {
-      notes.append(TableNote(kind: .info, text: String(localized: """
+      notes.append(StatusNote(kind: .info, text: String(localized: """
         Invariants are checked when you trust the workbook.
         """)))
     }
     if state.isOutdated {
-      notes.append(TableNote(kind: .info, text: String(localized: "The source has changed."),
+      notes.append(StatusNote(kind: .info, text: String(localized: "The source has changed."),
                              action: ("Refresh", {
         Task {
           try? await self.model.refreshTables(id)
@@ -466,22 +313,22 @@ struct TableStatusBar: View {
       """)
   }
 
-  private var pendingNote: TableNote {
+  private var pendingNote: StatusNote {
     if !self.model.isTrusted {
-      return TableNote(kind: .info, text: String(localized: """
+      return StatusNote(kind: .info, text: String(localized: """
         The table is loaded when you trust the workbook.
         """))
     } else if self.model.activity == .idle && !self.model.isModified(self.table.id) {
-      return TableNote(kind: .info, text: String(localized: "The table is not loaded."))
+      return StatusNote(kind: .info, text: String(localized: "The table is not loaded."))
     }
-    return TableNote(kind: .progress, text: String(localized: "Loading the table…"))
+    return StatusNote(kind: .progress, text: String(localized: "Loading the table…"))
   }
 
   /// The state of a table invariant that is only checked when the user asks for it
-  private func addCheck(_ state: TableState, to notes: inout [TableNote]) {
+  private func addCheck(_ state: TableState, to notes: inout [StatusNote]) {
     let id = self.table.id
     if self.model.isChecking(id) {
-      notes.append(TableNote(kind: .progress,
+      notes.append(StatusNote(kind: .progress,
                              text: String(localized: "Checking the table invariant…"),
                              action: ("Stop", {
         self.model.stopCheck(ofTable: id)
@@ -499,7 +346,7 @@ struct TableStatusBar: View {
     } else {
       text = String(localized: "The table invariant was not checked yet.")
     }
-    notes.append(TableNote(kind: .info, text: text, action: self.model.isTrusted ? ("Check Now", {
+    notes.append(StatusNote(kind: .info, text: text, action: self.model.isTrusted ? ("Check Now", {
       Task {
         try? await self.model.checkTable(id)
       }

@@ -7,24 +7,64 @@ import Foundation
 import LispKitCS
 
 ///
+/// The characters at the ends of lines
+///
+nonisolated enum LineEnding {
+  case lf
+  case crlf
+  case cr
+  case mixed
+
+  /// The characters for a new line
+  var text: String {
+    switch self {
+      case .lf, .mixed:
+        return "\n"
+      case .crlf:
+        return "\r\n"
+      case .cr:
+        return "\r"
+    }
+  }
+}
+
+///
 /// The starts of the lines of a text, in UTF-16 code units
 ///
 nonisolated struct CodeLines: Equatable {
   private(set) var starts: [Int] = [0]
 
+  /// How the lines end; nil if there is only one. If they end in different ways, this is `mixed`.
+  private(set) var ending: LineEnding? = nil
+
   init(_ text: String) {
+    self.init(Array(text.utf16))
+  }
+
+  init(_ units: [UInt16]) {
     // Much faster than searching with `NSString`
     var offset = 0
     var previous: UInt16 = 0
-    for unit in text.utf16 {
+    // The numbers of LF and CR, and of LF after CR
+    var (lf, cr, crlf) = (0, 0, 0)
+    for unit in units {
       offset += 1
       if unit == 10 && previous == 13 {
         self.starts[self.starts.count - 1] = offset
+        cr -= 1
+        crlf += 1
       } else if unit == 10 || unit == 13 {
         self.starts.append(offset)
+        if unit == 10 {
+          lf += 1
+        } else {
+          cr += 1
+        }
       }
       previous = unit
     }
+    let endings = [(LineEnding.lf, lf), (.cr, cr), (.crlf, crlf)].filter { $0.1 > 0 }
+    self.ending = endings.count > 1 ? .mixed : endings.first?.0
   }
 
   var count: Int {
@@ -58,7 +98,11 @@ nonisolated struct TextChange: Equatable {
 
   /// Returns nil if the texts are the same.
   init?(from old: String, to new: String) {
-    let (old, new) = (Array(old.utf16), Array(new.utf16))
+    self.init(from: Array(old.utf16), to: new)
+  }
+
+  init?(from old: [UInt16], to new: String) {
+    let new = Array(new.utf16)
     guard old != new else {
       return nil
     }

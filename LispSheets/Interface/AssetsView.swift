@@ -662,16 +662,15 @@ struct AssetsView: View {
   private func menu(for node: AssetNode) -> some View {
     Group {
       if let name = node.entry?.name, TableReader.source(forAsset: name) != nil {
-        Button("New Table from File", systemImage: "tablecells") {
+        Button("New Table", systemImage: "tablecells") {
           self.addTable(name)
         }
         Divider()
       }
-      Button(node.isFolder ? "Rename Folder" : "Rename File", systemImage: "pencil") {
+      Button("Rename", systemImage: "pencil") {
         self.rename(node.id)
       }
-      Button(node.isFolder ? "Duplicate Folder" : "Duplicate File",
-             systemImage: "plus.square.on.square") {
+      Button("Duplicate", systemImage: "plus.square.on.square") {
         self.attempt {
           self.show(try self.model.duplicateAsset(at: node.path))
         }
@@ -714,7 +713,7 @@ struct AssetsView: View {
       }
     }
     .disabled(!self.isEditable)
-    Button("Copy File Path", systemImage: "doc.on.clipboard") {
+    Button("Copy Path", systemImage: "doc.on.clipboard") {
       CellClipboard.write(text: node.path)
     }
     if !node.isFolder {
@@ -723,8 +722,7 @@ struct AssetsView: View {
       }
     }
     Divider()
-    Button(node.isFolder ? "Delete Folder" : "Delete File", systemImage: "trash",
-           role: .destructive) {
+    Button("Delete", systemImage: "trash", role: .destructive) {
       self.commands.delete(node, self.model)
     }
     .disabled(!self.isEditable)
@@ -1124,16 +1122,33 @@ struct AssetIcon: View {
   }
 
   static func symbol(for node: AssetNode) -> String {
-    if node.isFolder {
-      return "folder"
-    } else if AssetIcon.isImage(node) {
+    return node.isFolder ? "folder" : AssetIcon.symbol(forFile: node.name)
+  }
+
+  /// Returns the symbol for the type of a file. The system does not know all extensions, and apps can
+  /// declare types of their own for them.
+  static func symbol(forFile name: String) -> String {
+    let pathExtension = (name as NSString).pathExtension.lowercased()
+    let type = UTType(filenameExtension: pathExtension)
+    if type?.conforms(to: .image) ?? false {
       return "photo"
-    } else if EngineWorkbook.syntax(ofAsset: node.name) != nil {
+    } else if EngineWorkbook.syntax(ofAsset: name) != nil {
       return "ellipsis.curlybraces"
-    } else if TableReader.source(forAsset: node.name) != nil {
-      return "tablecells.fill"
     }
-    return "doc"
+    switch pathExtension {
+      case "md", "markdown":
+        return "text.page"
+      case "rtf", "rtfd", "doc", "docx", "dot", "dotx", "odt", "ott", "pages":
+        return "richtext.page"
+      case "zip":
+        return "zipper.page"
+      case "sqlite", "sqlite3", "db":
+        return "cylinder"
+      case "csv", "tsv", "tab", "json", "yaml", "yml", "txt", "log":
+        return "text.document"
+      default:
+        return type?.conforms(to: .text) ?? false ? "text.document" : "document"
+    }
   }
 
   nonisolated private static func thumbnail(_ data: Data, pixels: Int) -> CGImage? {

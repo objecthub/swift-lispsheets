@@ -58,7 +58,6 @@ struct WorkbookView: View {
     /// The sidebar, which only macOS has
     case sidebar
     /// The text of an asset, which only macOS can edit
-    case asset
     /// The input of the console, which only macOS has
     case console
     /// The fields of the find bar
@@ -501,11 +500,10 @@ struct WorkbookView: View {
       case .asset(let id):
         if let entry = self.model.workbook.assets.node(id)?.entry {
           AssetEditor(model: self.model, draft: self.assetDraft, entry: entry,
-                      focus: self.$focus, isDocumentEditable: self.isEditable) {
+                      isDocumentEditable: self.isEditable) {
             self.codeFocused()
           }
           .id(id)
-          .padding()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       case .sheet, .view, nil:
@@ -2021,7 +2019,7 @@ struct WorkbookView: View {
       return
     }
     switch self.focus {
-      case .grid, .table, .formula, .position, .program, .asset, .find, .replacement:
+      case .grid, .table, .formula, .position, .program, .find, .replacement:
         // The inspector belongs to what has the focus
         self.assetID = self.item?.assetID
       case .format, .sidebar, .itemName, .console, nil:
@@ -2036,7 +2034,7 @@ struct WorkbookView: View {
         break
       case .console:
         self.commitForConsole()
-      case .program, .format, .itemName, .position, .sidebar, .asset, .find, .replacement:
+      case .program, .format, .itemName, .position, .sidebar, .find, .replacement:
         _ = self.commit(takesFocus: false)
       case .grid, .table, .formula:
         break

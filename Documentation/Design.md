@@ -1238,8 +1238,8 @@ YAML files stay read only, since writing them could lose comments and layout.
 **Tables from assets**
 
 - **Files first.** The user adds the files of a workbook to its assets, by dropping them or with "Add
-  Files…", and then makes tables from them. "New Table from File" is in the context menu of CSV, TSV,
-  JSON, YAML and SQLite files in the assets. The menu Insert, the menus of the sidebar and the one of
+  Files…", and then makes tables from them. "New Table" is in the context menu of CSV, TSV, JSON,
+  YAML and SQLite files in the assets. The menu Insert, the menus of the sidebar and the one of
   the panel Tables have a submenu "Table from Asset" with the paths of all such files.
 - **No copy.** The table refers to the file, which does not change, so this also works with locked
   files. Several tables can use the same file, each with its own delimiter and columns.
@@ -1507,7 +1507,7 @@ list the files with their folders. Each change is one undo step.
   still appears in quotes. Change handlers are not called.
 - **Duplicating** copies a file, or a folder with everything in it, in the same folder. The copy gets
   a number.
-- **Copy File Path** copies the name with its folders, as the procedures for assets expect it.
+- **Copy Path** copies the name with its folders, as the procedures for assets expect it.
 - **Replacing.** A file can get new content under its old name. What uses it is computed again.
 - **Deleting.** If the workbook uses the file, the app lists the places and asks first. The user can
   still delete it; formulas and tables that use it then fail.
@@ -1549,10 +1549,19 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   locking, the uses, and buttons for replacing, exporting and deleting.
 - **Text of assets.** Files with at most 1 MB of text in UTF-8, such as CSV, JSON or Scheme, can be
   edited. The app takes over the text when the user pauses typing, and computes again what uses the
-  file. Images and PDF files only have a preview. The text of a locked file cannot be changed until
-  the user unlocks it.
-- **Code editor.** Programs, libraries and assets that `load` accepts have syntax colors, line
-  numbers and marked brackets. The bar above a program shows the first syntax error. New lines are
+  file. Images and PDF files only have a preview.
+  - The text has line numbers and fills the window like a table. A new line ends like the others in
+    the file.
+  - The text of a locked file can be scrolled, selected and searched, but not changed until the user
+    unlocks it.
+  - The status bar looks like the one of tables. The first line has the symbol and the name of the
+    file, the lock, and the path of the asset; a click copies the path. The second line has the most
+    important message, or else the number of lines and how they end, and the position of the cursor.
+- **Symbols of files.** Plain text, also CSV and TSV, has `text.document`, Markdown `text.page`, rich
+  text such as RTF, Word and Pages `richtext.page`, and ZIP archives `zipper.page`. Databases have a
+  cylinder. Programs, images and folders have the symbols that they also have elsewhere.
+- **Code editor.** Programs, libraries and assets that `load` accepts also have syntax colors
+  and marked brackets. The bar above a program shows the first syntax error. New lines are
   indented: in Scheme from the open bracket, in CS from its line. Undo is the one of the document,
   in steps of what was typed until the user paused. An interpreter of its own analyzes the code, so
   that this works while programs run; it never runs code.
