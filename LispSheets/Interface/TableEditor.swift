@@ -242,6 +242,9 @@ struct TableFields: View {
   @Bindable var draft: TableDraft
   @FocusState.Binding var field: Field?
 
+  /// Can only the invariants be changed, since the rows have unsaved changes?
+  var hasOnlyInvariants = false
+
   /// Called when the user has changed something without typing
   var changed: () -> Void = {}
 
@@ -262,11 +265,14 @@ struct TableFields: View {
         .font(.caption.monospaced())
         .textSelection(.enabled)
     }
+    .disabled(self.hasOnlyInvariants)
     self.source
+      .disabled(self.hasOnlyInvariants)
     // The columns of a new table are known when it is added
     if self.savedTable != nil {
       TableColumns(model: self.model, sheet: self.sheet, draft: self.draft,
                    changing: self.changed)
+        .disabled(self.hasOnlyInvariants)
     }
     self.invariant
     self.tableInvariant
@@ -530,7 +536,7 @@ struct TableFields: View {
 
   @ViewBuilder
   private var invariantStatus: some View {
-    let state = self.model.tableState(self.draft.table.id)
+    let state = self.model.shownState(ofTable: self.draft.table.id)
     if let error = state.invariantError {
       Text(verbatim: error)
         .font(.caption)
@@ -593,7 +599,7 @@ struct TableFields: View {
 
   @ViewBuilder
   private var tableInvariantStatus: some View {
-    switch self.model.tableState(self.draft.table.id).invariantResult {
+    switch self.model.shownState(ofTable: self.draft.table.id).invariantResult {
       case .failed(let error):
         Text(verbatim: error)
           .font(.caption)
@@ -661,7 +667,7 @@ struct TableCheckStatus: View {
 
   var body: some View {
     if self.table.requestedTableInvariant != nil {
-      let state = self.model.tableState(self.table.id)
+      let state = self.model.shownState(ofTable: self.table.id)
       HStack {
         if self.model.isChecking(self.table.id) {
           ProgressView()

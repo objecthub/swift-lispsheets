@@ -167,17 +167,19 @@ struct FileTableTests {
               String(repeating: "n,,\r\n", count: 5))
   }
 
-  @Test func chosenTypesRefuseOtherValues() async throws {
+  @Test func chosenTypesMarkOtherValues() async throws {
     let file = "n,d,b,t,when\n1,1.5,TRUE,a,2026-12-25\n"
     let model = try await self.makeModel(file: file, [self.csv("Sales", [
       TableColumn("n", .integer), TableColumn("d", .double), TableColumn("b", .boolean),
       TableColumn("t", .string), TableColumn("when", .date)
     ])])
-    for (column, input) in [(0, "x"), (0, "1.5"), (1, "x"), (2, "5"), (4, "soon")] {
-      #expect(throws: TableEditingError.self) {
-        try self.editor(model).set([TablePosition(row: 0, column: column): .typed(input)])
-      }
-    }
+    try await self.set(model, [(0, 0, .typed("1.5")), (0, 1, .typed("x")), (0, 2, .typed("5")),
+                               (0, 4, .typed("soon"))])
+    await model.waitUntilIdle()
+    #expect(try self.text(model) == "n,d,b,t,when\n1.5,x,5,a,soon\n")
+    let content = try #require(model.tableState(self.table(model).id).content)
+    #expect(content.misfits.keys.sorted() == [0, 1, 2, 4] && content.valid == [false])
+    await self.undo(model)
     #expect(try self.text(model) == file)
     try await self.set(model, [(0, 0, .typed(" 7 ")), (0, 1, .typed("2")),
                                (0, 2, .value(CellValue(false))), (0, 3, .typed("42")),
@@ -240,11 +242,10 @@ struct FileTableTests {
     let model = try await self.makeModel(file: file, name: "a.json", [self.json([
       TableColumn("n", .integer), TableColumn("t", .string), TableColumn("d", .date)
     ])])
-    for (column, input) in [(0, "x"), (0, "1.5"), (2, "soon")] {
-      #expect(throws: TableEditingError.self) {
-        try self.editor(model).set([TablePosition(row: 0, column: column): .typed(input)])
-      }
-    }
+    try await self.set(model, [(0, 0, .typed("x")), (0, 2, .typed("soon"))])
+    await model.waitUntilIdle()
+    #expect(try self.text(model) == "[{\"n\": \"x\", \"t\": \"a\", \"d\": \"soon\"}]")
+    #expect(model.tableState(self.table(model).id).content?.misfits.keys.sorted() == [0, 2])
     try await self.set(model, [(0, 0, .typed("2")), (0, 1, .typed("42")),
                                (0, 2, .typed("2027-01-01"))])
     await model.waitUntilIdle()

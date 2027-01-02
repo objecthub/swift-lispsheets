@@ -145,7 +145,10 @@ struct TableTests {
               [false, true, false])
     #expect(try state("(a, u) => a * u > -10", columns: ["amount", "units"]).content?.valid ==
               [true, true, false])
-    #expect(try state("positive?", .lispkit).invariantError?.hasSuffix("(row 2)") ?? false)
+    // Its error would be about the third row, for which it is not called
+    #expect(try state("positive?", .lispkit).invariantError == nil)
+    #expect(try state("(lambda (a) (or (positive? a) (car a)))", .lispkit).invariantError?
+              .hasSuffix("(row 1)") ?? false)
     #expect(try state("ok?", .lispkit, initializer: "(define (ok? x) #t)").content?.valid ==
               [true, true, false])
     // Reads a formula that needs a table which is not loaded

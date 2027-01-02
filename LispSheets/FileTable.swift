@@ -302,58 +302,24 @@ struct FileTable: TableRowEditor {
 
   // MARK: - Values
 
-  /// The error for a value that does not fit the type that the user has chosen for a column
-  private func error(_ text: String, _ type: ColumnType, _ column: Int) -> TableEditingError {
-    let name = self.content.columns[column].name
-    switch type {
-      case .integer:
-        return TableEditingError(String(localized: """
-          “\(text)” is not an integer, but the column “\(name)” only has integers.
-          """))
-      case .double:
-        return TableEditingError(String(localized: """
-          “\(text)” is not a number, but the column “\(name)” only has numbers.
-          """))
-      case .boolean:
-        return TableEditingError(String(localized: """
-          “\(text)” is neither true nor false, but the column “\(name)” only has these values.
-          """))
-      case .date:
-        return TableEditingError(String(localized: """
-          “\(text)” is not a date such as 2026-12-25 or 2026-12-25 08:30, but the column “\(name)” \
-          only has dates.
-          """))
-      default:
-        return TableEditingError(String(localized: """
-          “\(text)” does not fit the type of the column “\(name)”.
-          """))
-    }
-  }
-
-  /// Returns what a CSV file gets for an input: what the user has typed, if it can be read as the
-  /// type that the user has chosen. An automatic type follows the values.
+  /// Returns what a CSV file gets for an input: what the user has typed. If it does not fit the type
+  /// of the column, the table marks it.
   private func text(of input: TableInput, column: Int) throws -> String {
     let chosen = self.chosenType(column)
-    let text: String
     switch input {
       case .typed(let typed):
         // Spaces only matter in text
         let trimmed = typed.trimmingCharacters(in: .whitespaces)
         let isText = (chosen ?? self.content.columns[column].type) == .string
-        text = isText ? typed : trimmed
+        return isText ? typed : trimmed
       case .value(let value):
         let value = value.tableValue
         guard let new = (chosen.flatMap { value.converted(to: $0, from: .typed) } ?? value).fileText
         else {
           throw TableEditingError(String(localized: "Files cannot contain this value."))
         }
-        text = new
+        return new
     }
-    if let chosen, !text.isEmpty,
-       TableValue.string(text).converted(to: chosen, from: .text) == nil {
-      throw self.error(text, chosen, column)
-    }
-    return text
   }
 
   /// Returns a boolean in the case of the other values of the column, e.g. `TRUE`.
@@ -367,8 +333,8 @@ struct FileTable: TableRowEditor {
       other == other.capitalized ? text.capitalized : text
   }
 
-  /// Returns what a JSON file gets for an input, or nil for no value. In a column with an automatic
-  /// type, the value gets the type of the others if it can. Without others, it is read as in a sheet.
+  /// Returns what a JSON file gets for an input, or nil for no value. The value gets the type of the
+  /// column if it can. If not, or if an automatic column has no values, it is read as in a sheet.
   private func literal(of input: TableInput, column: Int) throws -> [UInt8]? {
     let chosen = self.chosenType(column)
     let type: ColumnType? = chosen ?? (self.content.columns[column].type != .string ||
@@ -419,14 +385,9 @@ struct FileTable: TableRowEditor {
       case .date, .data:
         // These are text in the file
         let isValid = TableValue.string(trimmed).converted(to: type ?? .string, from: .tree) != nil
-        if isValid || chosen == nil {
-          return JSONTableText.literal(isValid ? trimmed : text)
-        }
+        return JSONTableText.literal(isValid ? trimmed : text)
       default:
         break
-    }
-    if let chosen {
-      throw self.error(text, chosen, column)
     }
     return number ?? boolean ?? JSONTableText.literal(text)
   }

@@ -425,8 +425,196 @@ struct TableChangesTests {
     try await self.set(model, 2, 1, "")
     await model.waitUntilIdle()
     #expect(self.valid(model)?[2] == false)
-    #expect(model.modifiedTables[self.table(model).id]?.invariantError?.row ==
-              TableChanges.Row.record(2))
+    let id = self.table(model).id
+    #expect(model.shownState(ofTable: id).invariantFailure?.row == 2)
+    // The position of the error follows, and it is gone with the row
+    try await self.step { try await self.editor(model).delete([0]) }
+    #expect(model.shownState(ofTable: id).invariantFailure?.row == 1)
+    try await self.step { try await self.editor(model).delete([1]) }
+    await model.waitUntilIdle()
+    #expect(model.shownState(ofTable: id).invariantFailure == nil)
+  }
+
+  private func violating(_ model: WorkbookModel, _ index: Int = 0) -> TableInvariantResult? {
+    return model.shownState(ofTable: self.table(model, index).id).invariantResult
+  }
+
+  private static let unique = #"table => unique-column-values(table, "item")"#
+
+  private func tableInvariant(_ predicate: String,
+                              isOnRequest: Bool = false) -> WholeTableInvariant {
+    var invariant = WholeTableInvariant(predicate: predicate)
+    invariant.isOnRequest = isOnRequest
+    return invariant
+  }
+
+  @Test func tableInvariantReadsUnsavedRows() async throws {
+    var table = self.csv(invariant: TableInvariant(columns: ["amount"], predicate: "n => n > 1"))
+    table.tableInvariant = self.tableInvariant(Self.unique)
+    let model = try await self.makeModel([table])
+    #expect(self.violating(model) == .satisfied)
+    try await self.set(model, 2, 0, "Pen")
+    try await self.set(model, 1, 1, "0")
+    await model.waitUntilIdle()
+    #expect(self.violating(model) == .violated([0, 2]))
+    #expect(self.valid(model) == [false, false, false])
+    // The saved table stays as it is
+    #expect(model.tableState(table.id).content?.valid == [true, true, true])
+    try await self.step { try await self.editor(model).delete([0]) }
+    await model.waitUntilIdle()
+    #expect(self.violating(model) == .satisfied && self.valid(model) == [false, true])
+    try await self.set(model, 2, 0, "Book")
+    await model.waitUntilIdle()
+    #expect(self.violating(model) == .violated([0, 2]))
+    try await self.step { try model.saveTable(table.id) }
+    #expect(self.valid(model) == [false, true, false])
+    await model.waitUntilIdle()
+    #expect(self.valid(model) == [false, true, false])
+    #expect(self.violating(model) == .violated([0, 2]))
+    // The amount of the new row is missing, so it stays invalid
+    try await self.set(model, 2, 0, "Lamp")
+    await model.waitUntilIdle()
+    #expect(self.valid(model) == [false, true, false] && self.violating(model) == .satisfied)
+  }
+
+  @Test func invariantsCanChangeWhileModified() async throws {
+    let model = try await self.makeModel([self.csv()])
+    let sheet = model.workbook.sheets[0].id
+    try await self.set(model, 0, 0, "Book")
+    try await self.set(model, 3, 1, "1")
+    let edited = self.rows(model)
+    let draft = TableDraft(self.table(model))
+    try await self.step {
+      draft.table.invariant = TableInvariant(columns: ["amount"], predicate: "n => n > 2")
+      draft.commit(to: model, sheet: sheet)
+    }
+    #expect(draft.error == nil && self.rows(model) == edited)
+    await model.waitUntilIdle()
+    // Also rows that the user has not changed
+    #expect(self.rows(model) == edited && self.valid(model) == [true, false, true, false])
+    draft.update(self.table(model))
+    try await self.step {
+      draft.table.tableInvariant = self.tableInvariant(Self.unique)
+      draft.commit(to: model, sheet: sheet)
+    }
+    await model.waitUntilIdle()
+    #expect(self.violating(model) == .violated([0, 1]))
+    #expect(self.valid(model) == [false, false, true, false])
+    self.undoManager.undo()
+    self.undoManager.undo()
+    await model.waitUntilIdle()
+    #expect(self.rows(model) == edited && self.valid(model) == [true, true, true, true])
+    #expect(self.violating(model) == nil && model.isModified(self.table(model).id))
+  }
+
+  @Test func onlyInvariantsCanChangeWhileModified() async throws {
+    let model = try await self.makeModel([self.csv()])
+    try await self.set(model, 0, 0, "Ink")
+    var table = self.table(model)
+    table.columns = [LispSheets.TableColumn("item", .string)]
+    #expect(throws: WorkbookModel.ModelError.self) {
+      try model.setTable(table, ofSheet: model.workbook.sheets[0].id)
+    }
+    await model.waitUntilIdle()
+  }
+
+  @Test func valuesThatDoNotFitAreNotCheckedByRowInvariants() async throws {
+    let model = try await self.makeModel([
+      self.csv(invariant: TableInvariant(columns: ["amount"], predicate: "n => n > 2"))
+    ])
+    let id = self.table(model).id
+    try await self.set(model, 0, 1, "many")
+    await model.waitUntilIdle()
+    // No error about a missing value: the entry is marked
+    #expect(self.valid(model) == [false, false, true])
+    #expect(model.shownState(ofTable: id).invariantError == nil)
+    try await self.set(model, 0, 1, "1")
+    await model.waitUntilIdle()
+    #expect(self.valid(model) == [false, false, true])
+    #expect(model.shownContent(ofTable: id)?.misfits.values.allSatisfy(\.isEmpty) ?? false)
+    try await self.set(model, 0, 1, "9")
+    await model.waitUntilIdle()
+    #expect(self.valid(model) == [true, false, true])
+  }
+
+  @Test func changedInvariantsCheckOlderVersions() async throws {
+    let model = try await self.makeModel(initializer: """
+      (add-command! "Write" (lambda () (write-asset! "a.csv" "item,amount\\nNew,9\\n")))
+      """, [self.csv(invariant: TableInvariant(columns: ["amount"], predicate: "n => n > 2"))])
+    try await self.set(model, 0, 0, "Ink")
+    try await self.step {
+      try await model.runCommand(try #require(model.commands.first),
+                                 sheet: model.workbook.sheets[0].id)
+      await model.waitUntilIdle()
+    }
+    #expect(self.rows(model) == ["Ink 3", "Book 2", "Cup 5"])
+    #expect(self.valid(model) == [true, false, true])
+    try await self.step {
+      var table = self.table(model)
+      table.invariant?.predicate = "n => n < 4"
+      try model.setTable(table, ofSheet: model.workbook.sheets[0].id)
+    }
+    await model.waitUntilIdle()
+    #expect(self.rows(model) == ["Ink 3", "Book 2", "Cup 5"])
+    #expect(self.valid(model) == [true, true, false])
+  }
+
+  @Test func checksOnRequestReadUnsavedRows() async throws {
+    var table = self.csv()
+    table.tableInvariant = self.tableInvariant(Self.unique, isOnRequest: true)
+    let model = try await self.makeModel([table])
+    try await self.set(model, 0, 0, "Book")
+    await model.waitUntilIdle()
+    #expect(self.violating(model) == nil)
+    try await model.checkTable(table.id)
+    await model.waitUntilIdle()
+    #expect(!model.isChecking(table.id) && self.violating(model) == .violated([0, 1]))
+    #expect(self.valid(model) == [false, false, true])
+    try await self.set(model, 0, 0, "Ink")
+    #expect(self.violating(model) == nil && self.valid(model) == [true, true, true])
+    #expect(model.shownState(ofTable: table.id).hasBeenChecked)
+    await model.waitUntilIdle()
+  }
+
+  @Test func checksFollowCells() async throws {
+    let model = try await self.makeModel(formula: "4", [
+      self.csv(invariant: TableInvariant(columns: ["amount"], predicate: "n => n > Data.A1"))
+    ])
+    try await self.set(model, 0, 1, "6")
+    await model.waitUntilIdle()
+    #expect(self.valid(model) == [true, false, true])
+    try await self.step {
+      try model.setCell("7", at: self.a1, sheet: model.workbook.sheets[0].id)
+    }
+    await model.waitUntilIdle()
+    #expect(self.valid(model) == [false, false, false])
+  }
+
+  @Test(arguments: ["table => false", "table => 5"]) func wholeTables(predicate: String) async throws {
+    var table = self.csv()
+    table.tableInvariant = self.tableInvariant(predicate)
+    let model = try await self.makeModel([table])
+    try await self.set(model, 0, 0, "Ink")
+    await model.waitUntilIdle()
+    // No row is marked
+    let state = model.shownState(ofTable: table.id)
+    #expect(self.valid(model) == [true, true, true])
+    #expect(state.isViolatedAsWhole != (state.tableInvariantError != nil))
+  }
+
+  @Test func emptyColumnsAcceptEverything() async throws {
+    for (name, file) in [("a.csv", "a,b\n1,\n"), ("a.json", #"[{"a": 1, "b": null}]"#)] {
+      let model = try await self.makeModel(file: file, name: name, [
+        TableDefinition(name: "Sales", source: name == "a.csv" ? .csv(asset: name) :
+                          .json(asset: name))
+      ])
+      try await self.set(model, 0, 1, "5")
+      try await self.set(model, 1, 1, "x")
+      #expect(self.valid(model) == [true, true] && self.rows(model) == ["1 5", " x"])
+      try await self.step { try model.saveTable(self.table(model).id) }
+      await model.waitUntilIdle()
+      #expect(self.rows(model) == ["1 5", " x"])
+    }
   }
 
   @Test func automaticTypesFollowAfterSaving() async throws {
@@ -434,10 +622,14 @@ struct TableChangesTests {
     try await self.set(model, 0, 1, "many")
     await model.waitUntilIdle()
     #expect(self.rows(model)[0] == "Pen many")
-    #expect(self.valid(model) == [true, true, true])
+    // The type stays until then
+    #expect(self.valid(model) == [false, true, true])
+    try await self.set(model, 3, 1, "7")
+    #expect(model.shownContent(ofTable: self.table(model).id)?.columns[1].type == .integer)
     try await self.step { try model.saveTable(self.table(model).id) }
     await model.waitUntilIdle()
     #expect(model.shownContent(ofTable: self.table(model).id)?.columns[1].type == .string)
+    #expect(self.valid(model) == [true, true, true, true])
   }
 
   // MARK: - Locks and other tables
@@ -538,8 +730,20 @@ struct TableChangesTests {
     #expect(grid.filter == [1, 3])
     grid.show(.valid)
     #expect(grid.filter == [0, 1, 2])
-    grid.show(.all)
-    #expect(grid.filter == nil && grid.hasNewRow)
+    // Without such rows, the filter ends, but not while the user is typing
+    grid.show(.invalid)
+    #expect(grid.filter == [3])
+    try await self.step {
+      grid.select(GridSelection(CellPosition(column: 1, row: 0)))
+      grid.edit()
+      grid.type("6")
+      grid.update()
+      #expect(grid.filter == [3])
+      #expect(grid.commit())
+    }
+    grid.update()
+    #expect(grid.visibleRows == .all && grid.filter == nil && grid.hasNewRow)
+    #expect(grid.selection.active == CellPosition(column: 1, row: 3))
     await model.waitUntilIdle()
   }
 }

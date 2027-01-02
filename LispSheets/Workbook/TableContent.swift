@@ -29,6 +29,12 @@ nonisolated struct TableContent: Hashable, Sendable {
   /// Is a row valid? Without invariants, it is if all its values fit the types.
   private(set) var valid: [Bool]
 
+  /// The rows that are only not valid because of the row invariant
+  private(set) var failures: [Int] = []
+
+  /// The rows that are only not valid because of the table invariant
+  private(set) var violations: [Int] = []
+
   var rowCount: Int {
     return self.valid.count
   }
@@ -158,11 +164,13 @@ nonisolated struct TableContent: Hashable, Sendable {
     self.valid[row] = isValid
   }
 
-  /// Returns a table with only the given rows.
+  /// Returns a table with only the given rows. All of them are valid.
   func selecting(_ rows: [Int]) -> TableContent {
     var result = self
     result.values = self.values.map { values in rows.map { values[$0] } }
-    result.valid = rows.map { self.valid[$0] }
+    result.valid = Array(repeating: true, count: rows.count)
+    result.failures = []
+    result.violations = []
     result.misfits = [:]
     for (column, values) in self.misfits {
       for (index, row) in rows.enumerated() {
@@ -180,6 +188,8 @@ nonisolated struct TableContent: Hashable, Sendable {
     let positions = Dictionary(uniqueKeysWithValues: kept.enumerated().map { ($1, $0) })
     self.values = self.values.map { values in kept.map { values[$0] } }
     self.valid = kept.map { self.valid[$0] }
+    self.failures = self.failures.compactMap { positions[$0] }
+    self.violations = self.violations.compactMap { positions[$0] }
     self.misfits = self.misfits.compactMapValues { values in
       let moved = Dictionary(uniqueKeysWithValues: values.compactMap { row, value in
         positions[row].map { ($0, value) }
@@ -204,14 +214,29 @@ nonisolated struct TableContent: Hashable, Sendable {
 
   /// Marks the rows as not valid for which `satisfied` is false.
   mutating func restrict(to satisfied: [Bool]) {
-    self.valid = zip(self.valid, satisfied).map { $0 && $1 }
+    for (row, isSatisfied) in satisfied.enumerated() where !isSatisfied && self.valid[row] {
+      self.valid[row] = false
+      self.failures.append(row)
+    }
   }
 
-  /// Marks the given rows as not valid.
+  /// Marks the given rows as not valid, since they violate the table invariant.
   mutating func invalidate(_ rows: [Int]) {
-    for row in rows {
+    for row in rows where self.valid[row] {
       self.valid[row] = false
+      self.violations.append(row)
     }
+  }
+
+  /// The table without the results of its invariants
+  var withoutInvariants: TableContent {
+    var result = self
+    for row in self.failures + self.violations {
+      result.valid[row] = true
+    }
+    result.failures = []
+    result.violations = []
+    return result
   }
 }
 

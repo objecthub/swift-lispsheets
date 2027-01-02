@@ -412,8 +412,8 @@ final class WorkbookModel {
   /// Why changes of tables cannot be shown or saved
   private(set) var changeErrors: [TableID: String] = [:]
 
-  /// Modified tables with rows for which the row invariant has to be checked
-  @ObservationIgnored private var rowChecks: Set<TableID> = []
+  /// Modified tables whose invariants have to be checked
+  @ObservationIgnored private var draftChecks: Set<TableID> = []
 
   /// What programs and formulas printed since the programs were started
   private(set) var output = ""
@@ -642,7 +642,7 @@ final class WorkbookModel {
     self.modifiedTables = [:]
     self.formerTables = [:]
     self.changeErrors = [:]
-    self.rowChecks = []
+    self.draftChecks = []
     self.updateModifiedTables()
     for sheet in self.workbook.sheets {
       self.states[sheet.id] = sheet.cells.reduce(into: [:]) { states, cell in
@@ -3253,6 +3253,15 @@ final class WorkbookModel {
     guard old != table else {
       return
     }
+    if self.isModified(table.id) {
+      // The unsaved changes depend on everything else
+      var expected = old
+      expected.invariant = table.invariant
+      expected.tableInvariant = table.tableInvariant
+      guard expected.hasSameContent(as: table) else {
+        throw ModelError.modifiedTable(self.fullName(ofTable: table.id))
+      }
+    }
     let change = old.name == table.name ? nil : NameChange(
       kind: .table(sheet: self.workbook.sheets[index].name), old: old.name, new: table.name)
     self.change(change == nil ? "Edit Table" : "Rename Table") { workbook in
@@ -3606,6 +3615,13 @@ final class WorkbookModel {
     return self.isModified(id) ? self.modifiedTables[id]?.content : self.tableState(id).content
   }
 
+  /// What the interface shows of a table. In contrast to `tableState`, the rows and the results of the
+  /// invariants are those with the unsaved changes.
+  func shownState(ofTable id: TableID) -> TableState {
+    let state = self.tableState(id)
+    return self.modifiedTables[id]?.shownState(state) ?? state
+  }
+
   /// Does a table have changes that are not saved in its source yet?
   func isModified(_ id: TableID) -> Bool {
     return self.workbook.tableChanges[id] != nil
@@ -3786,10 +3802,13 @@ final class WorkbookModel {
       new = self.assets.add(remaining, replacing: version, undoneBy: inverse, name: name)
     }
     self.endLiveAssets([name])
-    if var content = self.modifiedTables[id]?.content {
+    if let modified = self.modifiedTables[id] {
       // The table looks the same until it is loaded again
+      var content = modified.contentAsLoaded
       content.setVersion(new.digest ?? "")
-      self.tableStates[id, default: TableState(isPending: true)].content = content
+      var state = modified.shownState(self.tableState(id))
+      state.content = content
+      self.tableStates[id] = state
     }
     var workbook = self.workbook
     workbook.assets.set(new)
@@ -3828,8 +3847,8 @@ final class WorkbookModel {
         try? self.assets.keep(asset)
       }
       self.updateModifiedTable(table, changes)
-      if self.isTrusted && !(self.modifiedTables[table.id]?.uncheckedRows.isEmpty ?? true) {
-        self.rowChecks.insert(table.id)
+      if self.isTrusted && self.modifiedTables[table.id]?.needsCheck ?? false {
+        self.draftChecks.insert(table.id)
       }
     }
   }
@@ -3838,13 +3857,21 @@ final class WorkbookModel {
     let id = table.id
     let state = self.tableStates[id]
     let previous = self.modifiedTables[id] ?? self.formerTables[id]
-    let base: TableContent
-    if let content = state?.content, state?.error == nil,
-       content.origins == .records(version: changes.base) {
-      base = content
+    let version = state?.draftVersion
+    let content: TableContent
+    /// The state to which the rows belong
+    var current: TableState? = nil
+    var failures: Set<Int>? = nil
+    if let state, let loaded = state.content, state.error == nil,
+       loaded.origins == .records(version: changes.base) {
+      content = loaded
+      current = state
     } else if let previous, previous.base.origins == .records(version: changes.base),
               previous.table.source == table.source, previous.table.columns == table.columns {
-      base = previous.base
+      content = previous.loaded
+      if previous.table.activeInvariant == table.activeInvariant && previous.version == version {
+        failures = previous.baseFailures
+      }
     } else {
       self.modifiedTables[id] = nil
       if self.hasNewerFile(table) {
@@ -3853,14 +3880,21 @@ final class WorkbookModel {
       // Otherwise, the table is being loaded
       return
     }
-    if var modified = self.modifiedTables[id], modified.base == base,
-       modified.table.hasSameContent(as: table) {
-      if modified.changes != changes {
-        modified.update(to: changes)
+    if var modified = self.modifiedTables[id], modified.loaded == content,
+       modified.table.hasSameContent(as: table), current != nil || modified.version == version {
+      if modified.changes != changes || modified.version != version {
+        if modified.version != version {
+          modified.discardChecks(version: version)
+        }
+        if modified.changes != changes {
+          modified.update(to: changes)
+        }
         self.modifiedTables[id] = modified
       }
     } else {
-      self.modifiedTables[id] = ModifiedTable(base, table, changes, previous: previous)
+      self.modifiedTables[id] = ModifiedTable(content, table, changes, state: current,
+                                              failures: failures, version: version,
+                                              previous: previous)
     }
     self.formerTables[id] = nil
     if self.changeErrors[id] != nil {
@@ -3896,7 +3930,8 @@ final class WorkbookModel {
       }
       switch result {
         case .success(let content):
-          self.formerTables[table.id] = ModifiedTable(content, table, changes)
+          self.formerTables[table.id] = ModifiedTable(content, table, changes, state: nil,
+                                                      version: nil)
         case .failure(let error):
           self.changeErrors[table.id] = error.localizedDescription
       }
@@ -4685,8 +4720,8 @@ final class WorkbookModel {
       self.needsRecalculation = false
       self.startRecalculation()
     }
-    if self.activity == .idle, let id = self.rowChecks.popFirst() {
-      self.startRowCheck(id)
+    while self.activity == .idle, let id = self.draftChecks.popFirst() {
+      self.startDraftCheck(id)
     }
     while self.activity == .idle && !self.checks.isEmpty {
       self.startCheck()
@@ -5200,6 +5235,10 @@ final class WorkbookModel {
   /// Starts the first one of `checks`, or removes it if it is not possible any more.
   private func startCheck() {
     let check = self.checks[0]
+    guard !self.isModified(check.table) else {
+      self.startCheckOfChanges()
+      return
+    }
     guard let engine = self.engine, self.isTrusted,
           let table = engine.sheets.lazy.flatMap(\.tables).first(where: {
             $0.definition.id == check.table
@@ -5226,29 +5265,62 @@ final class WorkbookModel {
     })
   }
 
-  /// Checks the row invariant for the rows that the user has changed and not saved.
-  private func startRowCheck(_ id: TableID) {
-    guard let engine = self.engine, self.isTrusted, let modified = self.modifiedTables[id],
+  /// The same for a table with unsaved changes
+  private func startCheckOfChanges() {
+    let check = self.checks[0]
+    guard self.isTrusted, let modified = self.modifiedTables[check.table],
+          modified.table.requestedTableInvariant != nil,
+          check.changes.map({ $0 == modified.changes }) ?? true,
+          self.startDraftCheck(modified, isRequested: true, completion: { model, result in
+            model.isRunningCheck = false
+            if model.isInterrupted && !model.isStopping && !result.isTableChecked,
+               model.checks.first?.table == check.table {
+              // It starts again unless the rows have changed
+              model.checks[0].changes = modified.changes
+            } else {
+              model.checks.removeAll { $0.table == check.table }
+            }
+          }) else {
+      self.checks.removeFirst()
+      return
+    }
+    self.isRunningCheck = true
+  }
+
+  /// Checks the invariants of a table with unsaved changes. Edits do not wait for this: if the rows
+  /// have changed meanwhile, the check is repeated for what is different.
+  private func startDraftCheck(_ id: TableID) {
+    guard self.isTrusted, let modified = self.modifiedTables[id], modified.needsCheck else {
+      return
+    }
+    self.startDraftCheck(modified, isRequested: false) { model, _ in
+      if model.isStopping {
+        model.modifiedTables[id]?.stopChecks()
+      }
+    }
+  }
+
+  /// Returns false if there is no such table. `completion` gets the table with the results.
+  @discardableResult
+  private func startDraftCheck(_ modified: ModifiedTable,
+                               isRequested: Bool,
+                               completion: @escaping (WorkbookModel, ModifiedTable) -> Void) -> Bool {
+    let id = modified.table.id
+    guard let engine = self.engine,
           let table = engine.sheets.lazy.flatMap(\.tables).first(where: {
             $0.definition.id == id
           }) else {
-      return
+      return false
     }
-    let rows = modified.uncheckedRows
-    guard !rows.isEmpty else {
-      return
-    }
-    let check = RowCheck(rows, modified.content(of: rows), table: table, loader: engine.loader)
+    let check = DraftCheck(modified, isRequested: isRequested, table: table, loader: engine.loader)
     self.start(.calculating, work: { check.run($0) }, update: { _ in }, completion: { model in
-      if let (results, error) = check.result {
-        model.modifiedTables[id]?.setChecks(results, error, of: modified.changes)
-      } else if !model.isStopping {
-        model.rowChecks.insert(id)
-      }
-      // The invariant may have needed other tables
+      model.modifiedTables[id]?.merge(check.modified)
+      completion(model, check.modified)
+      // The invariants may have needed other tables
       model.refresh()
       model.needsRecalculation = true
     })
+    return true
   }
 
   /// Starts a job. While it runs, `update` is called regularly to show its progress, and once
@@ -5322,37 +5394,30 @@ private struct TableCheck {
   let table: TableID
   /// Set if the check was interrupted. Then, it only starts again with the same rows.
   var version: Version? = nil
+  /// The same for a table with unsaved changes
+  var changes: TableChanges? = nil
 }
 
 ///
-/// Checks the row invariant of a table for rows that are not saved, the work of an
-/// `EvaluationJob`. Read the result only after the job has ended.
+/// Checks the invariants of a table with unsaved changes, the work of an `EvaluationJob`. Read the
+/// result only after the job has ended.
 ///
-nonisolated private final class RowCheck: @unchecked Sendable {
-  private let rows: [ModifiedTable.Row]
-  private let content: TableContent
+nonisolated private final class DraftCheck: @unchecked Sendable {
+  /// The table with the results. Some are missing if the job was cancelled.
+  private(set) var modified: ModifiedTable
+  private let isRequested: Bool
   private let table: EngineTable
   private let loader: TableLoader
 
-  /// Which rows satisfy the invariant, and the first error; nil if the job was cancelled
-  private(set) var result: (satisfied: [ModifiedTable.Row: Bool],
-                            error: (row: ModifiedTable.Row?, message: String)?)? = nil
-
-  init(_ rows: [ModifiedTable.Row],
-       _ content: TableContent,
-       table: EngineTable,
-       loader: TableLoader) {
-    self.rows = rows
-    self.content = content
+  init(_ modified: ModifiedTable, isRequested: Bool, table: EngineTable, loader: TableLoader) {
+    self.modified = modified
+    self.isRequested = isRequested
     self.table = table
     self.loader = loader
   }
 
   func run(_ job: EvaluationJob) {
-    if let (satisfied, failure) = self.loader.checkRows(self.content, of: self.table, job) {
-      self.result = (Dictionary(uniqueKeysWithValues: zip(self.rows, satisfied)),
-                     failure.map { ($0.row.map { self.rows[$0] }, $0.message) })
-    }
+    self.loader.check(&self.modified, of: self.table, isRequested: self.isRequested, job)
     _ = self.loader.takeInterrupted()
   }
 }

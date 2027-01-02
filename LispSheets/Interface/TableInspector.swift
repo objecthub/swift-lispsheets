@@ -57,17 +57,18 @@ struct TableInspector: View {
   var body: some View {
     Form {
       if self.model.isModified(self.table.id) {
-        Label("Save or discard the changes of the rows to configure the table.",
+        Label("Save or discard the changes of the rows to change more than the invariants.",
               systemImage: "info.circle")
           .foregroundStyle(.secondary)
       }
       Group {
         TableFields(model: self.model, sheet: self.sheet, sheetName: self.sheetName,
-                    draft: self.draft, field: self.$field) {
+                    draft: self.draft, field: self.$field,
+                    hasOnlyInvariants: self.model.isModified(self.table.id)) {
           self.commit()
         }
       }
-      .disabled(!self.isConfigurable)
+      .disabled(!self.isEditable)
       // A table always follows the cells of its sheet
       if !self.table.source.isRegion {
         self.refreshSection
@@ -97,11 +98,6 @@ struct TableInspector: View {
       self.commit()
       self.edits.set(self.table.id, nil)
     }
-  }
-
-  /// Can the definition be changed? Not while the table has unsaved changes.
-  private var isConfigurable: Bool {
-    return self.isEditable && !self.model.isModified(self.table.id)
   }
 
   private var refreshSection: some View {
@@ -134,7 +130,7 @@ struct TableInspector: View {
   }
 
   private func commit() {
-    if self.isConfigurable {
+    if self.isEditable {
       self.draft.commit(to: self.model, sheet: self.sheet)
     }
   }

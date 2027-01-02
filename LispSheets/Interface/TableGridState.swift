@@ -111,6 +111,18 @@ final class TableGridState {
     self.select(GridSelection(CellPosition(column: self.selection.active.column, row: 0)))
   }
 
+  /// Are there rows that the filter shows? Always true without a filter.
+  func hasVisibleRows(_ content: TableContent) -> Bool {
+    switch self.visibleRows {
+      case .all:
+        return true
+      case .valid:
+        return content.valid.contains(true)
+      case .invalid:
+        return content.valid.contains(false)
+    }
+  }
+
   private func updateFilter() {
     let valid = self.content?.valid ?? []
     self.filteredCount = valid.count
@@ -126,6 +138,14 @@ final class TableGridState {
 
   /// Has to be called after the table was loaded, since it can have fewer rows or columns.
   func update() {
+    if let content = self.content, self.text == nil, !self.hasVisibleRows(content) {
+      // The last of these rows was changed
+      let pos = self.selection.active
+      let row = self.filter?.indices.contains(pos.row) ?? false ? self.row(at: pos.row) : 0
+      self.visibleRows = .all
+      self.updateFilter()
+      self.selection = GridSelection(CellPosition(column: pos.column, row: row))
+    }
     if self.filter != nil, let content = self.content, content.rowCount != self.filteredCount {
       self.updateFilter()
     }

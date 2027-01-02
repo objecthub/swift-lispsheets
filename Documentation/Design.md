@@ -1099,8 +1099,9 @@ predicates, so no new calling convention is needed. Missing values arrive as `#f
 **Valid rows.** Every table has an additional last column `valid?` of type `boolean`, which the app
 computes when it loads the table. It is true if all values fit their column types, the row invariant
 returns true, and the table invariant does not list the row. A row invariant that fails with an
-error makes the row invalid, and the app shows the first error with its row. A value that does
-not fit its type is read as missing. A value that is missing in the source fits every type.
+error makes the row invalid, and the app shows the first error with its row. A value that does not
+fit its type is read as missing. The row invariant is not called for a row if it needs such a value,
+since the row is not valid anyway. A value that is missing in the source fits every type.
 
 ```
 self.Sales.valid?                        // the property of all rows
@@ -1121,7 +1122,7 @@ after each change of the table and of anything else that the predicate reads.
 | --- | --- |
 | true, or an empty list | The table satisfies the invariant |
 | A list of rows, counted from 0 | These rows violate it. They are not valid, and are marked like other such rows |
-| false | The table violates it as a whole. The outline of the table in the sheet is orange, and the inspector, the sidebar and the table view say so |
+| false | The table violates it as a whole. The outline of the table in the sheet is orange, and the inspector and the sidebar say so, and the table view in red below the rows |
 | An error, a row that does not exist, or anything else | The app shows the error. No rows are marked |
 
 - **Marks only.** As for row invariants, the app never refuses an input. Otherwise, the user could not
@@ -1301,14 +1302,18 @@ YAML files stay read only, since writing them could lose comments and layout.
 - **Status bar.** Below the rows are two lines.
   - The first has the name of the table, its source with a lock that a click opens or closes,
     "Save" and "Discard" if the table is modified, the number of rows and of those that are not
-    valid, and a menu for showing all, only the valid or only the invalid rows. The source of a
+    valid, and a menu for showing all, only the valid or only the invalid rows. A choice without any
+    rows is disabled. The source of a
     region is its area. In a narrow window, the number of rows is the title of this menu. On iPhone
     and iPad, there is also a menu for adding and deleting rows.
   - The second has a message, and how formulas refer to the table; a click copies this. The message
     is the most important one: an error, a warning, or in gray the reason why the table cannot be
     edited. If there are more, a number shows how many, and a click shows all of them in full.
-  - With a filter, a row that the user edits stays visible until the user chooses a filter again. New
-    rows are only possible with all rows.
+  - With a filter, a row that the user edits stays visible until the user chooses a filter again. If
+    there is no other such row, all rows are shown after the edit. New rows are only possible with
+    all rows.
+  - If rows violate the table invariant, they are marked and the message names them. If the table
+    violates it as a whole, or the invariant fails, there is only the message, in red.
 - **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste. Pasting
   more rows than the table has adds rows. Pasting more columns is refused, and nothing is cut off.
   Values, rows, columns or the whole table can also be copied into a sheet, where they stay numbers,
@@ -1357,19 +1362,20 @@ following parts need it.
 
 - **Only what changes is written.** When the user saves the table, the app replaces the changed field in the text. All other
   characters stay, including quotes, line ends, and columns that the table does not declare.
-- **Values.** The file gets what the user has typed, e.g. `2.50`. If the user has chosen a type for the
-  column, a value that does not fit is refused, with an explanation. A column with an automatic type
-  takes every value, and its type follows, e.g. from Integer to Text. Values that the row invariant
-  rejects are accepted, and the row is marked.
+- **Values.** The file gets what the user has typed, e.g. `2.50`. Values that do not fit the type of
+  the column or that an invariant rejects are accepted and marked. Only what the format cannot hold
+  is refused. An automatic type [follows when the table is saved](#unsaved-changes-of-a-table), e.g.
+  from Integer to Text.
 - **CSV and TSV.** A field gets quotes only if it contains a delimiter, a quote or a line break, or
   starts or ends with a space. Existing quotes stay. A record that is too short gets the missing
   delimiters. A new row has as many fields as the file has columns, and the line end of the others. If
   the file does not end with a line end, this stays so. Deleting a row removes only its record.
-- **JSON.** Clearing a value writes `null`, since other programs may expect the key. If the object does
-  not have the key, nothing changes. A value for a key that is missing adds it where other objects
-  have it. A new object only has the keys with values, with the order and spaces of the others. If
-  the other values of an automatic column are text, `42` becomes text, too. Lists and objects can only
-  be changed in the text of the file. An object that has the same key twice cannot be edited.
+- **JSON.** Clearing a value writes `null`, since other programs may expect the key. If the object
+  does not have the key, nothing changes. A value for a key that is missing adds it where other
+  objects have it. A new object only has the keys with values, with the order and spaces of the
+  others. If the type of a column is Text, `42` becomes text, too. Text that does not fit another
+  type is written as a string. Lists and objects can only be changed in the text of the file. An
+  object that has the same key twice cannot be edited.
 - **Change handlers** do not run, since no cell changes.
 - **Programs.** While a program changes the workbook, saving is refused. If a program uses the file
   through `live-asset-path`, the changes are saved in the current content of the live file, so that nothing
@@ -1407,11 +1413,24 @@ use it load again. So the edits of a table from a file belong to the workbook un
 - **Who sees them.** Only this table. Formulas, other tables and programs use the saved rows.
 - **Saving the workbook** in any way, also automatically, stores the changes in the workbook, but never
   writes the file of a table. After closing the workbook or after a crash, the table is still modified.
-- **Checks.** The types and the row invariant are checked at once, but only for the edited rows. Invalid
-  rows can be saved. The table invariant is checked after saving. An automatic column keeps its type
-  until then, and takes every value.
-- **Settings.** While a table is modified, its inspector, the menus of its columns and the commands
-  for columns of the file are disabled. Only the widths can be changed.
+- **Checks.** The types and both invariants apply to the unsaved rows, and mark them as in a saved
+  table. Invalid rows can be saved.
+  - The types are checked with the edit. The invariants follow in the background, so typing never
+    waits for them: the row invariant only for the rows that have changed, and then the table
+    invariant for the whole table. If the user edits more meanwhile, the check starts again with the
+    new rows. Until there is a new result, the last one stays visible.
+  - If the table invariant is checked on request, "Check Now" checks the unsaved rows. The next edit
+    discards the result.
+  - If something else changes that an invariant has read, such as a cell, the check is repeated.
+- **Types.** The app finds the types of automatic columns only when a table is loaded, so also when
+  it is saved, but not for an edit, a new row, or a changed invariant. Until then, a value that does
+  not fit the type is marked, as if the user had chosen this type. After saving, the column can have
+  another type, e.g. Text, and the mark is gone. A column without any value has no type yet, so it
+  accepts everything.
+- **Settings.** While a table is modified, only its invariants and the widths of its columns can be
+  changed, since they do not change how the file is read. A changed invariant is checked for all
+  rows, and the unsaved changes stay, also with undo. The rest of the inspector, the menus of the
+  columns and the commands for columns of the file are disabled.
 - **Lock.** Before the file is locked, a dialog asks whether to save or discard the changes, or to
   cancel. The same happens before the file is replaced, or the file, the table or its sheet is
   deleted. Renaming or moving the file keeps the changes.

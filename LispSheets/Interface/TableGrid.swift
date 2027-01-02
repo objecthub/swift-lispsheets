@@ -71,6 +71,12 @@ struct TableContentView: View {
     .onChange(of: content?.columns.count) {
       self.grid.update()
     }
+    .onChange(of: content.map { self.grid.hasVisibleRows($0) }) {
+      self.grid.update()
+    }
+    .onChange(of: self.grid.text == nil) {
+      self.grid.update()
+    }
     .onDisappear {
       self.grid.commit()
     }
@@ -309,12 +315,6 @@ struct TableGrid: View {
       .frame(width: 1)
   }
 
-  /// In a column with an automatic type, all values are fine. The type follows after an edit.
-  private func hasChosenType(_ column: Int) -> Bool {
-    let name = self.content.columns[column].name
-    return self.table.columns.first { $0.name == name }.map { $0.type != .automatic } ?? false
-  }
-
   // MARK: - Header
 
   /// Can the definition of the table be changed? Not while it has unsaved changes.
@@ -537,7 +537,7 @@ struct TableGrid: View {
             let row = self.state.row(at: line)
             TableGridRow(values: columns.map { self.content.original(row: row, column: $0) },
                          misfits: Set((first...last).filter {
-                           self.content.misfits[$0]?[row] != nil && self.hasChosenType($0)
+                           self.content.misfits[$0]?[row] != nil
                          }),
                          columns: frames, types: columns.map { self.content.columns[$0].type },
                          isValid: self.content.valid[row])

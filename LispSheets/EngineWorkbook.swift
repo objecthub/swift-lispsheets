@@ -712,6 +712,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
               next.add(tables: [table.definition.name], of: sheet)
             }
           }
+          if table.isDraftAffected(by: changes) {
+            table.discardDraftChecks()
+          }
         }
       }
       // Nothing depends on them
@@ -755,8 +758,12 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     return self.invalidate(changes, sparing: table)
   }
 
-  /// Discards the results of table invariants that the user has asked for.
+  /// Discards the results of table invariants that the user has asked for, and those of invariants
+  /// for rows that are not saved.
   private func discardChecks(where condition: (EngineTable) -> Bool) {
+    for table in self.sheets.flatMap(\.tables) where condition(table) {
+      table.discardDraftChecks()
+    }
     var changes = EngineChanges()
     for sheet in self.sheets {
       for table in sheet.tables where condition(table) && table.discardCheck() {

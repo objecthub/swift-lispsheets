@@ -236,7 +236,9 @@ struct TableStatusBar: View {
     }) {
       Text("All rows").tag(TableGridState.VisibleRows.all)
       Text("Valid rows").tag(TableGridState.VisibleRows.valid)
+        .selectionDisabled(!content.valid.contains(true))
       Text("Invalid rows").tag(TableGridState.VisibleRows.invalid)
+        .selectionDisabled(!content.valid.contains(false))
     }
     if isNarrow {
       Menu {
@@ -402,11 +404,10 @@ struct TableStatusBar: View {
 
   private func addStatus(to notes: inout [TableNote]) {
     let id = self.table.id
-    let state = self.model.tableState(id)
-    let isModified = self.model.isModified(id)
+    let state = self.model.shownState(ofTable: id)
     if let error = self.model.changeErrors[id] {
       notes.append(TableNote(kind: .error, text: error))
-    } else if let error = state.error, self.content == nil || !isModified {
+    } else if let error = state.error {
       notes.append(TableNote(kind: .error, text: error))
     }
     if self.model.hasNewerFile(self.table), self.model.changeErrors[id] == nil {
@@ -415,25 +416,17 @@ struct TableStatusBar: View {
         remains.
         """)))
     }
-    if let error = self.changedRowsError ?? state.invariantError, state.error == nil {
+    if let error = state.invariantError, state.error == nil {
       notes.append(TableNote(kind: .error, text: String(localized: """
         The row invariant has failed: \(error)
         """)))
     }
-    if isModified {
-      if self.table.activeTableInvariant != nil {
-        notes.append(TableNote(kind: .info, text: String(localized: """
-          The table invariant is not checked before you save the table.
-          """)))
-      }
-    } else if let error = state.tableInvariantError {
+    if let error = state.tableInvariantError {
       notes.append(TableNote(kind: .error, text: String(localized: """
         The table invariant has failed: \(error)
         """)))
-    } else if state.isViolatedAsWhole {
-      notes.append(TableNote(kind: .warning, text: String(localized: """
-        The table violates its table invariant.
-        """)))
+    } else if case .violated(let rows) = state.invariantResult {
+      notes.append(TableNote(kind: .error, text: self.violation(rows)))
     }
     if state.isUnchecked {
       notes.append(TableNote(kind: .info, text: String(localized: """
@@ -451,20 +444,26 @@ struct TableStatusBar: View {
     if self.content == nil && notes.isEmpty {
       notes.append(self.pendingNote)
     }
-    if self.table.requestedTableInvariant != nil && !isModified {
+    if self.table.requestedTableInvariant != nil {
       self.addCheck(state, to: &notes)
     }
   }
 
-  /// The error of the row invariant for a row with unsaved changes
-  private var changedRowsError: String? {
-    guard let modified = self.model.modifiedTables[self.table.id],
-          let error = modified.invariantError else {
-      return nil
+  /// Says which rows violate the table invariant. Without rows, the whole table does.
+  private func violation(_ rows: [Int]) -> String {
+    let maxCount = 5
+    guard rows.count > 1 else {
+      return rows.first.map {
+        String(localized: "Row \(String($0)) violates the table invariant.")
+      } ?? String(localized: "The table violates its table invariant.")
     }
-    return error.row.flatMap { modified.position(of: $0) }.map {
-      String(localized: "\(error.message) (row \(String($0)))")
-    } ?? error.message
+    var names = rows.prefix(maxCount).map { String($0) }
+    if rows.count > maxCount {
+      names.append(String(localized: "\(rows.count - maxCount) more"))
+    }
+    return String(localized: """
+      Rows \(names.formatted(.list(type: .and))) violate the table invariant.
+      """)
   }
 
   private var pendingNote: TableNote {
@@ -492,8 +491,6 @@ struct TableStatusBar: View {
     let text: String
     if state.invariantResult == .satisfied {
       text = String(localized: "The table satisfies its table invariant.")
-    } else if case .violated(let rows) = state.invariantResult, !rows.isEmpty {
-      text = String(localized: "Some rows violate the table invariant.")
     } else if state.invariantResult != nil {
       // The result has its own message
       return
