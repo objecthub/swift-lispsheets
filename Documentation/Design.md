@@ -1220,7 +1220,8 @@ source it does not know, and shows the table as unavailable.
 *Everything except the part "Databases" is implemented. This part is a proposal.*
 
 Every table is edited where its rows are stored: in the cells of the sheet, in the file, or in the
-database. There is no second copy. There is a [mockup](https://claude.ai/artifact/DNNE3WRHDeDthm1UCUgfmk).
+database. Edits of a file are first [changes of the table](#unsaved-changes-of-a-table), until the
+user saves them. There is a [mockup](https://claude.ai/artifact/DNNE3WRHDeDthm1UCUgfmk).
 
 | Source | Values | Rows | Columns |
 | --- | --- | --- | --- |
@@ -1296,9 +1297,18 @@ YAML files stay read only, since writing them could lose comments and layout.
   it from the table. A column of a region cannot be removed, since it is a part of the cells. For CSV
   and TSV files, the submenu "Column in File" inserts, renames and deletes columns of the file. Each
   of these opens a dialog that names the file and the other tables with it that this concerns.
-- **Rows.** The last line is for a new row. Below the table are its name, buttons for adding and
-  deleting rows, the number of rows, a filter for those that are not valid, and how formulas refer to
-  the table. If a table cannot be edited, the reason is there. Errors are above the rows.
+- **Rows.** The last line is for a new row. The context menu deletes rows.
+- **Status bar.** Below the rows are two lines.
+  - The first has the name of the table, its source with a lock that a click opens or closes,
+    "Save" and "Discard" if the table is modified, the number of rows and of those that are not
+    valid, and a menu for showing all, only the valid or only the invalid rows. The source of a
+    region is its area. In a narrow window, the number of rows is the title of this menu. On iPhone
+    and iPad, there is also a menu for adding and deleting rows.
+  - The second has a message, and how formulas refer to the table; a click copies this. The message
+    is the most important one: an error, a warning, or in gray the reason why the table cannot be
+    edited. If there are more, a number shows how many, and a click shows all of them in full.
+  - With a filter, a row that the user edits stays visible until the user chooses a filter again. New
+    rows are only possible with all rows.
 - **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste. Pasting
   more rows than the table has adds rows. Pasting more columns is refused, and nothing is cut off.
   Values, rows, columns or the whole table can also be copied into a sheet, where they stay numbers,
@@ -1308,7 +1318,8 @@ YAML files stay read only, since writing them could lose comments and layout.
 **Editing a region in the table view**
 
 Every change is an edit of the cells, with one undo step, so formulas, change handlers and the size of
-the table follow as in the sheet. What is not possible has a reason, which is shown below the rows.
+the table follow as in the sheet. There is no lock and nothing to save. What is not possible has a
+reason, which is shown below the rows.
 
 - **Values.** Cells with formulas are read only, and formulas cannot be typed here. A value that does
   not fit its column is accepted and marked. If the user has chosen the type Text for the column, all
@@ -1344,7 +1355,7 @@ following parts need it.
 
 **Editing files**
 
-- **Only what changes is written.** The app replaces the changed field in the text. All other
+- **Only what changes is written.** When the user saves the table, the app replaces the changed field in the text. All other
   characters stay, including quotes, line ends, and columns that the table does not declare.
 - **Values.** The file gets what the user has typed, e.g. `2.50`. If the user has chosen a type for the
   column, a value that does not fit is refused, with an explanation. A column with an automatic type
@@ -1360,20 +1371,19 @@ following parts need it.
   the other values of an automatic column are text, `42` becomes text, too. Lists and objects can only
   be changed in the text of the file. An object that has the same key twice cannot be edited.
 - **Change handlers** do not run, since no cell changes.
-- **Programs.** While a program changes the workbook, an edit is refused. If a program uses the file
-  through `live-asset-path`, the edit is made in the current content of the live file, so that nothing
+- **Programs.** While a program changes the workbook, saving is refused. If a program uses the file
+  through `live-asset-path`, the changes are saved in the current content of the live file, so that nothing
   is lost. Then the rule for [changes by the user](#programs-and-asset-files) applies: the app says
   that the programs have to run again.
-- **Other users of the file**, such as other tables, formulas and the text editor, follow at once, even
-  if tables are only refreshed on request.
+- **Other users of the file**, such as other tables, formulas and the text editor, follow when the
+  table is saved, even if tables are only refreshed on request.
 - **Several tables with the same file** can be in different sheets, and can have different columns,
   delimiters and settings for the names.
-  - **Edits.** An edit through one table changes the file, and all tables with this file load again.
-    The app writes only if the rows that the table shows come from the current content of the file.
-    Otherwise, the position of a record could be wrong, so the table loads first, and a message asks
-    the user to repeat the edit. The place of a record is only valid for the table that has read it, since
-    another delimiter can lead to other records.
-  - **Undo** restores the file, and so all of its tables, in one step.
+  - **Edits.** Only one of them can have unsaved changes. Until they are saved or discarded, the
+    others and the text editor are read only, and a message names the modified table. After saving,
+    all tables with this file load again. The place of a record is only valid for the table that has
+    read it, since another delimiter can lead to other records.
+  - **Undo** of saving restores the file, and so all of its tables, in one step.
   - **Columns.** Inserting, renaming or deleting a column in the file concerns every table that uses
     it. Tables find columns by their names in the file. If a column is renamed in the file, the
     other tables use its new name as the source, and keep their own names. Without names in the
@@ -1384,12 +1394,40 @@ following parts need it.
     lists the other tables that use it. They then show that it is missing.
   - **Tables with another delimiter** do not know the columns in the same way. Their definitions stay
     as they are, and the app names these tables before it changes columns of the file.
-- **Locked files**, including databases, cannot be edited in a table or in the text editor. Both say so
-  and have a button for unlocking the file. The user can still rename, move, replace and delete it.
-- **Undo.** Each edit is one undo step. The memory has the whole current version of the file, and for
-  older ones only the parts that differ.
-- **Speed.** The new value is visible at once, and the tables load in the background. In a CSV file with
-  100,000 rows and 5 columns, this takes 20 ms and 0.4 s.
+- **Locked files**, including databases, cannot be edited in a table or in the text editor. A double
+  click in the table opens no field. Both say in gray that the file has to be unlocked. The user can
+  still rename, move, replace and delete it. New files are [locked](#assets).
+
+#### Unsaved changes of a table
+
+Writing a file for each edit would be expensive: the file is copied, and all tables and formulas that
+use it load again. So the edits of a table from a file belong to the workbook until the user clicks
+"Save" or "Discard" below the table.
+
+- **Who sees them.** Only this table. Formulas, other tables and programs use the saved rows.
+- **Saving the workbook** in any way, also automatically, stores the changes in the workbook, but never
+  writes the file of a table. After closing the workbook or after a crash, the table is still modified.
+- **Checks.** The types and the row invariant are checked at once, but only for the edited rows. Invalid
+  rows can be saved. The table invariant is checked after saving. An automatic column keeps its type
+  until then, and takes every value.
+- **Settings.** While a table is modified, its inspector, the menus of its columns and the commands
+  for columns of the file are disabled. Only the widths can be changed.
+- **Lock.** Before the file is locked, a dialog asks whether to save or discard the changes, or to
+  cancel. The same happens before the file is replaced, or the file, the table or its sheet is
+  deleted. Renaming or moving the file keeps the changes.
+- **Newer files.** A program or another device can change the file meanwhile. The program does not fail,
+  the changes stay, and a message says so. They still belong to the version that the user has edited,
+  so the workbook keeps this version. "Save" asks whether to replace the newer file or to discard the
+  changes. If the older version is lost, they can only be discarded.
+- **Undo.** Each edit, saving and discarding is one undo step. For older versions of the file, the
+  memory has only the parts that differ.
+- **Representation.** `TableChanges` contains the new values by the position of the record in the
+  file and the name of the column in the source, the new rows, and the deleted records. It does not
+  contain positions of bytes, so that a database can use the same with one transaction for saving.
+  `ModifiedTable` puts them together with the loaded rows.
+- **Speed.** In a file with 100,000 rows and 5 columns, an edit takes 1 to 7 ms, and the first one after
+  saving 16 ms for CSV and 25 ms for JSON. Saving takes 5 to 8 ms, and the tables then load in the
+  background in 0.4 s for CSV and 0.8 s for JSON.
 
 **Databases**
 
@@ -1455,7 +1493,10 @@ list the files with their folders. Each change is one undo step.
 - **Deleting.** If the workbook uses the file, the app lists the places and asks first. The user can
   still delete it; formulas and tables that use it then fail.
 - **Locking.** Programs cannot change or delete a locked asset. The user can still rename, move,
-  replace and delete it, but has to unlock it before editing its text or its tables. A lock symbol in the list marks it, and copies of it are locked, too.
+  replace and delete it, but has to unlock it before editing its text or its tables. A lock symbol in
+  the list marks it. All files that the user adds are locked at first, also imported tables and
+  pasted images. Files that programs create are not. Copies are locked if the original is, and a
+  replaced file stays as it was.
 - **Exporting** saves a copy outside of the workbook.
 - **Uses.** For the selected file, the app shows the formulas, tables and programs that contain
   its name in quotes. It cannot find names that code computes, as in `=image-asset(A1)`.
@@ -1896,7 +1937,8 @@ use. Formulas cannot.
 
 **Locked assets.** `write-asset!` and `delete-asset!` fail if the user has locked the asset, and
 `asset-path` and `live-asset-path` return a copy that is only for reading, for programs that may
-write, too. This copy never gets back into the assets.
+write, too. This copy never gets back into the assets. Since new files are locked, the console says so
+when `live-asset-path` returns such a copy for the first time.
 
 **Running programs again.** If a program writes an asset with the extension `.scm` or `.lcs`, the app
 says that the programs have to run again, as after a change by the user. For other assets, it does
@@ -1926,6 +1968,9 @@ Sales.lispsheets/
   assets/
     Orders.csv                  under the names the user gave them
     Shop.sqlite
+  edits/
+    t-5d10.pb                   unsaved changes of a table, and if the file has changed since, its
+                                earlier version
   cache/
     s-91c2.pb                   last shown results; can be deleted at any time
 ```

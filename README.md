@@ -70,9 +70,10 @@ This one, written in Scheme, adds a command to the menu Commands:
   area of a sheet or from a program. Their columns have types, and a predicate can define which rows
   are valid. Formulas and programs use them as data frames. A table from a file is made in the
   context menu of the file in the assets, or by importing a file. Tables from CSV, TSV and JSON files
-  and from an area can be edited.
+  and from an area can be edited. Edits of a file are only written when the user saves the table.
 - **Assets** are files that are stored in the workbook, in folders if needed. Formulas, tables and
-  programs can use them, and programs can write them. The user can lock them against changes.
+  programs can use them, and programs can write them. New files are locked against changes until the
+  user unlocks them.
 
 ### Documents and the app
 
