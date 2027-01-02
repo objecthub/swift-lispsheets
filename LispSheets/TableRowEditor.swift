@@ -37,8 +37,8 @@ protocol TableRowEditor {
   /// Why no row can be added at the end
   var additionObstacle: String? { get }
 
-  /// The file that the user has to unlock before the rows can be changed
-  var lockedAsset: String? { get }
+  /// Can no row ever be changed here, so that the user has to go elsewhere?
+  var isReadOnly: Bool { get }
 
   /// Why a single value cannot be changed
   func obstacle(at pos: TablePosition) -> String?
@@ -55,8 +55,8 @@ protocol TableRowEditor {
 }
 
 extension TableRowEditor {
-  var lockedAsset: String? {
-    return nil
+  var isReadOnly: Bool {
+    return false
   }
 }
 
@@ -77,6 +77,12 @@ nonisolated struct TableEditingError: LocalizedError, Hashable {
 ///
 struct ReadOnlyTable: TableRowEditor {
   let reason: String
+  /// Could the rows be changed at another time?
+  var isTemporary = false
+
+  var isReadOnly: Bool {
+    return !self.isTemporary
+  }
 
   var obstacle: String? {
     return self.reason
@@ -298,14 +304,17 @@ extension WorkbookModel {
       case .region(let area, _):
         guard let sheet = self.workbook[sheet: id],
               let content = self.tableState(table.id).content else {
-          return ReadOnlyTable(reason: String(localized: "The table is not loaded."))
+          return ReadOnlyTable(reason: String(localized: "The table is not loaded."),
+                               isTemporary: true)
         }
         return RegionTable(model: self, sheet: sheet, table: table, area: area, content: content)
       case .csv(let asset, _, _), .json(let asset):
-        guard let content = self.tableState(table.id).content else {
-          return ReadOnlyTable(reason: String(localized: "The table is not loaded."))
+        guard let content = self.shownContent(ofTable: table.id) else {
+          return ReadOnlyTable(reason: String(localized: "The table is not loaded."),
+                               isTemporary: true)
         }
-        return FileTable(model: self, sheet: id, table: table, asset: asset, content: content)
+        return FileTable(model: self, sheet: id, table: table, asset: asset, content: content,
+                         modified: self.modifiedTables[table.id])
       case .yaml:
         return ReadOnlyTable(reason: String(localized: """
           Tables from YAML files cannot be edited, since the file could lose its comments and its \

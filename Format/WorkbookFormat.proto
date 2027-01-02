@@ -544,3 +544,33 @@ message Results {
 
   repeated Cell cells = 1;
 }
+
+// edits/<id of a table>.pb: what the user has changed in a table and not saved in its source yet
+message TableChanges {
+  message Field {
+    // The name of the column in the source
+    string column = 1;
+    // What the source gets: the text of a field in a CSV file, or a literal in a JSON file
+    string text = 2;
+  }
+
+  message Record {
+    // Counted from 0, without the line with the names of the columns
+    uint32 index = 1;
+    repeated Field fields = 2;
+  }
+
+  message Added {
+    repeated Field fields = 1;
+  }
+
+  // The SHA-256 digest of the file that was changed, in hexadecimal digits
+  string base = 1;
+  // This file, if the workbook has a newer one
+  optional bytes file = 2;
+  repeated Record records = 3;
+  // New rows behind the last record
+  repeated Added added = 4;
+  // Deleted records
+  repeated uint32 deleted = 5;
+}

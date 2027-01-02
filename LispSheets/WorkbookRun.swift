@@ -468,7 +468,8 @@ nonisolated final class WorkbookRun {
   /// asset cannot be changed.
   private func checkedName(_ name: String) throws -> String {
     guard !(self.workbook.assets[name]?.isLocked ?? false) else {
-      throw RuntimeError.custom("error", "the asset $0 is locked", [.makeString(name)])
+      throw RuntimeError.custom("error", "the asset $0 is locked; the user has to unlock it " +
+                                  "before programs can change it", [.makeString(name)])
     }
     guard !self.engine.live.contains(name) else {
       throw RuntimeError.custom("error", "the asset $0 has a live file, so programs can only " +

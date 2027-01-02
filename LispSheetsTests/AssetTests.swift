@@ -23,6 +23,7 @@ struct AssetTests {
     return ImportedFile(path: path, data: Data(text.utf8))
   }
 
+  /// The files are not locked, so that programs can change them.
   private func makeModel(_ cells: [String: String] = [:],
                          initializer: String = "",
                          files: [ImportedFile] = []) async throws -> WorkbookModel {
@@ -36,7 +37,9 @@ struct AssetTests {
     workbook.sheets = [sheet]
     let defaults = try #require(UserDefaults(suiteName: "test." + UUID().uuidString))
     let model = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
-    try model.addAssets(files)
+    for name in try model.addAssets(files) where model.workbook.assets[name] != nil {
+      try model.setAsset(name, isLocked: false)
+    }
     model.undoManager = self.undoManager
     await model.waitUntilIdle()
     return model

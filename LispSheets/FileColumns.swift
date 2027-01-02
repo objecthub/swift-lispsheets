@@ -57,6 +57,7 @@ extension WorkbookModel {
     guard !(self.workbook.assets[asset]?.isLocked ?? false) else {
       throw ModelError.lockedAsset(asset)
     }
+    try self.checkUnmodified(asset: asset)
     guard case .delimited(let text) = try self.fileText(of: table.source, version: version) else {
       throw ModelError.unknownTable
     }

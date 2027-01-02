@@ -184,6 +184,15 @@ nonisolated final class EngineTable {
 }
 
 ///
+/// The first error of a row invariant
+///
+nonisolated struct InvariantFailure: Hashable, Sendable {
+  /// The position among the checked rows; nil if the invariant is no procedure
+  let row: Int?
+  let message: String
+}
+
+///
 /// The result of a table invariant
 ///
 nonisolated enum TableInvariantResult: Hashable, Sendable {
@@ -411,7 +420,10 @@ nonisolated final class TableLoader {
       var content = try TableContent(rows, columns: table.definition.columns)
       if runsCode {
         if let invariant = table.definition.activeInvariant {
-          table.invariantError = try self.check(invariant, of: table, &content, &dependencies, job)
+          let failure = try self.check(invariant, of: table, &content, &dependencies, job)
+          table.invariantError = failure.map { failure in
+            failure.row.map { String(localized: "\(failure.message) (row \(String($0)))") } ?? failure.message
+          }
         }
         if let invariant = table.definition.automaticTableInvariant {
           let result = try self.check(invariant, of: table, content, &dependencies, job)
@@ -578,13 +590,41 @@ nonisolated final class TableLoader {
     return TableRows(frame.frame)
   }
 
-  /// Marks the rows as not valid that do not satisfy the invariant. Returns the first error,
-  /// with its row, counted from 0 as in formulas.
+  /// Checks the row invariant of a table for other rows, e.g. those that the user has changed and not
+  /// saved. Returns which ones satisfy it, and the first error. The result is nil if `job` was
+  /// cancelled.
+  func checkRows(_ rows: TableContent,
+                 of table: EngineTable,
+                 _ job: EvaluationJob?) -> (satisfied: [Bool], failure: InvariantFailure?)? {
+    guard let invariant = table.definition.activeInvariant else {
+      return (Array(repeating: true, count: rows.rowCount), nil)
+    }
+    var content = rows
+    // Only the invariant matters here
+    for row in 0..<content.rowCount {
+      content.setValid(true, row: row)
+    }
+    var dependencies: [CSDependency] = []
+    do {
+      let failure = try self.check(invariant, of: table, &content, &dependencies, job)
+      guard !(job?.isCancelled ?? false) else {
+        return nil
+      }
+      return (content.valid, failure)
+    } catch is CancellationError {
+      return nil
+    } catch {
+      return (Array(repeating: false, count: rows.rowCount), InvariantFailure(row: nil, message: error.localizedDescription))
+    }
+  }
+
+  /// Marks the rows as not valid that do not satisfy the invariant. Returns the first error with its
+  /// row, counted from 0 as in formulas; the row is nil if the invariant is no procedure.
   private func check(_ invariant: TableInvariant,
                      of table: EngineTable,
                      _ content: inout TableContent,
                      _ dependencies: inout [CSDependency],
-                     _ job: EvaluationJob?) throws -> String? {
+                     _ job: EvaluationJob?) throws -> InvariantFailure? {
     let columns = try invariant.columns.map { name in
       guard let index = content.index(of: name) else {
         throw TableError("The invariant uses the column “\(name)”, which does not exist.")
@@ -623,11 +663,11 @@ nonisolated final class TableLoader {
       } else {
         message = failure.description
       }
-      return String(localized: "\(message) (row \(String(row)))")
+      return InvariantFailure(row: Int(row), message: message)
     } catch let error as RuntimeError {
       // The invariant is not a procedure
       content.restrict(to: Array(repeating: false, count: count))
-      return error.message
+      return InvariantFailure(row: nil, message: error.message)
     }
   }
 

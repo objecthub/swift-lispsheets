@@ -132,6 +132,48 @@ nonisolated struct TableContent: Hashable, Sendable {
     }
   }
 
+  /// Adds empty rows at the end.
+  mutating func addRows(_ count: Int) {
+    guard count > 0 else {
+      return
+    }
+    for index in self.values.indices {
+      self.values[index].append(contentsOf: repeatElement(.missing, count: count))
+    }
+    self.valid.append(contentsOf: repeatElement(true, count: count))
+  }
+
+  /// Replaces a value by one of another version of the same table.
+  mutating func copy(from other: TableContent, row: Int, to newRow: Int, column: Int) {
+    self.values[column][newRow] = other.values[column][row]
+    if let misfit = other.misfits[column]?[row] {
+      self.misfits[column, default: [:]][newRow] = misfit
+    } else if self.misfits[column]?.removeValue(forKey: newRow) != nil,
+              self.misfits[column]?.isEmpty ?? false {
+      self.misfits[column] = nil
+    }
+  }
+
+  mutating func setValid(_ isValid: Bool, row: Int) {
+    self.valid[row] = isValid
+  }
+
+  /// Returns a table with only the given rows.
+  func selecting(_ rows: [Int]) -> TableContent {
+    var result = self
+    result.values = self.values.map { values in rows.map { values[$0] } }
+    result.valid = rows.map { self.valid[$0] }
+    result.misfits = [:]
+    for (column, values) in self.misfits {
+      for (index, row) in rows.enumerated() {
+        if let value = values[row] {
+          result.misfits[column, default: [:]][index] = value
+        }
+      }
+    }
+    return result
+  }
+
   /// Shows that the user has deleted rows until the table is loaded again.
   mutating func remove(_ rows: Set<Int>) {
     let kept = self.valid.indices.filter { !rows.contains($0) }

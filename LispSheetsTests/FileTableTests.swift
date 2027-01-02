@@ -8,7 +8,8 @@ import LispKitCS
 import Testing
 @testable import LispSheets
 
-/// Tests of editing tables whose rows are in files
+/// Tests of editing tables whose rows are in files. Most of them save each edit at once;
+/// `TableChangesTests` has those for unsaved changes.
 @MainActor
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct FileTableTests {
@@ -39,6 +40,7 @@ struct FileTableTests {
     let defaults = try #require(UserDefaults(suiteName: "test." + UUID().uuidString))
     let model = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
     try model.addAssets([ImportedFile(path: name, data: Data(file.utf8))])
+    try model.setAsset(name, isLocked: false)
     model.trust()
     model.undoManager = self.undoManager
     self.undoManager.groupsByEvent = false
@@ -94,6 +96,14 @@ struct FileTableTests {
       try self.editor(model, sheet).set(Dictionary(uniqueKeysWithValues: inputs.map {
         (TablePosition(row: $0.0, column: $0.1), $0.2)
       }))
+      try model.saveTable(self.table(model, sheet).id)
+    }
+  }
+
+  private func delete(_ model: WorkbookModel, _ rows: Set<Int>) async throws {
+    try await self.step(model) {
+      try await self.editor(model).delete(rows)
+      try model.saveTable(self.table(model).id)
     }
   }
 
@@ -130,9 +140,7 @@ struct FileTableTests {
     try await self.set(model, [(5, 2, .typed("z")), (5, 0, .typed("Cup")), (6, 0, .typed(""))])
     await model.waitUntilIdle()
     #expect(try self.text(model) == edited + "Cup,,z\r\n")
-    try await self.step(model) {
-      try await self.editor(model).delete([0, 2])
-    }
+    try await self.delete(model, [0, 2])
     await model.waitUntilIdle()
     #expect(try self.text(model) == "item,amount,note\r\nBook,2.50,\"x, y\"\r\n")
     #expect(try self.columns(model) == ["item: Book", "amount: 2.5", "note: x, y"])
@@ -220,9 +228,7 @@ struct FileTableTests {
     await self.undo(model)
     await self.undo(model)
     #expect(try self.text(model) == file)
-    try await self.step(model) {
-      try await self.editor(model).delete([0, 1])
-    }
+    try await self.delete(model, [0, 1])
     await model.waitUntilIdle()
     #expect(try self.text(model) == "[]\n")
     await self.undo(model)
@@ -335,8 +341,11 @@ struct FileTableTests {
     await model.waitUntilIdle()
     let grid = TableGridState(model: model, table: self.table(model).id,
                               sheet: model.workbook.sheets[0].id, isEditable: true)
-    #expect(grid.editor.obstacle?.contains("locked") ?? false)
-    #expect(grid.editor.lockedAsset == "a.csv")
+    #expect(grid.editor.obstacle?.contains("Unlock") ?? false)
+    #expect(!grid.editor.isReadOnly)
+    // A double click only makes the reason visible
+    grid.edit()
+    #expect(grid.text == nil && grid.message == nil && grid.triesToEdit)
     #expect(!grid.hasNewRow)
     #expect(throws: (any Error).self) {
       try grid.editor.set([TablePosition(row: 0, column: 0): .typed("Cup")])
@@ -353,9 +362,8 @@ struct FileTableTests {
     #expect(throws: WorkbookModel.ModelError.lockedAsset("a.csv")) { try draft.commit(to: model) }
     #expect(draft.hasChanges(of: entry))
     try await self.step(model) {
-      grid.unlock("a.csv")
+      try model.setAsset("a.csv", isLocked: false)
     }
-    #expect(grid.message == nil)
     #expect(grid.editor.obstacle == nil && grid.hasNewRow)
     #expect(try self.text(model) == Self.file)
   }
@@ -519,6 +527,7 @@ struct FileTableTests {
     grid.addRow()
     grid.type("End")
     #expect(grid.commit())
+    try model.saveTable(self.table(model).id)
     self.undoManager.endUndoGrouping()
     await model.waitUntilIdle()
     #expect(try self.text(model) ==

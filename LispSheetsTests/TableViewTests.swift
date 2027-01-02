@@ -38,6 +38,7 @@ struct TableViewTests {
     let model = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
     if !file.isEmpty {
       try model.addAssets([ImportedFile(path: "sales.csv", data: Data(file.utf8))])
+      try model.setAsset("sales.csv", isLocked: false)
     }
     model.trust()
     model.undoManager = self.undoManager
@@ -414,9 +415,10 @@ struct TableViewTests {
     #expect(grid.text == nil && grid.selection.active == CellPosition(column: 2, row: 0))
     // A cell with a formula cannot be opened
     grid.edit()
-    #expect(grid.text == nil && grid.message?.contains("C2") ?? false)
+    #expect(grid.text == nil && grid.message == nil && grid.triesToEdit)
+    #expect(grid.valueObstacle?.contains("C2") ?? false)
     grid.moveByTab(forward: true)
-    #expect(grid.selection.active == CellPosition(column: 0, row: 1) && grid.message == nil)
+    #expect(grid.selection.active == CellPosition(column: 0, row: 1) && !grid.triesToEdit)
     // What is not possible stays in the field
     grid.edit("=1")
     #expect(!grid.commit() && grid.text == "=1" && grid.message != nil)
@@ -571,7 +573,7 @@ struct TableViewTests {
       ["A1": "a", "A2": "1", "A3": "x", "A4": "3", "A5": "y"], "A1:A5",
       columns: [TableColumn("a", .integer)])
     let grid = self.grid(model)
-    grid.showInvalidRows(true)
+    grid.show(.invalid)
     #expect(grid.recordCount == 2 && grid.row(at: 1) == 3 && !grid.hasNewRow)
     grid.edit("2")
     try await self.step(model) { _ = grid.commit() }

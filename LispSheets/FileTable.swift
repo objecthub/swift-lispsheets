@@ -24,16 +24,73 @@ nonisolated enum TableFileText: Sendable {
   }
 }
 
+nonisolated extension TableFileText {
+
+  /// The position of the first row of a table among the records
+  static func firstRecord(_ source: TableSource) -> Int {
+    if case .csv(_, _, let hasNames) = source {
+      return hasNames ? 1 : 0
+    }
+    return 0
+  }
+
+  /// Returns a patch that changes the values of records and adds the new rows. It does not delete
+  /// any.
+  func patch(_ changes: TableChanges, _ source: TableSource) throws -> DataPatch {
+    let records = changes.records.filter { !changes.deleted.contains($0.key) }
+    switch self {
+      case .delimited(let text):
+        let count = source.hasNames ? text.fieldCount(ofRecord: 0) : text.maxFieldCount
+        let names = source.hasNames ? text.texts(ofRecord: 0).map {
+          $0.trimmingCharacters(in: .whitespaces)
+        } : TableReader.placeholderNames(count)
+        let fields = Dictionary(names.enumerated().map { ($1, $0) }) { first, _ in first }
+        func texts(_ values: [String: String]) throws -> [Int: String] {
+          return Dictionary(uniqueKeysWithValues: try values.map { column, text in
+            guard let field = fields[column] else {
+              throw TableError("The source has no column “\(column)”.")
+            }
+            return (field, text)
+          })
+        }
+        let first = TableFileText.firstRecord(source)
+        return text.patch(Dictionary(uniqueKeysWithValues: try records.map {
+          ($0.key + first, try texts($0.value))
+        }), adding: try changes.added.map(texts), fieldCount: count)
+      case .json(let text):
+        func literals(_ values: [String: String]) -> [(key: String, literal: [UInt8])] {
+          return values.sorted { $0.key < $1.key }.map { ($0.key, Array($0.value.utf8)) }
+        }
+        return try text.patch(records.mapValues(literals), adding: changes.added.map(literals))
+    }
+  }
+
+  /// Returns a patch that deletes records.
+  func patch(removing records: Set<Int>, _ source: TableSource) -> DataPatch {
+    switch self {
+      case .delimited(let text):
+        let first = TableFileText.firstRecord(source)
+        return text.patch(removing: Set(records.map { $0 + first }))
+      case .json(let text):
+        return text.patch(removing: records)
+    }
+  }
+}
+
 ///
-/// A table in a CSV, TSV or JSON file of the assets. An edit replaces only the changed values in the
-/// text of the file. All other characters stay as they are.
+/// A table in a CSV, TSV or JSON file of the assets. Edits belong to the workbook until the user saves
+/// the table. Then, only the changed values are replaced in the text of the file, and all other
+/// characters stay as they are.
 ///
 struct FileTable: TableRowEditor {
   let model: WorkbookModel
   let sheet: SheetID
   let table: TableDefinition
   let asset: String
+  /// The rows that the user sees
   let content: TableContent
+  /// The rows with their places in the file if there are unsaved changes
+  let modified: ModifiedTable?
 
   /// The digest of the data from which the rows were read
   private var version: String {
@@ -50,9 +107,16 @@ struct FileTable: TableRowEditor {
     return false
   }
 
-  /// The position of the first row among the records of the file
   private var firstRecord: Int {
-    return !self.isJSON && self.table.source.hasNames ? 1 : 0
+    return TableFileText.firstRecord(self.table.source)
+  }
+
+  /// Returns where a row comes from. New rows follow after the last one.
+  private func origin(_ row: Int) -> TableChanges.Row {
+    if row >= self.content.rowCount {
+      return .added((self.modified?.changes.added.count ?? 0) + row - self.content.rowCount)
+    }
+    return self.modified?.origin(of: row) ?? .record(row)
   }
 
   /// The type that the user has chosen for a column; nil if it is automatic
@@ -63,21 +127,27 @@ struct FileTable: TableRowEditor {
   }
 
   private func key(_ column: Int) -> String {
-    return self.content.columns[column].sourceName ?? self.content.columns[column].name
+    return self.table.source.changeName(ofColumn: column, self.content) ?? ""
   }
 
   // MARK: - Obstacles
 
-  var lockedAsset: String? {
-    return self.model.workbook.assets[self.asset]?.isLocked ?? false ? self.asset : nil
-  }
-
   var obstacle: String? {
+    guard self.modified == nil else {
+      return nil
+    }
     guard let entry = self.model.workbook.assets[self.asset] else {
       return WorkbookModel.ModelError.unknownAsset(self.asset).localizedDescription
     }
-    return entry.isLocked ? WorkbookModel.ModelError.lockedAsset(entry.name).localizedDescription :
-      nil
+    guard !entry.isLocked else {
+      return String(localized: "Unlock “\(entry.name)” to edit the table.")
+    }
+    return self.model.modifiedTables(ofAssetsAt: self.asset).first.map {
+      let name = self.model.fullName(ofTable: $0)
+      return String(localized: """
+        \(name) has unsaved changes in the same file. Save or discard them to edit this table.
+        """)
+    }
   }
 
   var additionObstacle: String? {
@@ -107,24 +177,46 @@ struct FileTable: TableRowEditor {
 
   // MARK: - Reading
 
+  /// Returns what the file or the unsaved changes contain for a value: the text of a field, or a
+  /// literal. It is nil if there is none.
+  private func text(at pos: TablePosition, in file: TableFileText) -> String? {
+    guard pos.row < self.content.rowCount else {
+      return nil
+    }
+    let origin = self.origin(pos.row)
+    return self.modified?.changes[origin][self.key(pos.column)] ??
+      self.savedText(origin, pos.column, in: file)
+  }
+
+  private func savedText(_ row: TableChanges.Row, _ column: Int, in file: TableFileText) -> String? {
+    guard case .record(let index) = row else {
+      return nil
+    }
+    switch file {
+      case .delimited(let text):
+        return self.content.sourceColumns[column].map {
+          text.text(record: self.firstRecord + index, field: $0)
+        }
+      case .json(let text):
+        return text.literal(object: index, key: self.key(column)).map {
+          String(decoding: $0, as: UTF8.self)
+        }
+    }
+  }
+
   func input(at pos: TablePosition) -> String {
     guard pos.row < self.content.rowCount, self.content.columns.indices.contains(pos.column) else {
       return ""
     }
-    switch try? self.model.fileText(of: self.table.source, version: self.version) {
-      case .delimited(let text):
-        return self.content.sourceColumns[pos.column].map {
-          text.text(record: self.firstRecord + pos.row, field: $0)
-        } ?? ""
-      case .json(let text):
-        guard let literal = text.literal(object: pos.row, key: self.key(pos.column)),
-              literal != Array("null".utf8) else {
-          return ""
-        }
-        return JSONTableText.string(literal) ?? String(decoding: literal, as: UTF8.self)
-      case nil:
-        return self.content.original(row: pos.row, column: pos.column).text
+    let file = self.modified.map { try? self.model.text(of: $0.changes, self.table) } ??
+      (try? self.model.fileText(of: self.table.source, version: self.version))
+    guard let file else {
+      return self.content.original(row: pos.row, column: pos.column).text
     }
+    guard let text = self.text(at: pos, in: file) else {
+      return ""
+    }
+    return !self.isJSON ? text : text == "null" ? "" : JSONTableText.string(Array(text.utf8)) ?? text
   }
 
   // MARK: - Changes
@@ -151,83 +243,36 @@ struct FileTable: TableRowEditor {
     }
     // The first problem is the one that the user finds first
     targets.sort { ($0.pos.row, $0.pos.column) < ($1.pos.row, $1.pos.column) }
-    let (patch, values): (DataPatch, [TablePosition: TableValue])
-    switch try self.model.fileText(of: self.table.source, version: self.version) {
-      case .delimited(let text):
-        (patch, values) = try self.patch(targets, in: text, addedCount: new.count)
-      case .json(let text):
-        (patch, values) = try self.patch(targets, in: text, addedCount: new.count)
+    let file = try self.model.textForEditing(self.table, version: self.version)
+    var changes = self.modified?.changes ?? TableChanges(base: self.version)
+    for _ in new {
+      changes.addRow()
     }
-    let version = try self.model.editFile(
-      self.asset, version: self.version, patch,
-      !new.isEmpty ? new.count == 1 ? "Add Row" : "Add Rows" : "Edit Table")
-    let format: TableRows.Format = self.isJSON ? .tree : .text
-    self.model.showEdit(ofTable: self.table.id, self.content.origins) { content in
-      for (pos, value) in values.sorted(by: { $0.key.row < $1.key.row }) {
-        content.set(value, row: pos.row, column: pos.column, from: format)
-      }
-      content.setVersion(version)
-    }
-  }
-
-  private typealias Targets = [(pos: TablePosition, input: TableInput)]
-
-  private func patch(_ targets: Targets,
-                     in text: DelimitedText,
-                     addedCount: Int) throws -> (DataPatch, [TablePosition: TableValue]) {
-    var texts: [Int: [Int: String]] = [:]
-    var added = Array(repeating: [Int: String](), count: addedCount)
-    var values: [TablePosition: TableValue] = [:]
-    for (pos, input) in targets {
-      guard let field = self.content.sourceColumns[pos.column] else {
-        continue
-      }
-      let record = self.firstRecord + pos.row
-      if case .value(let value) = input, self.hasValue(value, at: pos) {
-        continue
-      }
-      var new = try self.text(of: input, column: pos.column)
-      if self.content.columns[pos.column].type == .boolean, case .value = input {
-        new = self.booleanText(new, column: pos.column, text)
-      }
-      if pos.row < self.content.rowCount {
-        texts[record, default: [:]][field] = new
-      } else {
-        added[pos.row - self.content.rowCount][field] = new
-      }
-      values[pos] = new.isEmpty ? .missing : .string(new)
-    }
-    let fieldCount = self.table.source.hasNames ? text.fieldCount(ofRecord: 0) : text.maxFieldCount
-    return (text.patch(texts, adding: added, fieldCount: fieldCount), values)
-  }
-
-  private func patch(_ targets: Targets,
-                     in text: JSONTableText,
-                     addedCount: Int) throws -> (DataPatch, [TablePosition: TableValue]) {
-    let null = Array("null".utf8)
-    var literals: [Int: [(key: String, literal: [UInt8])]] = [:]
-    var added = Array(repeating: [(key: String, literal: [UInt8])](), count: addedCount)
-    var values: [TablePosition: TableValue] = [:]
     for (pos, input) in targets {
       if case .value(let value) = input, self.hasValue(value, at: pos) {
         continue
       }
-      let key = self.key(pos.column)
-      let new = try self.literal(of: input, column: pos.column)
-      values[pos] = try new.map { try TableReader.jsonValue(literal: $0) } ?? .missing
-      if pos.row >= self.content.rowCount {
-        if let new {
-          added[pos.row - self.content.rowCount].append((key, new))
-        }
-      } else {
+      let origin = self.origin(pos.row)
+      let saved = self.savedText(origin, pos.column, in: file)
+      var text: String?
+      if self.isJSON {
         // A key without a value stays, since other apps can expect it
-        let old = text.literal(object: pos.row, key: key)
-        if let new = new ?? old.map({ _ in null }), new != old {
-          literals[pos.row, default: []].append((key, new))
+        text = try self.literal(of: input, column: pos.column).map {
+          String(decoding: $0, as: UTF8.self)
+        } ?? saved.map { _ in "null" }
+      } else {
+        text = try self.text(of: input, column: pos.column)
+        if self.content.columns[pos.column].type == .boolean, case .value = input {
+          text = self.booleanText(text ?? "", column: pos.column, file)
+        }
+        if case .added = origin, text == "" {
+          text = nil
         }
       }
+      changes.set(text == saved ? nil : text, row: origin, column: self.key(pos.column))
     }
-    return (try text.patch(literals, adding: added), values)
+    self.model.setChanges(changes, ofTable: self.table.id, !new.isEmpty ?
+                            new.count == 1 ? "Add Row" : "Add Rows" : "Edit Table")
   }
 
   /// Does a row have a copied value already, maybe in another notation?
@@ -248,19 +293,11 @@ struct FileTable: TableRowEditor {
     guard !existing.isEmpty else {
       return
     }
-    let patch: DataPatch
-    switch try self.model.fileText(of: self.table.source, version: self.version) {
-      case .delimited(let text):
-        patch = text.patch(removing: Set(existing.map { self.firstRecord + $0 }))
-      case .json(let text):
-        patch = text.patch(removing: existing)
-    }
-    let version = try self.model.editFile(self.asset, version: self.version, patch,
-                                          existing.count == 1 ? "Delete Row" : "Delete Rows")
-    self.model.showEdit(ofTable: self.table.id, self.content.origins) { content in
-      content.remove(existing)
-      content.setVersion(version)
-    }
+    _ = try self.model.textForEditing(self.table, version: self.version)
+    var changes = self.modified?.changes ?? TableChanges(base: self.version)
+    changes.delete(Set(existing.map { self.origin($0) }))
+    self.model.setChanges(changes, ofTable: self.table.id,
+                          existing.count == 1 ? "Delete Row" : "Delete Rows")
   }
 
   // MARK: - Values
@@ -320,13 +357,12 @@ struct FileTable: TableRowEditor {
   }
 
   /// Returns a boolean in the case of the other values of the column, e.g. `TRUE`.
-  private func booleanText(_ text: String, column: Int, _ file: DelimitedText) -> String {
+  private func booleanText(_ text: String, column: Int, _ file: TableFileText) -> String {
     guard let row = self.content.values[column].firstIndex(where: { $0 != .missing }),
-          let field = self.content.sourceColumns[column] else {
+          let other = self.text(at: TablePosition(row: row, column: column), in: file)?
+            .trimmingCharacters(in: .whitespaces) else {
       return text
     }
-    let other = file.text(record: self.firstRecord + row, field: field)
-      .trimmingCharacters(in: .whitespaces)
     return other == other.uppercased() ? text.uppercased() :
       other == other.capitalized ? text.capitalized : text
   }

@@ -263,6 +263,16 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
     }
   }
 
+  /// Returns the digest of an asset if its data was kept and comes from the files.
+  func keptDigest(ofAsset name: String) -> String? {
+    return self.lock.withLock { self.kept[AssetCatalog.key(name)] }
+  }
+
+  /// Returns the data with the given digest if it is still known, also if no asset has it any more.
+  func data(ofVersion digest: String) -> Data? {
+    return self.lock.withLock { self.version(digest) }
+  }
+
   /// Takes over the data of a live file.
   func takeOver(_ content: LiveAssets.Content) {
     let key = AssetCatalog.key(content.name)

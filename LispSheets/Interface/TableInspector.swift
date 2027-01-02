@@ -34,8 +34,6 @@ struct TableInspector: View {
   let sheetName: String
   let isEditable: Bool
   let edits: TableEdits
-  /// Called when the user wants to remove the table
-  let remove: () -> Void
 
   @State private var draft: TableDraft
   @FocusState private var field: TableFields.Field?
@@ -46,41 +44,34 @@ struct TableInspector: View {
        sheet: SheetID,
        sheetName: String,
        isEditable: Bool,
-       edits: TableEdits,
-       remove: @escaping () -> Void) {
+       edits: TableEdits) {
     self.model = model
     self.table = table
     self.sheet = sheet
     self.sheetName = sheetName
     self.isEditable = isEditable
     self.edits = edits
-    self.remove = remove
     self._draft = State(initialValue: TableDraft(table))
   }
 
   var body: some View {
     Form {
+      if self.model.isModified(self.table.id) {
+        Label("Save or discard the changes of the rows to configure the table.",
+              systemImage: "info.circle")
+          .foregroundStyle(.secondary)
+      }
       Group {
         TableFields(model: self.model, sheet: self.sheet, sheetName: self.sheetName,
                     draft: self.draft, field: self.$field) {
           self.commit()
         }
       }
-      .disabled(!self.isEditable)
+      .disabled(!self.isConfigurable)
       // A table always follows the cells of its sheet
       if !self.table.source.isRegion {
         self.refreshSection
-      }
-      Section {
-        Button(self.table.source.isRegion ? "Remove Table" : "Delete Table",
-               role: .destructive) {
-          self.remove()
-        }
-        .disabled(!self.isEditable)
-      } footer: {
-        if self.table.source.isRegion {
-          Text("The cells stay as they are.")
-        }
+          .disabled(self.model.isModified(self.table.id))
       }
     }
     .formStyle(.grouped)
@@ -106,6 +97,11 @@ struct TableInspector: View {
       self.commit()
       self.edits.set(self.table.id, nil)
     }
+  }
+
+  /// Can the definition be changed? Not while the table has unsaved changes.
+  private var isConfigurable: Bool {
+    return self.isEditable && !self.model.isModified(self.table.id)
   }
 
   private var refreshSection: some View {
@@ -138,7 +134,7 @@ struct TableInspector: View {
   }
 
   private func commit() {
-    if self.isEditable {
+    if self.isConfigurable {
       self.draft.commit(to: self.model, sheet: self.sheet)
     }
   }

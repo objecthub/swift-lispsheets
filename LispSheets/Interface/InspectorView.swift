@@ -112,7 +112,7 @@ struct AssetInspector: View {
             .toggleStyle(.switch)
             .controlSize(.small)
             .disabled(!self.isEditable)
-            Text("Programs cannot change or delete a locked file.")
+            Text("A locked file cannot be changed by programs, in its tables or as text.")
               .font(.caption)
               .foregroundStyle(.secondary)
           }

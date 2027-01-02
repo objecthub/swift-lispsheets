@@ -150,8 +150,19 @@ struct WorkbookView: View {
   @State private var namesSheet = false
   @State private var sheetName = ""
 
+  /// Does the workbook show the dialogs about unsaved changes of tables? On an iPhone, a panel in front
+  /// of it does.
+  private var showsTableDialogs: Bool {
+    #if os(iOS)
+    return !self.isCompact || self.panel == nil
+    #else
+    return true
+    #endif
+  }
+
   var body: some View {
     self.layout
+    .tableDialogs(self.model, isActive: self.showsTableDialogs)
     .onChange(of: self.focus) {
       self.focusChanged()
     }
@@ -730,8 +741,10 @@ struct WorkbookView: View {
           }
         }
       case .deleteSheet(let id):
-        self.perform {
-          try self.model.removeSheet(id)
+        self.model.tableDialogs.perform("Delete the sheet?", self.model.modifiedTables(ofSheet: id)) {
+          self.perform {
+            try self.model.removeSheet(id)
+          }
         }
       case .rename(let item, let name):
         self.attempt {
@@ -758,8 +771,11 @@ struct WorkbookView: View {
                                          sheet: sheet.id)
         }
       case .deleteTable(let id, let sheet, let includingAsset):
-        self.perform {
-          try self.model.removeTable(id, ofSheet: sheet, includingAsset: includingAsset)
+        let tables = self.model.modifiedTables(ofTable: id, includingAsset: includingAsset)
+        self.model.tableDialogs.perform("Delete the table?", tables) {
+          self.perform {
+            try self.model.removeTable(id, ofSheet: sheet, includingAsset: includingAsset)
+          }
         }
       case .addView(let id):
         if let id = id ?? self.sheet?.id {
@@ -821,6 +837,7 @@ struct WorkbookView: View {
     }) { panel in
       // The formatted cells should be visible, and can still be selected
       self.panelView(panel)
+        .tableDialogs(self.model)
         .presentationDetents(panel == .format ? [.medium, .large] : [.large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         // Otherwise, the user could not scroll without covering the cells
@@ -892,12 +909,8 @@ struct WorkbookView: View {
                               sheet: SheetID,
                               sheetName: String) -> some View {
     TableInspector(model: self.model, table: table, sheet: sheet, sheetName: sheetName,
-                   isEditable: self.canChange, edits: self.tableEdits) {
-      self.attempt {
-        try self.model.removeTable(table.id, ofSheet: sheet)
-      }
-    }
-    .id(table.id)
+                   isEditable: self.canChange, edits: self.tableEdits)
+      .id(table.id)
   }
 
   /// The sheet for a new table. A table belongs to a sheet, so there is an error without one.
@@ -2836,10 +2849,13 @@ struct WorkbookView: View {
                 Divider()
                 #endif
                 Button("Delete Sheet", role: .destructive) {
-                  self.perform {
-                    // What was typed into a cell of this sheet is no longer needed
-                    self.cellInput.reset()
-                    try self.model.removeSheet(sheet.id)
+                  self.model.tableDialogs.perform(
+                    "Delete the sheet?", self.model.modifiedTables(ofSheet: sheet.id)) {
+                    self.perform {
+                      // What was typed into a cell of this sheet is no longer needed
+                      self.cellInput.reset()
+                      try self.model.removeSheet(sheet.id)
+                    }
                   }
                 }
                 .disabled(self.isTypingFormula)

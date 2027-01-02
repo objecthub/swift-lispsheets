@@ -180,6 +180,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
   }
 
+  /// The keys of the locked assets for which the console has a message
+  private var reportedCopies: Set<String> = []
+
   /// Returns the live file of an asset, which programs share and change directly (see
   /// `LiveAssets`). If the asset is locked, it is a copy that is only for reading.
   func liveFile(ofAsset name: String) throws -> URL {
@@ -187,7 +190,13 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       throw RuntimeError.custom("error", "only initializers, and programs that can change the " +
                                   "workbook, can use live files of assets", [])
     }
-    guard !(self.assetCatalog[name]?.isLocked ?? false) else {
+    if let entry = self.assetCatalog[name], entry.isLocked {
+      if self.reportedCopies.insert(AssetCatalog.key(name)).inserted {
+        // Otherwise, the user would only see that the program cannot write
+        self.engine.console.startLine()
+        self.engine.console.print("The asset “\(entry.name)” is locked, so live-asset-path returns a " +
+          "copy that is only for reading. Unlock the asset to let programs change it.\n")
+      }
       return try self.copy(ofAsset: name)
     }
     guard !(self.writingRun?.hasChanged(asset: name) ?? false) else {

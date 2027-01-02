@@ -17,6 +17,7 @@ import Foundation
 ///         sheet.pb                name, layout, cells, styles, table definitions
 ///         initializer.lcs         (.lcs or .scm)
 ///       assets/                   under the names the user gave them
+///       edits/t-….pb              changes of a table that are not in its source yet
 ///       cache/s-….pb              last shown results; can be deleted at any time
 ///
 /// The `.pb` files are protocol buffers (see Format/WorkbookFormat.proto).
@@ -39,6 +40,7 @@ nonisolated struct WorkbookBundle {
     case sheet(SheetID)
     case sheetInitializer(SheetID)
     case asset(String)
+    case tableChanges(TableID)
     case results(SheetID)
   }
 
@@ -163,6 +165,7 @@ nonisolated struct WorkbookBundle {
     parts += manifest.libraries.map { .library($0) }
     parts += manifest.sheets.flatMap { Part.all(ofSheet: $0) + [.results($0)] }
     parts += self.assets().catalog.entries.map { .asset($0.name) }
+    parts += self.changedTables.map { .tableChanges($0) }
     return parts.filter { self.path(of: $0) != nil }
   }
 
@@ -218,6 +221,12 @@ nonisolated struct WorkbookBundle {
       workbook.assets.setLocked(true, name)
     }
     problems += assets.problems
+    let tables = Set(workbook.sheets.flatMap(\.tables).map(\.id))
+    for id in self.changedTables where tables.contains(id) {
+      workbook.tableChanges[id] = self.read(.tableChanges(id), &problems) {
+        try TableChanges(ProtoTableChanges(reading: $0))
+      }
+    }
     workbook.settings = manifest.settings
     workbook.unknown = manifest.unknown
     for problem in problems {
@@ -274,6 +283,12 @@ nonisolated struct WorkbookBundle {
     }
     sheet.initializer.source = self.source(of: .sheetInitializer(id), &problems)
     return sheet
+  }
+
+  /// The tables with changes that are not in their source yet
+  private var changedTables: [TableID] {
+    return self.files.keys.filter { $0.hasPrefix(Path.edits) && $0.hasSuffix(".pb") }.sorted()
+      .compactMap { TableID(String($0.dropFirst(Path.edits.count).dropLast(3))) }
   }
 
   /// Lists the assets without reading them.
@@ -361,6 +376,8 @@ nonisolated struct WorkbookBundle {
           }
         case .asset(let name):
           try copy.updateAsset(name, from: workbook, store: assets)
+        case .tableChanges(let id):
+          copy.write(workbook.tableChanges[id]?.message.data, to: Path.tableChanges(id))
       }
     }
     self = copy
@@ -489,6 +506,7 @@ nonisolated struct WorkbookBundle {
     static let manifest = "workbook.pb"
     static let assets = "assets/"
     static let sheetFile = "sheet.pb"
+    static let edits = "edits/"
 
     /// When two names in a folder differ only in case, `FileWrapper` puts a mark such as
     /// `1__#$!@%!#__` in front of one of them.
@@ -516,6 +534,10 @@ nonisolated struct WorkbookBundle {
 
     static func sheetInitializer(_ id: SheetID, _ syntax: CSSyntax) -> String {
       return self.sheet(id) + "initializer." + self.fileExtension(syntax)
+    }
+
+    static func tableChanges(_ id: TableID) -> String {
+      return self.edits + "\(id).pb"
     }
 
     static func results(_ id: SheetID) -> String {
@@ -573,6 +595,8 @@ nonisolated struct WorkbookBundle {
         return Path.sheetInitializer(id, .cs)
       case .asset(let name):
         return Path.assets + name
+      case .tableChanges(let id):
+        return Path.tableChanges(id)
       case .results(let id):
         return Path.results(id)
     }
@@ -593,6 +617,7 @@ nonisolated extension WorkbookBundle.Part {
     parts.formUnion(workbook.libraries.map { .library($0.id) })
     parts.formUnion(workbook.sheets.flatMap { self.all(ofSheet: $0.id) })
     parts.formUnion(workbook.assets.entries.map { .asset($0.name) })
+    parts.formUnion(workbook.tableChanges.keys.map { .tableChanges($0) })
     return parts
   }
 
@@ -629,6 +654,10 @@ nonisolated extension WorkbookBundle.Part {
     for entry in old.assets.entries where new.assets[entry.name] == nil {
       parts.insert(.asset(entry.name))
     }
+    for id in Set(old.tableChanges.keys).union(new.tableChanges.keys)
+        where old.tableChanges[id] != new.tableChanges[id] {
+      parts.insert(.tableChanges(id))
+    }
     // A part that is no longer damaged is written again
     parts.formUnion(old.damagedParts.subtracting(new.damagedParts))
     return parts
@@ -649,6 +678,8 @@ nonisolated extension WorkbookBundle.Part {
         return "initializer of the sheet \(id)"
       case .asset(let name):
         return "asset “\(name)”"
+      case .tableChanges(let id):
+        return "file with the unsaved changes of the table \(id)"
       case .results(let id):
         return "cache of the sheet \(id)"
     }

@@ -102,10 +102,7 @@ struct TablesView: View {
         NavigationStack {
           TableInspector(model: self.model, table: table, sheet: self.sheet.id,
                          sheetName: self.sheet.name, isEditable: self.isEditable,
-                         edits: self.edits) {
-            self.editsTable = false
-            self.delete(table)
-          }
+                         edits: self.edits)
           .id(table.id)
           .navigationTitle("Edit Table")
           .navigationBarTitleDisplayMode(.inline)
@@ -190,7 +187,8 @@ struct TablesView: View {
   }
 
   private func delete(_ table: TableDefinition, includingAsset: Bool = false) {
-    self.perform {
+    let tables = self.model.modifiedTables(ofTable: table.id, includingAsset: includingAsset)
+    self.model.tableDialogs.perform("Delete the table?", tables) {
       try self.model.removeTable(table.id, ofSheet: self.sheet.id, includingAsset: includingAsset)
     }
   }

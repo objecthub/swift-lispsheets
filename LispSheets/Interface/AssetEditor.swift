@@ -93,7 +93,12 @@ struct AssetEditor: View {
   let focused: () -> Void
 
   private var isEditable: Bool {
-    return self.isDocumentEditable && !self.entry.isLocked
+    return self.isDocumentEditable && !self.entry.isLocked && self.modifiedTable == nil
+  }
+
+  /// A table with unsaved changes that is read from the file
+  private var modifiedTable: TableID? {
+    return self.model.modifiedTables(ofAssetsAt: self.entry.name).first
   }
 
   @State private var editorState = CodeEditorState()
@@ -115,6 +120,12 @@ struct AssetEditor: View {
             .disabled(!self.isDocumentEditable)
           }
           .font(.callout)
+        } else if let table = self.modifiedTable {
+          let name = self.model.fullName(ofTable: table)
+          Label("The table \(name) has unsaved changes. Save or discard them to change the text.",
+                systemImage: "info.circle")
+            .font(.callout)
+            .foregroundStyle(.secondary)
         }
         if let error = self.error {
           Text(verbatim: error)
