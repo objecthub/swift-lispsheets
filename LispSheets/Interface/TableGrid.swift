@@ -95,12 +95,7 @@ struct TableEditItems: View {
     self.button("Paste", .paste(.all))
     self.button("Delete Values", .clear)
     Divider()
-    Button(self.state.selectedRows.count > 1 ? "Delete Rows" : "Delete Row") {
-      Task {
-        await self.state.deleteRows()
-      }
-    }
-    .disabled(self.state.editor.obstacle != nil || self.state.selectedRows.isEmpty)
+    DeleteRowsButton(deletion: self.state.rowDeletion)
   }
 
   private func button(_ title: LocalizedStringKey, _ action: CellAction) -> some View {
@@ -487,18 +482,73 @@ struct TableGrid: View {
         .frame(width: self.numberWidth, height: TableGrid.rowHeight)
         .background(selected.contains(line) ? Color.accentColor.opacity(0.2) : .clear)
         .contentShape(Rectangle())
+        #if os(macOS)
+        .accessibilityAction {
+          self.selectRow(line)
+        }
+        #else
         .onTapGesture {
           self.selectRow(line)
         }
+        #endif
         .offset(y: geometry.rows.offset(of: line) - self.visible.minY)
       }
     }
     .frame(maxHeight: .infinity, alignment: .topLeading)
     .clipped()
+    #if os(macOS)
+    .contentShape(Rectangle())
+    .gesture(self.numbersGesture(geometry))
+    .overlay {
+      ContextMenuArea { point in
+        self.numbersMenu(self.line(at: point, geometry))
+      }
+    }
+    #endif
     .overlay(alignment: .trailing) {
       self.columnLine
     }
   }
+
+  #if os(macOS)
+  /// Returns the line at a point of the numbers, or nil if it is below the last one.
+  private func line(at point: CGPoint, _ geometry: GridGeometry) -> Int? {
+    let y = point.y + self.visible.minY
+    return self.state.lineCount > 0 && y < geometry.size.height ? geometry.rows.index(at: y) : nil
+  }
+
+  /// Selects rows with a click, by dragging or with the Shift key.
+  private func numbersGesture(_ geometry: GridGeometry) -> some Gesture {
+    return DragGesture(minimumDistance: 0)
+      .onChanged { value in
+        guard let first = self.line(at: value.startLocation, geometry) else {
+          return
+        }
+        if value.translation == .zero {
+          self.selectRow(first)
+        } else if self.state.text == nil, self.state.selection.kind == .rows {
+          let y = max(0, value.location.y + self.visible.minY)
+          let line = geometry.rows.index(at: y)
+          if line != self.state.selection.end.row {
+            self.state.select(self.state.selection.extended(to: CellPosition(column: 0, row: line)))
+          }
+        }
+      }
+  }
+
+  /// Selects the row whose number was clicked, unless it belongs to several selected ones.
+  private func numbersMenu(_ line: Int?) -> TableEditItems {
+    if let line {
+      let selection = self.state.selection
+      let isSelected = selection.kind == .sheet ||
+        (selection.rows.map { $0.count > 1 && $0.contains(line) } ?? false)
+      if self.state.commit() && !isSelected {
+        self.state.select(GridSelection(CellPosition(column: 0, row: line), .rows))
+      }
+    }
+    return TableEditItems(state: self.state)
+  }
+  #endif
 
   private func selectRow(_ line: Int) {
     guard self.state.commit() else {

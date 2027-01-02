@@ -33,6 +33,8 @@ final class TableDraft {
   /// The delimiter as the user types it; nil if the user has chosen one of `delimiters`
   var otherDelimiter: String? = nil
   var error: String? = nil
+  /// A change that discards the columns, until the user has agreed or not
+  private(set) var question: SourceChange? = nil
 
   /// The definition in the document, as far as the draft knows it
   @ObservationIgnored private var saved: TableDefinition
@@ -51,6 +53,14 @@ final class TableDraft {
     self.table.invariant = table.invariant ?? invariant
     self.table.tableInvariant = table.tableInvariant ?? tableInvariant
     self.saved = table
+    self.question = nil
+    self.readSource()
+    self.error = nil
+  }
+
+  /// Sets the properties that belong to the source.
+  private func readSource() {
+    let table = self.table
     self.parameters = []
     if case .sqliteQuery(_, _, let values) = table.source {
       self.parameters = values.map { Parameter(input: $0.input ?? $0.text, value: $0) }
@@ -64,7 +74,6 @@ final class TableDraft {
        !TableDraft.delimiters.contains(where: { $0.delimiter == delimiter }) {
       self.otherDelimiter = delimiter
     }
-    self.error = nil
   }
 
   /// The definition that the user has entered. An invariant without a predicate is left out.
@@ -106,8 +115,12 @@ final class TableDraft {
   }
 
   /// Puts the definition into the document if it has changed. If it is not valid, the draft keeps
-  /// it with an error, and the document stays as it is.
+  /// it with an error, and the document stays as it is. If the change would discard the columns,
+  /// the draft has a question for the user.
   func commit(to model: WorkbookModel, sheet: SheetID) {
+    guard self.question == nil else {
+      return
+    }
     do {
       var table = try self.definition()
       if table != self.saved {
@@ -118,17 +131,41 @@ final class TableDraft {
           table.source = self.saved.source
           table = sheet.table(table, with: source, from: sheet)
         }
+        let (adapted, change) = model.adapt(table, from: self.saved)
+        if let change {
+          self.question = change
+          self.error = nil
+          return
+        }
+        table = adapted
         try model.setTable(table, ofSheet: sheet)
         self.saved = table
         if let area = table.source.area {
           self.region = area.description
-          self.table.columns = table.columns
           self.table.columnWidths = table.columnWidths
         }
+        self.table.columns = table.columns
       }
       self.error = nil
     } catch {
       self.error = error.localizedDescription
+    }
+  }
+
+  /// Performs the change for which the draft has a question, or restores the source.
+  func answer(_ isAccepted: Bool, _ model: WorkbookModel, sheet: SheetID) {
+    guard let change = self.question else {
+      return
+    }
+    self.question = nil
+    if isAccepted {
+      self.attempt {
+        try model.setTable(change.table, ofSheet: sheet)
+        self.set(change.table)
+      }
+    } else {
+      self.table.source = self.saved.source
+      self.readSource()
     }
   }
 
@@ -754,6 +791,15 @@ private struct TableColumns: View {
         Text(verbatim: error)
           .font(.caption)
           .foregroundStyle(.red)
+        if let source = state.sourceColumns, self.hasMissingColumns(source) {
+          Button("Use Columns of Source") {
+            self.changing()
+            self.draft.attempt {
+              try self.model.useSourceColumns(ofTable: self.id, sheet: self.sheet)
+            }
+          }
+          .help("Discard the columns of the table, and use all columns of its source")
+        }
       }
       if self.isRegion {
         ForEach(columns, id: \.name) { column in
@@ -808,7 +854,7 @@ private struct TableColumns: View {
     HStack {
       VStack(alignment: .leading, spacing: 2) {
         self.nameAndType(column)
-        self.sourceMenu(column, at: position, source)
+        self.sourceMenu(at: position, of: columns, source)
       }
       Button("Remove from Table", systemImage: "minus.circle") {
         self.change {
@@ -841,29 +887,50 @@ private struct TableColumns: View {
     return name
   }
 
-  /// The column of the source, and the others that the user can choose instead
-  private func sourceMenu(_ column: TableColumn,
-                          at position: Int,
+  /// Does the source not have some of the columns?
+  private func hasMissingColumns(_ source: TableSourceColumns) -> Bool {
+    return self.draft.table.columns.enumerated().contains { position, column in
+      (try? source.index(of: column, position: position)) == nil && !source.hasOptionalNames
+    }
+  }
+
+  /// The column of the source, and the others that the user can choose instead. Those that other
+  /// columns of the table already use are disabled.
+  private func sourceMenu(at position: Int,
+                          of columns: [TableColumn],
                           _ source: TableSourceColumns?) -> some View {
-    let hasNames = self.draft.table.source.hasNames
-    let name = column.sourceName ??
-      (hasNames ? column.name : TableColumn.placeholderName(position + 1))
+    let columns = TableColumn.withSourceNames(columns, hasNames: self.draft.table.source.hasNames)
+    let name = columns[position].sourceName ?? ""
+    var users: [String: String] = [:]
+    for (index, column) in columns.enumerated() where index != position {
+      users[column.sourceName ?? ""] = column.name
+    }
     let isMissing = source.map { !$0.names.contains(name) } ?? false
+    let isRepeated = users[name] != nil
     return Menu {
-      Picker("Source Column", selection: Binding { name } set: { new in
-        self.change {
-          $0[position].sourceName = new
+      ForEach(source?.names.uniqued ?? [name], id: \.self) { other in
+        let user = other == name ? nil : users[other]
+        Toggle(isOn: Binding { other == name } set: { _ in
+          if other != name {
+            self.change {
+              $0[position].sourceName = other
+            }
+          }
+        }) {
+          if user == other {
+            Text("\(self.title(other)) (already used)")
+          } else if let user {
+            Text("\(self.title(other)) (used by “\(user)”)")
+          } else {
+            Text(verbatim: self.title(other))
+          }
         }
-      }) {
-        ForEach(source?.names.uniqued ?? [name], id: \.self) { name in
-          Text(verbatim: self.title(name)).tag(name)
-        }
+        .disabled(user != nil)
       }
-      .pickerStyle(.inline)
-      .labelsHidden()
     } label: {
-      if isMissing {
-        Label("\(self.title(name)) is missing", systemImage: "exclamationmark.triangle.fill")
+      if isMissing || isRepeated {
+        Label(isMissing ? "\(self.title(name)) is missing" : "\(self.title(name)) is used twice",
+              systemImage: "exclamationmark.triangle.fill")
           .foregroundStyle(.orange)
       } else {
         Text("from \(self.title(name))")

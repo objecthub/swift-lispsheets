@@ -1339,6 +1339,12 @@ reason, which is shown below the rows.
   way, if a sheet view hides some of the rows, or if a range starts or ends among the cells that move
   and also contains cells beside the table.
 - **Without rows**, the table keeps its names, or one empty row if it has no names.
+- **Menu.** A right click on a value or on the number of a row opens a menu with "Delete Row", or for
+  example "Delete 3 Rows" if the selection touches several ones. On a number outside of the selection,
+  it selects this row first. The menu Edit has the same command. Dragging over the numbers, or a click
+  with the Shift key, selects several rows.
+- **No rows in between.** There is no command for inserting a row between others. New rows follow after
+  the last one, since tables have no commands for the order of their rows.
 
 **Columns of files and databases**
 
@@ -1348,9 +1354,23 @@ reason, which is shown below the rows.
   definition, the row invariant and formulas, but not the source.
 - **Choosing columns.** "Add Column" offers the columns of the source that the table does not use.
   Removing a column from the table does not delete it from the source. Dragging changes the order.
+- **No column twice.** Two columns of a table cannot get their values from the same column of the
+  source. The menu shows those that are used, but they are disabled. Older documents can have such
+  columns. They still load, and the inspector marks them until the user has chosen others.
 - **Missing columns.** If the source no longer has a column, for example after the file was replaced,
   the table fails to load, as before. The inspector marks the column, and the user chooses another one.
-  The name and the type stay.
+  The name and the type stay. The button "Use Columns of Source" discards all columns of the table
+  instead, so that it has those of its source.
+- **Changes of the source.** If the user chooses another delimiter, another table of the database or
+  another query, and some columns of the table then do not exist, the app asks first. If the user
+  agrees, the names, types, order and widths of the columns are discarded in the same undo step, and
+  the table gets all columns of its source. Otherwise, the old setting is back. If no column is lost,
+  there is no question.
+- **Names in the first row.** If the user turns this on or off, the columns stay, since the app knows
+  their positions in the file. It asks only if a column has no name there.
+- **Invariants that need a missing column** are turned off by these changes, so that the user can adapt
+  them. The question mentions this. For the table invariant, the app looks for the names as strings in
+  its code.
 - **Files without names** in the first row have the columns 1, 2 and so on.
 
 **Where rows come from.** For each row, the app knows its place in the source: the row of the sheet, the

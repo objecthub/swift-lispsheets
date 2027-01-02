@@ -81,6 +81,22 @@ struct TableInspector: View {
     .onSubmit {
       self.commit()
     }
+    .alert(self.draft.question?.title ?? "", isPresented: Binding {
+      self.draft.question != nil
+    } set: { isPresented in
+      if !isPresented {
+        self.draft.answer(false, self.model, sheet: self.sheet)
+      }
+    }, presenting: self.draft.question) { _ in
+      Button("Change", role: .destructive) {
+        self.draft.answer(true, self.model, sheet: self.sheet)
+      }
+      Button("Cancel", role: .cancel) {
+        self.draft.answer(false, self.model, sheet: self.sheet)
+      }
+    } message: { change in
+      Text(verbatim: change.message)
+    }
     .onChange(of: self.field) { old, _ in
       if old != nil {
         self.commit()

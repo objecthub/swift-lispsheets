@@ -84,6 +84,7 @@ final class WorkbookModel {
     case tableNotLoaded(String)
     case invalidColumnName(String)
     case duplicateColumnName(String)
+    case repeatedSourceColumn(String)
     case computedColumnName(String)
     case unknownFileType(String)
     case unknownCommand(String)
@@ -159,6 +160,8 @@ final class WorkbookModel {
           return "“\(name)” cannot be the name of a column."
         case .duplicateColumnName(let name):
           return "The table already has a column “\(name)”."
+        case .repeatedSourceColumn(let name):
+          return "The source column “\(name)” is already used by another column of the table."
         case .computedColumnName(let name):
           return "The name “\(name)” is the result of a formula. Change the formula in the sheet."
         case .unknownFileType(let name):
@@ -4156,6 +4159,15 @@ final class WorkbookModel {
     if let area = table.source.area, area != old?.source.area,
        let other = self.workbook.sheets[index].table(overlapping: area, except: table.id) {
       throw ModelError.overlappingTables(other.name)
+    }
+    if !table.source.isRegion {
+      // Older documents can have such columns. The user can change them one by one.
+      let hasNames = old?.source.hasNames ?? table.source.hasNames
+      let known = TableColumn.repeatedSources(old?.columns ?? [], hasNames: hasNames)
+      let repeated = TableColumn.repeatedSources(table.columns, hasNames: table.source.hasNames)
+      if let name = repeated.filter({ $0.value > known[$0.key] ?? 1 }).keys.sorted().first {
+        throw ModelError.repeatedSourceColumn(name)
+      }
     }
     return index
   }

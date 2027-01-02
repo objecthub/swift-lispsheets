@@ -353,6 +353,18 @@ final class TableGridState {
     self.edit()
   }
 
+  /// Deletes the rows that the selection touches, for menus
+  var rowDeletion: RowDeletion {
+    // Not with `selectedRows`, which is slow for the whole table
+    let lines = self.selectedLines
+    let count = max(0, min(lines.upperBound + 1, self.recordCount) - lines.lowerBound)
+    return RowDeletion(count: count, isEnabled: count > 0 && self.editor.obstacle == nil) {
+      Task {
+        await self.deleteRows()
+      }
+    }
+  }
+
   func deleteRows() async {
     guard self.commit() else {
       return
@@ -431,7 +443,8 @@ final class TableGridState {
     // A single value can be a formula. If there are more, the editor says what is not possible.
     let isEditable = self.selection.isSingleCell ?
       editor.obstacle(at: self.position(self.selection.active)) == nil : editor.obstacle == nil
-    return CellCommands(isEditable: isEditable, hasContent: self.hasSelectedRows) {
+    return CellCommands(isEditable: isEditable, hasContent: self.hasSelectedRows,
+                        rowDeletion: self.rowDeletion) {
       self.perform($0)
     }
   }
