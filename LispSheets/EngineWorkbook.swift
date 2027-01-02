@@ -418,11 +418,13 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     guard let syntax = EngineWorkbook.syntax(ofAsset: name) else {
       throw RuntimeError.custom("error", "the workbook has no program $0", [.makeString(name)])
     }
-    guard let source = String(validating: try self.data(ofAsset: name), as: UTF8.self) else {
-      throw RuntimeError.custom("error", "the asset $0 is not UTF-8 encoded",
+    // The editor shows and writes the program with the same encoding
+    guard let file = TextFile(try self.data(ofAsset: name),
+                              self.currentAssetCatalog[name]?.encoding) else {
+      throw RuntimeError.custom("error", "the asset $0 is not text in its encoding",
                                 [.makeString(name)])
     }
-    return (source, syntax)
+    return (file.text, syntax)
   }
 
   /// Returns the syntax of an asset that contains a program, or nil for other assets.

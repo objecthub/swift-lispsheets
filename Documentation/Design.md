@@ -1546,17 +1546,34 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   something is not valid, it stays in its field with an error, and the table does not change. A
   dialog appears only for new tables.
 - **Assets in the inspector.** It has a preview by Quick Look, the kind and size, a switch for
-  locking, the uses, and buttons for replacing, exporting and deleting.
-- **Text of assets.** Files with at most 1 MB of text in UTF-8, such as CSV, JSON or Scheme, can be
-  edited. The app takes over the text when the user pauses typing, and computes again what uses the
-  file. Images and PDF files only have a preview.
+  locking, the encoding of text, the uses, and buttons for replacing, exporting and deleting.
+- **Text of assets.** Files with at most 1 MB of text, such as CSV, JSON or Scheme, can be edited.
+  The app takes over the text when the user pauses typing, and computes again what uses the file.
+  Images and PDF files only have a preview.
   - The text has line numbers and fills the window like a table. A new line ends like the others in
     the file.
   - The text of a locked file can be scrolled, selected and searched, but not changed until the user
     unlocks it.
   - The status bar looks like the one of tables. The first line has the symbol and the name of the
     file, the lock, and the path of the asset; a click copies the path. The second line has the most
-    important message, or else the number of lines and how they end, and the position of the cursor.
+    important message, or else the number of lines, how they end and the encoding, and the position of
+    the cursor.
+- **Encoding of text.** The app detects the encoding of a file: by a byte order mark, then UTF-8 if
+  the bytes are valid, and otherwise the encoding that fits best. In the inspector, the user can
+  choose one of the most common encodings instead. This only says how the file is read and written,
+  so it never changes the bytes, and it is also possible for a locked file. It is an undo step, and
+  it is stored with the asset if it is not "Automatic".
+  - The text, tables from CSV, TSV, JSON and YAML files, programs for `load`, and the search for uses
+    of names read a file with the same encoding. `read-asset`, `asset-path` and `live-asset-path`
+    return the bytes as they are. `write-asset!` writes a string in UTF-8, and the encoding is
+    automatic again. With a bytevector, the choice stays.
+  - Edits of the text and of tables are written with the encoding of the file, and a byte order mark
+    stays. If the new data would seem to have another encoding, e.g. without its only umlaut, the
+    encoding is stored with the asset.
+  - If the encoding does not have a character, the file is not written. The text stays in the editor
+    with an error, and a button converts the file to UTF-8. A table refuses the value. The button is
+    also in the inspector.
+  - While a table has unsaved changes, the encoding of its file cannot be changed.
 - **Symbols of files.** Plain text, also CSV and TSV, has `text.document`, Markdown `text.page`, rich
   text such as RTF, Word and Pages `richtext.page`, and ZIP archives `zipper.page`. Databases have a
   cylinder. Programs, images and folders have the symbols that they also have elsewhere.

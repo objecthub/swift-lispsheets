@@ -82,7 +82,7 @@ final class AssetCommands {
     }
   }
 
-  private func attempt(_ action: () throws -> Void) {
+  func attempt(_ action: () throws -> Void) {
     do {
       try action()
     } catch {

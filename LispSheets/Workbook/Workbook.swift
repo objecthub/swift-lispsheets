@@ -47,7 +47,8 @@ nonisolated struct Workbook: Hashable, Sendable {
     var workbook = self
     for entry in self.assets.entries {
       workbook.assets.set(AssetCatalog.Entry(name: entry.name, size: entry.size,
-                                             isLocked: entry.isLocked))
+                                             isLocked: entry.isLocked,
+                                             encoding: entry.encoding))
     }
     return workbook
   }

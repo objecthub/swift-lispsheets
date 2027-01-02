@@ -547,12 +547,13 @@ nonisolated final class TableLoader {
     let isCancelled = { job?.isCancelled ?? false }
     switch source {
       case .csv(let asset, let delimiter, let hasHeader):
-        return try TableReader.csv(try self.data(asset), delimiter: delimiter,
-                                   hasHeader: hasHeader)
+        return try self.rows(ofText: asset) {
+          try TableReader.csv($0, delimiter: delimiter, hasHeader: hasHeader)
+        }
       case .json(let asset):
-        return try TableReader.json(try self.data(asset))
+        return try self.rows(ofText: asset) { try TableReader.json($0) }
       case .yaml(let asset):
-        return try TableReader.yaml(try self.data(asset))
+        return try self.rows(ofText: asset) { try TableReader.yaml($0) }
       case .sqliteTable(let asset, let name):
         return try self.database(asset, isCancelled).rows(ofTable: name)
       case .sqliteQuery(let asset, let query, let parameters):
@@ -567,6 +568,18 @@ nonisolated final class TableLoader {
       case .other:
         throw TableError("The source of this table needs a newer version of LispSheets.")
     }
+  }
+
+  /// Reads the rows of a text file. `read` gets its text in UTF-8.
+  private func rows(ofText asset: String, _ read: (Data) throws -> TableRows) throws -> TableRows {
+    let data = try self.data(asset)
+    let encoding = self.workbook.currentAssetCatalog[asset]?.encoding
+    let (converted, file) = try data.convertedToUTF8(from: encoding)
+    var rows = try read(converted)
+    if file != nil, case .records = rows.origins {
+      rows.origins = .records(version: WorkbookAssets.digest(of: data))
+    }
+    return rows
   }
 
   private func database(_ asset: String,

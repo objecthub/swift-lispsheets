@@ -5,77 +5,102 @@
 
 import LispKitCS
 import SwiftUI
-import UniformTypeIdentifiers
 
 ///
-/// The text of an asset, and what the user has typed into it and the document does not have yet
+/// The text of assets, and what the user has typed into them and the document does not have yet
 ///
 @Observable
 final class AssetDraft {
-  /// The name of the asset that the user has changed
-  private var name: String? = nil
-  private var draft = ""
+  /// What the user has typed, by the names of the assets. There are several if the document could
+  /// not take over some of them.
+  private var drafts: [String: String] = [:]
+
+  /// Why the document could not take over a draft
+  private var errors: [String: WorkbookModel.ModelError] = [:]
 
   /// The text that was read last. The editor asks for it with each update.
-  @ObservationIgnored private var saved: (entry: AssetCatalog.Entry, text: String)? = nil
+  @ObservationIgnored private var saved: (entry: AssetCatalog.Entry, text: String?,
+                                          encoding: TextEncoding?)? = nil
 
   /// Returns nil if the asset has no text that can be edited.
   func text(of entry: AssetCatalog.Entry, in model: WorkbookModel) -> String? {
-    if self.name == entry.name {
-      return self.draft
+    if let draft = self.drafts[entry.name] {
+      return draft
     }
-    if let saved = self.saved, saved.entry.hasSameData(as: entry) {
-      return saved.text
+    self.read(entry, model)
+    return self.saved?.text
+  }
+
+  /// Returns the encoding with which the asset is read.
+  func encoding(of entry: AssetCatalog.Entry, in model: WorkbookModel) -> TextEncoding? {
+    self.read(entry, model)
+    return self.saved?.encoding
+  }
+
+  private func read(_ entry: AssetCatalog.Entry, _ model: WorkbookModel) {
+    if !(self.saved?.entry.hasSameData(as: entry) ?? false) {
+      let file = model.textFile(ofAsset: entry.name)
+      self.saved = (entry, file?.text, file?.encoding)
     }
-    let text = model.text(ofAsset: entry.name)
-    self.saved = text.map { (entry, $0) }
-    return text
   }
 
   func set(_ text: String, of entry: AssetCatalog.Entry) {
-    self.name = entry.name
-    self.draft = text
+    self.drafts[entry.name] = text
   }
 
   /// Has the user changed this asset?
   func hasChanges(of entry: AssetCatalog.Entry) -> Bool {
-    return self.name == entry.name
+    return self.drafts[entry.name] != nil
   }
 
-  /// Puts the draft into the document.
+  func error(of entry: AssetCatalog.Entry) -> WorkbookModel.ModelError? {
+    return self.errors[entry.name]
+  }
+
+  /// Puts the drafts into the document. Those that it cannot take over stay, and the first error is
+  /// thrown.
   func commit(to model: WorkbookModel) throws {
-    guard let name = self.name else {
-      return
-    }
-    // It may have been deleted
-    if let entry = model.workbook.assets[name] {
-      guard !entry.isLocked else {
-        throw WorkbookModel.ModelError.lockedAsset(entry.name)
+    var first: Error? = nil
+    for (name, text) in self.drafts.sorted(by: { $0.key < $1.key }) {
+      do {
+        try self.commit(name, text, model) { try model.setText(text, ofAsset: name) }
+      } catch {
+        first = first ?? error
       }
-      try model.replaceAsset(name, with: Data(self.draft.utf8))
-      // The editor must not get the old text for a moment, since the cursor would move
-      self.saved = model.workbook.assets[name].map { ($0, self.draft) }
     }
-    self.name = nil
+    if let first {
+      throw first
+    }
   }
-}
 
-extension WorkbookModel {
-
-  /// The editor is slow with more text.
-  static let maxTextSize = 1_000_000
-
-  /// Returns the text of an asset that the user can edit. It is nil for large files, and for those
-  /// that are not text in UTF-8.
-  func text(ofAsset name: String) -> String? {
-    let type = UTType(filenameExtension: (name as NSString).pathExtension)
-    guard let entry = self.workbook.assets[name], entry.size ?? 0 <= WorkbookModel.maxTextSize,
-          !(type?.conforms(to: .image) ?? false), !(type?.conforms(to: .pdf) ?? false),
-          let data = try? self.assets.data(ofAsset: entry.name),
-          data.count <= WorkbookModel.maxTextSize, !data.contains(0) else {
-      return nil
+  /// Writes an asset in UTF-8, with what the user has typed.
+  func convertToUTF8(_ entry: AssetCatalog.Entry, _ model: WorkbookModel) throws {
+    let draft = self.drafts[entry.name]
+    try self.commit(entry.name, draft, model) {
+      try model.convertToUTF8(asset: entry.name, text: draft)
     }
-    return String(data: data, encoding: .utf8)
+  }
+
+  private func commit(_ name: String,
+                      _ text: String?,
+                      _ model: WorkbookModel,
+                      _ write: () throws -> Void) throws {
+    // It may have been deleted
+    if model.workbook.assets[name] != nil {
+      do {
+        try write()
+      } catch {
+        self.errors[name] = error as? WorkbookModel.ModelError
+        throw error
+      }
+      if let entry = model.workbook.assets[name], let text {
+        // The editor must not get the old text for a moment, since the cursor would move
+        let encoding = model.textFile(ofAsset: name)?.encoding
+        self.saved = (entry, text, encoding)
+      }
+    }
+    self.drafts[name] = nil
+    self.errors[name] = nil
   }
 }
 
@@ -102,7 +127,7 @@ struct AssetEditor: View {
   }
 
   @State private var editorState = CodeEditorState()
-  @State private var error: String? = nil
+  @State private var error: Error? = nil
 
   var body: some View {
     if let text = self.draft.text(of: self.entry, in: self.model) {
@@ -110,10 +135,11 @@ struct AssetEditor: View {
         self.editor(text)
         Divider()
         AssetStatusBar(model: self.model, entry: self.entry, state: self.editorState,
-                       error: self.error, modifiedTable: self.modifiedTable,
-                       isDocumentEditable: self.isDocumentEditable) {
-          self.toggleLock()
-        }
+                       encoding: self.draft.encoding(of: self.entry, in: self.model),
+                       error: self.draft.error(of: self.entry) ?? self.error,
+                       modifiedTable: self.modifiedTable,
+                       isDocumentEditable: self.isDocumentEditable,
+                       convert: { self.convertToUTF8() }, toggleLock: { self.toggleLock() })
       }
       .task(id: text) {
         guard self.draft.hasChanges(of: self.entry),
@@ -127,7 +153,9 @@ struct AssetEditor: View {
       }
     } else {
       ContentUnavailableView("No Text", systemImage: AssetIcon.symbol(forFile: self.entry.name),
-                             description: Text("The file is too large, or it is not text."))
+                             description: Text("""
+                               The file is too large, or it is not text in its encoding.
+                               """))
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
   }
@@ -164,7 +192,16 @@ struct AssetEditor: View {
       try self.draft.commit(to: self.model)
       self.error = nil
     } catch {
-      self.error = error.localizedDescription
+      self.error = self.draft.hasChanges(of: self.entry) ? error : nil
+    }
+  }
+
+  private func convertToUTF8() {
+    do {
+      try self.draft.convertToUTF8(self.entry, self.model)
+      self.error = nil
+    } catch {
+      self.error = error
     }
   }
 }
@@ -177,11 +214,14 @@ private struct AssetStatusBar: View {
   let model: WorkbookModel
   let entry: AssetCatalog.Entry
   let state: CodeEditorState
+  let encoding: TextEncoding?
   /// Why the document could not take over the text
-  let error: String?
+  let error: Error?
   /// A table with unsaved changes that is read from the file
   let modifiedTable: TableID?
   let isDocumentEditable: Bool
+  /// Writes the file in UTF-8.
+  let convert: () -> Void
   let toggleLock: () -> Void
 
   var body: some View {
@@ -222,7 +262,11 @@ private struct AssetStatusBar: View {
   private var notes: [StatusNote] {
     var notes: [StatusNote] = []
     if let error = self.error {
-      notes.append(StatusNote(kind: .error, text: error))
+      var note = StatusNote(kind: .error, text: error.localizedDescription)
+      if (error as? WorkbookModel.ModelError)?.needsUTF8 ?? false {
+        note.action = ("Convert to UTF-8", self.convert)
+      }
+      notes.append(note)
     }
     if let first = self.state.diagnostics.first(where: \.isError) ?? self.state.diagnostics.first {
       let text = String(localized: "Line \(String(first.range.start.line)): \(first.message)")
@@ -244,6 +288,10 @@ private struct AssetStatusBar: View {
   }
 
   private var summary: String {
+    return [self.lines, self.encoding?.shortTitle].compactMap { $0 }.joined(separator: ", ")
+  }
+
+  private var lines: String {
     let count = self.state.lineCount
     let lines = count == 1 ? String(localized: "1 line") : String(localized: "\(count) lines")
     switch self.state.lineEnding {

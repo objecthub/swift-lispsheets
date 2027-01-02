@@ -78,6 +78,60 @@ nonisolated extension TableFileText {
 }
 
 ///
+/// New data of a file from which tables are read. The places in `TableFileText` are those in the text
+/// with the encoding UTF-8. If the file has another encoding, it is converted before and after the
+/// edit.
+///
+nonisolated struct FileEdit {
+  let data: Data
+  private let inverse: DataPatch?
+  private let file: TextFile?
+  private let chosenEncoding: TextEncoding?
+
+  var encoding: TextEncoding {
+    return self.file?.encoding ?? .utf8
+  }
+
+  /// `patch` gets the data in UTF-8. `encoding` is nil if it has to be detected.
+  init(_ data: Data,
+       _ name: String,
+       _ encoding: TextEncoding?,
+       patch: (Data) throws -> DataPatch) throws {
+    let (converted, file) = try data.convertedToUTF8(from: encoding)
+    let (edited, inverse) = try patch(converted).applied(to: converted)
+    self.file = file
+    self.chosenEncoding = encoding
+    guard let file else {
+      self.data = edited
+      self.inverse = inverse
+      return
+    }
+    guard file.isLossless(data) else {
+      throw WorkbookModel.ModelError.notRewritable(name, file.encoding)
+    }
+    guard let encoded = file.data(for: String(decoding: edited, as: UTF8.self)) else {
+      throw WorkbookModel.ModelError.notEncodable(name, file.encoding)
+    }
+    self.data = encoded
+    self.inverse = nil
+  }
+
+  /// Returns the encoding that has to be stored with the new data (see `TextFile`).
+  func storedEncoding(_ chosen: TextEncoding?) -> TextEncoding? {
+    return self.file.map { $0.storedEncoding(chosen, for: self.data) } ?? chosen
+  }
+
+  /// Keeps the new data, and returns its entry of the catalog.
+  func add(to assets: WorkbookAssets, name: String, replacing old: String) -> AssetCatalog.Entry {
+    var entry = self.inverse.map {
+      assets.add(self.data, replacing: old, undoneBy: $0, name: name)
+    } ?? assets.add(self.data, name: name)
+    entry.encoding = self.storedEncoding(self.chosenEncoding)
+    return entry
+  }
+}
+
+///
 /// A table in a CSV, TSV or JSON file of the assets. Edits belong to the workbook until the user saves
 /// the table. Then, only the changed values are replaced in the text of the file, and all other
 /// characters stay as they are.
@@ -267,6 +321,13 @@ struct FileTable: TableRowEditor {
         }
         if case .added = origin, text == "" {
           text = nil
+        }
+      }
+      if let text, text != saved {
+        do {
+          try self.model.checkEncoding(of: text, self.table)
+        } catch {
+          throw TableEditingError(error.localizedDescription)
         }
       }
       changes.set(text == saved ? nil : text, row: origin, column: self.key(pos.column))

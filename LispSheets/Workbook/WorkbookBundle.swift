@@ -220,6 +220,9 @@ nonisolated struct WorkbookBundle {
     for name in manifest.lockedAssets {
       workbook.assets.setLocked(true, name)
     }
+    for (name, encoding) in manifest.assetEncodings {
+      workbook.assets.setEncoding(TextEncoding(rawValue: encoding), name)
+    }
     problems += assets.problems
     let tables = Set(workbook.sheets.flatMap(\.tables).map(\.id))
     for id in self.changedTables where tables.contains(id) {

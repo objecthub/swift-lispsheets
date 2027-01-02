@@ -1222,15 +1222,17 @@ nonisolated final class WorkbookProcedures: NativeLibrary {
   private func writeAsset(_ name: Expr, _ content: Expr) throws -> Expr {
     let run = try self.writingRun()
     let data: Data
+    var isString = false
     switch content {
       case .bytes(let bytes):
         data = Data(bytes.value)
       case .string:
         data = Data(try content.asString().utf8)
+        isString = true
       default:
         throw RuntimeError.type(content, expected: [.byteVectorType, .strType])
     }
-    try run.writeAsset(data, name: name.asString())
+    try run.writeAsset(data, name: name.asString(), isString: isString)
     return .void
   }
 

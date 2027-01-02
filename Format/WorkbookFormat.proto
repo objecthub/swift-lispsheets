@@ -37,6 +37,9 @@ message Workbook {
   repeated string empty_asset_folders = 9;
   // The names of the assets that programs cannot change
   repeated string locked_assets = 10;
+  // How assets are read as text, by their names, if the user has chosen this or if it could not be
+  // detected otherwise: the names of IANA, e.g. "windows-1252"
+  map<string, string> asset_encodings = 11;
 }
 
 enum Syntax {
@@ -573,4 +576,6 @@ message TableChanges {
   repeated Added added = 4;
   // Deleted records
   repeated uint32 deleted = 5;
+  // How the file that was changed is read as text, as in Workbook.asset_encodings
+  string encoding = 6;
 }

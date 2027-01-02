@@ -119,6 +119,10 @@ nonisolated struct ProtoWorkbook: Sendable {
   /// The names of the assets that programs cannot change
   var lockedAssets: [String] = []
 
+  /// How assets are read as text, by their names, if the user has chosen this or if it could not be
+  /// detected otherwise: the names of IANA, e.g. "windows-1252"
+  var assetEncodings: Dictionary<String,String> = [:]
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   init() {}
@@ -2453,6 +2457,9 @@ nonisolated struct ProtoTableChanges: Sendable {
   /// Deleted records
   var deleted: [UInt32] = []
 
+  /// How the file that was changed is read as text, as in Workbook.asset_encodings
+  var encoding: String = String()
+
   var unknownFields = SwiftProtobuf.UnknownStorage()
 
   nonisolated struct Field: Sendable {
@@ -2513,7 +2520,7 @@ nonisolated extension ProtoSyntax: SwiftProtobuf._ProtoNameProviding {
 
 nonisolated extension ProtoWorkbook: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".Workbook"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}minimum_reader\0\u{1}generator\0\u{1}initializer\0\u{1}programs\0\u{1}libraries\0\u{1}sheets\0\u{1}settings\0\u{3}empty_asset_folders\0\u{3}locked_assets\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}version\0\u{3}minimum_reader\0\u{1}generator\0\u{1}initializer\0\u{1}programs\0\u{1}libraries\0\u{1}sheets\0\u{1}settings\0\u{3}empty_asset_folders\0\u{3}locked_assets\0\u{3}asset_encodings\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -2531,6 +2538,7 @@ nonisolated extension ProtoWorkbook: SwiftProtobuf.Message, SwiftProtobuf._Messa
       case 8: try { try decoder.decodeSingularMessageField(value: &self._settings) }()
       case 9: try { try decoder.decodeRepeatedStringField(value: &self.emptyAssetFolders) }()
       case 10: try { try decoder.decodeRepeatedStringField(value: &self.lockedAssets) }()
+      case 11: try { try decoder.decodeMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: &self.assetEncodings) }()
       default: break
       }
     }
@@ -2571,6 +2579,9 @@ nonisolated extension ProtoWorkbook: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if !self.lockedAssets.isEmpty {
       try visitor.visitRepeatedStringField(value: self.lockedAssets, fieldNumber: 10)
     }
+    if !self.assetEncodings.isEmpty {
+      try visitor.visitMapField(fieldType: SwiftProtobuf._ProtobufMap<SwiftProtobuf.ProtobufString,SwiftProtobuf.ProtobufString>.self, value: self.assetEncodings, fieldNumber: 11)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -2585,6 +2596,7 @@ nonisolated extension ProtoWorkbook: SwiftProtobuf.Message, SwiftProtobuf._Messa
     if lhs._settings != rhs._settings {return false}
     if lhs.emptyAssetFolders != rhs.emptyAssetFolders {return false}
     if lhs.lockedAssets != rhs.lockedAssets {return false}
+    if lhs.assetEncodings != rhs.assetEncodings {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }
@@ -5592,7 +5604,7 @@ nonisolated extension ProtoResults.Cell: SwiftProtobuf.Message, SwiftProtobuf._M
 
 nonisolated extension ProtoTableChanges: SwiftProtobuf.Message, SwiftProtobuf._MessageImplementationBase, SwiftProtobuf._ProtoNameProviding {
   static let protoMessageName: String = _protobuf_package + ".TableChanges"
-  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}base\0\u{1}file\0\u{1}records\0\u{1}added\0\u{1}deleted\0")
+  static let _protobuf_nameMap = SwiftProtobuf._NameMap(bytecode: "\0\u{1}base\0\u{1}file\0\u{1}records\0\u{1}added\0\u{1}deleted\0\u{1}encoding\0")
 
   mutating func decodeMessage<D: SwiftProtobuf.Decoder>(decoder: inout D) throws {
     while let fieldNumber = try decoder.nextFieldNumber() {
@@ -5605,6 +5617,7 @@ nonisolated extension ProtoTableChanges: SwiftProtobuf.Message, SwiftProtobuf._M
       case 3: try { try decoder.decodeRepeatedMessageField(value: &self.records) }()
       case 4: try { try decoder.decodeRepeatedMessageField(value: &self.added) }()
       case 5: try { try decoder.decodeRepeatedUInt32Field(value: &self.deleted) }()
+      case 6: try { try decoder.decodeSingularStringField(value: &self.encoding) }()
       default: break
       }
     }
@@ -5630,6 +5643,9 @@ nonisolated extension ProtoTableChanges: SwiftProtobuf.Message, SwiftProtobuf._M
     if !self.deleted.isEmpty {
       try visitor.visitPackedUInt32Field(value: self.deleted, fieldNumber: 5)
     }
+    if !self.encoding.isEmpty {
+      try visitor.visitSingularStringField(value: self.encoding, fieldNumber: 6)
+    }
     try unknownFields.traverse(visitor: &visitor)
   }
 
@@ -5639,6 +5655,7 @@ nonisolated extension ProtoTableChanges: SwiftProtobuf.Message, SwiftProtobuf._M
     if lhs.records != rhs.records {return false}
     if lhs.added != rhs.added {return false}
     if lhs.deleted != rhs.deleted {return false}
+    if lhs.encoding != rhs.encoding {return false}
     if lhs.unknownFields != rhs.unknownFields {return false}
     return true
   }

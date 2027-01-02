@@ -109,6 +109,9 @@ final class WorkbookModel {
     case newerFile(String)
     case lostVersion(String)
     case modifiedTable(String)
+    case notEncodable(String, TextEncoding)
+    case notRewritable(String, TextEncoding)
+    case notText(String)
     case lastFileColumn
     case lastTableColumn
 
@@ -213,10 +216,28 @@ final class WorkbookModel {
             "table do not fit any more. They can only be discarded."
         case .modifiedTable(let name):
           return "The table \(name) has unsaved changes. Save or discard them first."
+        case .notEncodable(let name, let encoding):
+          return "\(encoding.shortTitle) does not have some of these characters. Convert “\(name)” " +
+            "to UTF-8 to use them."
+        case .notRewritable(let name, let encoding):
+          return "In \(encoding.shortTitle), an edit would also change other parts of “\(name)”. " +
+            "Convert the file to UTF-8 to edit it."
+        case .notText(let name):
+          return "The file “\(name)” is not text in its encoding."
         case .lastFileColumn:
           return "The last column of a file cannot be deleted."
         case .lastTableColumn:
           return "The last column of a table cannot be deleted."
+      }
+    }
+
+    /// Can the user change the file after it was converted to UTF-8?
+    var needsUTF8: Bool {
+      switch self {
+        case .notEncodable, .notRewritable:
+          return true
+        default:
+          return false
       }
     }
   }
@@ -535,6 +556,8 @@ final class WorkbookModel {
 
   /// The text of the file that was used last by an edit of a table, with the digest of its data
   @ObservationIgnored private var lastFileText: (source: TableSource, version: String,
+                                                 encoding: TextEncoding?,
+                                                 usedEncoding: TextEncoding,
                                                  text: TableFileText)? = nil
 
   /// Were sheets added, removed, renamed or moved in the document, but not yet in the engine?
@@ -679,7 +702,9 @@ final class WorkbookModel {
     for asset in self.workbook.assets.entries
         where EngineWorkbook.syntax(ofAsset: asset.name) != nil {
       let data = try? self.assets.data(ofAsset: asset.name)
-      add("Asset \(asset.name)", data.map { String(decoding: $0, as: UTF8.self) } ?? "?")
+      add("Asset \(asset.name)", data.map {
+        TextFile($0, asset.encoding)?.text ?? String(decoding: $0, as: UTF8.self)
+      } ?? "?")
     }
     for sheet in self.workbook.sheets {
       add("Sheet \(sheet.name)", sheet.initializer.source)
@@ -3543,11 +3568,24 @@ final class WorkbookModel {
   /// the records could be in other places.
   func fileText(of source: TableSource, version: String) throws -> TableFileText {
     let data = try self.currentData(ofAsset: source.asset ?? "", version: version)
-    if let last = self.lastFileText, last.source == source, last.version == version {
+    let encoding = source.asset.flatMap { self.workbook.assets[$0]?.encoding }
+    return try self.fileText(data, source, version: version, encoding)
+  }
+
+  private func fileText(_ data: Data,
+                        _ source: TableSource,
+                        version: String,
+                        _ encoding: TextEncoding?) throws -> TableFileText {
+    if let last = self.lastFileText, last.source == source, last.version == version,
+       last.encoding == encoding {
       return last.text
     }
-    let text = try TableFileText(data, source)
-    self.lastFileText = (source, version, text)
+    let (converted, file) = try data.convertedToUTF8(from: encoding)
+    if let file, !file.isLossless(data) {
+      throw ModelError.notRewritable(source.asset ?? "", file.encoding)
+    }
+    let text = try TableFileText(converted, source)
+    self.lastFileText = (source, version, encoding, file?.encoding ?? .utf8, text)
     return text
   }
 
@@ -3596,12 +3634,13 @@ final class WorkbookModel {
       throw ModelError.lockedAsset(entry.name)
     }
     try self.checkUnmodified(asset: name)
-    let (data, inverse) = patch.applied(to: try self.currentData(ofAsset: name, version: version))
+    let edit = try FileEdit(try self.currentData(ofAsset: name, version: version), entry.name,
+                            entry.encoding) { _ in patch }
     var workbook = self.workbook
     try change(&workbook)
     self.endLiveAssets([name])
     try self.assets.keep(entry.name)
-    let new = self.assets.add(data, replacing: version, undoneBy: inverse, name: entry.name)
+    let new = edit.add(to: self.assets, name: entry.name, replacing: version)
     workbook.assets.set(new)
     self.change(actionName, to: self.revision(of: workbook), refreshesTables: true)
     return new.digest ?? ""
@@ -3736,16 +3775,20 @@ final class WorkbookModel {
 
   /// Returns the text that the user has changed, without the changes.
   func text(of changes: TableChanges, _ table: TableDefinition) throws -> TableFileText {
-    if let last = self.lastFileText, last.source == table.source, last.version == changes.base {
-      return last.text
-    }
     guard let data = self.data(of: changes) else {
       // Nothing has changed since the workbook was opened
       return try self.fileText(of: table.source, version: changes.base)
     }
-    let text = try TableFileText(data, table.source)
-    self.lastFileText = (table.source, changes.base, text)
-    return text
+    return try self.fileText(data, table.source, version: changes.base, changes.encoding)
+  }
+
+  /// Throws if the encoding of the file of a table does not have all characters of a text. The text
+  /// of the file must have been read before with `textForEditing`.
+  func checkEncoding(of text: String, _ table: TableDefinition) throws {
+    if let last = self.lastFileText, last.source == table.source,
+       !last.usedEncoding.canEncode(text) {
+      throw ModelError.notEncodable(table.source.asset ?? "", last.usedEncoding)
+    }
   }
 
   /// Replaces the unsaved changes of a table as one undo step. Without changes, the table is not
@@ -3753,6 +3796,12 @@ final class WorkbookModel {
   func setChanges(_ changes: TableChanges, ofTable id: TableID, _ actionName: String) {
     guard changes != self.workbook.tableChanges[id] ?? TableChanges(base: changes.base) else {
       return
+    }
+    var changes = changes
+    if let asset = self.workbook.sheets.lazy.flatMap(\.tables).first(where: {
+      $0.id == id
+    })?.source.asset, self.currentVersion(ofAsset: asset) == changes.base {
+      changes.encoding = self.workbook.assets[asset]?.encoding
     }
     self.change(actionName) { workbook in
       workbook.tableChanges[id] = changes.isEmpty ? nil : changes
@@ -3793,13 +3842,16 @@ final class WorkbookModel {
     let name = entry?.name ?? asset
     let text = try self.text(of: changes, table)
     // New rows come first, so that the positions of the deleted ones are still valid
-    let (edited, inverse) = try text.patch(changes, table.source).applied(to: data)
-    var new = self.assets.add(edited, replacing: changes.base, undoneBy: inverse, name: name)
-    if !changes.deleted.isEmpty, let version = new.digest {
-      let removal = try TableFileText(edited, table.source).patch(removing: changes.deleted,
-                                                                  table.source)
-      let (remaining, inverse) = removal.applied(to: edited)
-      new = self.assets.add(remaining, replacing: version, undoneBy: inverse, name: name)
+    let edit = try FileEdit(data, name, changes.encoding) { _ in
+      try text.patch(changes, table.source)
+    }
+    var new = edit.add(to: self.assets, name: name, replacing: changes.base)
+    if !changes.deleted.isEmpty {
+      let removal = try FileEdit(edit.data, name, edit.encoding) { data in
+        try TableFileText(data, table.source).patch(removing: changes.deleted, table.source)
+      }
+      new = removal.add(to: self.assets, name: name, replacing: new.digest ?? "")
+      new.encoding = removal.storedEncoding(changes.encoding)
     }
     self.endLiveAssets([name])
     if let modified = self.modifiedTables[id] {
@@ -3916,7 +3968,8 @@ final class WorkbookModel {
     Task { [weak self] in
       let result = await Task.detached { () -> Result<TableContent, Error> in
         Result {
-          var content = try table.source.content(from: data, columns: table.columns)
+          var content = try table.source.content(
+            from: try data.convertedToUTF8(from: changes.encoding).data, columns: table.columns)
           content.setVersion(changes.base)
           return content
         }
@@ -3961,7 +4014,8 @@ final class WorkbookModel {
     guard AssetCatalog.isValid(asset) else {
       throw WorkbookBundle.BundleError.invalidAssetName(asset)
     }
-    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id) { data }
+    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id,
+                                  encoding: nil) { data }
     let index = try self.checkTable(table, sheet: id)
     let entry = self.assets.add(data, name: asset, isLocked: true)
     self.change("Import Table") { workbook in
@@ -3979,7 +4033,8 @@ final class WorkbookModel {
       throw ModelError.unknownAsset(name)
     }
     let fileName = (asset as NSString).lastPathComponent
-    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id) {
+    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id,
+                                  encoding: self.workbook.assets[asset]?.encoding) {
       try self.assets.data(ofAsset: asset)
     }
     try self.addTable(table, toSheet: id)
@@ -3990,6 +4045,7 @@ final class WorkbookModel {
   private func newTable(fromAsset asset: String,
                         fileName: String,
                         sheet id: SheetID,
+                        encoding: TextEncoding?,
                         data: () throws -> Data) throws -> TableDefinition {
     guard var source = TableReader.source(forAsset: asset) else {
       throw ModelError.unknownFileType(fileName)
@@ -3997,7 +4053,7 @@ final class WorkbookModel {
     switch source {
       case .csv(_, let delimiter, let hasHeader):
         // Without data, the table has the error
-        if let data = try? data() {
+        if let data = try? data().convertedToUTF8(from: encoding).data {
           source = .csv(asset: asset,
                         delimiter: TableReader.delimiter(of: data, standard: delimiter),
                         hasHeader: hasHeader)
@@ -4463,7 +4519,8 @@ final class WorkbookModel {
       let data = try self.assets.data(ofAsset: entry.name)
       // Undo needs the data under the old name
       try self.assets.keep(entry.name)
-      workbook.assets.set(self.assets.add(data, name: name, isLocked: entry.isLocked))
+      workbook.assets.set(self.assets.add(data, name: name, isLocked: entry.isLocked,
+                                          encoding: entry.encoding))
       names[AssetCatalog.key(entry.name)] = name
     }
     workbook.renameUses(ofAssets: names)
@@ -4492,7 +4549,7 @@ final class WorkbookModel {
     for entry in catalog.entries(at: path) {
       let name = AssetCatalog.path(entry.name, movedFrom: path, to: newPath)
       catalog.set(self.assets.add(try self.assets.data(ofAsset: entry.name), name: name,
-                                  isLocked: entry.isLocked))
+                                  isLocked: entry.isLocked, encoding: entry.encoding))
     }
     self.change(isFolder ? "Duplicate Folder" : "Duplicate File") { $0.assets = catalog }
     return newPath
@@ -4515,7 +4572,8 @@ final class WorkbookModel {
     try self.setContent(.button(title: title, command: command), at: pos, sheet: id)
   }
 
-  /// Replaces the data of an asset. What uses the asset is computed again.
+  /// Replaces the data of an asset. What uses the asset is computed again. If it is text, its
+  /// encoding is detected.
   func replaceAsset(_ name: String, with data: Data) throws {
     try self.checkUnmodified(asset: name)
     try self.keepLiveAssets(at: name)
@@ -4529,6 +4587,89 @@ final class WorkbookModel {
     try self.assets.keep(entry.name)
     let new = self.assets.add(data, name: entry.name, isLocked: entry.isLocked)
     self.change("Replace File") { $0.assets.set(new) }
+  }
+
+  // MARK: - Text of assets
+
+  /// More text is not edited.
+  nonisolated static let maxTextSize = 1_000_000
+
+  /// Returns the text of an asset that the user can edit. It is nil for large files, and for those
+  /// that are not text in their encoding.
+  func textFile(ofAsset name: String) -> TextFile? {
+    guard let entry = self.workbook.assets[name], entry.size ?? 0 <= WorkbookModel.maxTextSize,
+          entry.canBeText,
+          let data = try? self.assets.data(ofAsset: entry.name),
+          data.count <= WorkbookModel.maxTextSize else {
+      return nil
+    }
+    return TextFile(data, entry.encoding)
+  }
+
+  func text(ofAsset name: String) -> String? {
+    return self.textFile(ofAsset: name)?.text
+  }
+
+  /// Replaces the text of an asset, which keeps its encoding. Throws if the encoding does not have
+  /// all characters of the text.
+  func setText(_ text: String, ofAsset name: String) throws {
+    try self.writeText(ofAsset: name, "Edit File") { entry, old, file in
+      guard file.isLossless(old) else {
+        throw ModelError.notRewritable(entry.name, file.encoding)
+      }
+      guard let data = file.data(for: text) else {
+        throw ModelError.notEncodable(entry.name, file.encoding)
+      }
+      return (data, file.storedEncoding(entry.encoding, for: data))
+    }
+  }
+
+  /// Writes an asset in UTF-8. `text` is its new text, or nil if it stays the same.
+  func convertToUTF8(asset name: String, text: String? = nil) throws {
+    try self.writeText(ofAsset: name, "Convert to UTF-8") { _, _, file in
+      (Data((text ?? file.text).utf8), nil)
+    }
+  }
+
+  /// `convert` returns the new data of an asset, and the encoding that is stored with it.
+  private func writeText(
+    ofAsset name: String,
+    _ actionName: String,
+    _ convert: (AssetCatalog.Entry, Data, TextFile) throws -> (Data, TextEncoding?)
+  ) throws {
+    try self.checkUnmodified(asset: name)
+    try self.keepLiveAssets(at: name)
+    guard let entry = self.workbook.assets[name] else {
+      throw ModelError.unknownAsset(name)
+    }
+    guard !entry.isLocked else {
+      throw ModelError.lockedAsset(entry.name)
+    }
+    let old = try self.assets.data(ofAsset: entry.name)
+    guard let file = TextFile(old, entry.encoding) else {
+      throw ModelError.notText(entry.name)
+    }
+    let (data, encoding) = try convert(entry, old, file)
+    guard data != old || encoding != entry.encoding else {
+      return
+    }
+    self.endLiveAssets([name])
+    try self.assets.keep(entry.name)
+    let new = self.assets.add(data, name: entry.name, encoding: encoding)
+    self.change(actionName) { $0.assets.set(new) }
+  }
+
+  /// Sets how an asset is read as text; nil if this is detected. The data stays the same, so this is
+  /// also possible for a locked file.
+  func setEncoding(_ encoding: TextEncoding?, ofAsset name: String) throws {
+    try self.checkUnmodified(asset: name)
+    try self.keepLiveAssets(at: name)
+    guard let entry = self.workbook.assets[name] else {
+      throw ModelError.unknownAsset(name)
+    }
+    if entry.encoding != encoding {
+      self.change("Change Encoding") { $0.assets.setEncoding(encoding, name) }
+    }
   }
 
   /// Locks or unlocks an asset. Programs cannot change or delete a locked asset.
@@ -4588,7 +4729,8 @@ final class WorkbookModel {
       let entry = catalog[content.name]
       self.assets.takeOver(content)
       catalog.set(AssetCatalog.Entry(name: entry?.name ?? content.name, size: content.data.count,
-                                     digest: content.digest, isLocked: entry?.isLocked ?? false))
+                                     digest: content.digest, isLocked: entry?.isLocked ?? false,
+                                     encoding: entry?.encoding))
     }
     if catalog != self.workbook.assets {
       let version = self.version

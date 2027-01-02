@@ -174,7 +174,10 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
   }
 
   /// Keeps `data` and returns the entry of the catalog for it.
-  func add(_ data: Data, name: String, isLocked: Bool = false) -> AssetCatalog.Entry {
+  func add(_ data: Data,
+           name: String,
+           isLocked: Bool = false,
+           encoding: TextEncoding? = nil) -> AssetCatalog.Entry {
     let digest = WorkbookAssets.digest(of: data)
     self.lock.withLock {
       // If this version was known by its differences, others may still be based on it
@@ -182,7 +185,7 @@ nonisolated final class WorkbookAssets: AssetStore, @unchecked Sendable {
       self.liveDigests = self.liveDigests.filter { $0.value != digest }
     }
     return AssetCatalog.Entry(name: name, size: data.count, digest: digest,
-                              isLocked: isLocked)
+                              isLocked: isLocked, encoding: encoding)
   }
 
   /// Keeps new data of an asset that `patch` has created from the version with the digest `old`,

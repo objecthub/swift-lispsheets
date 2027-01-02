@@ -29,6 +29,9 @@ nonisolated struct TableChanges: Hashable, Sendable {
   /// This data. It is only known in a document if the file has changed meanwhile.
   var data: Data? = nil
 
+  /// How this data is read as text; nil if this is detected (see `AssetCatalog.Entry`)
+  var encoding: TextEncoding? = nil
+
   /// The new values of records, by the names of the columns in the source
   private(set) var records: [Int: [String: String]] = [:]
 
@@ -103,6 +106,7 @@ nonisolated extension TableChanges {
     }
     self.init(base: message.base)
     self.data = message.hasFile ? message.file : nil
+    self.encoding = TextEncoding(rawValue: message.encoding)
     for record in message.records {
       for field in record.fields {
         self.set(field.text, row: .record(Int(record.index)), column: field.column)
@@ -141,6 +145,7 @@ nonisolated extension TableChanges {
       return row
     }
     message.deleted = self.deleted.sorted().map { UInt32($0) }
+    message.encoding = self.encoding?.rawValue ?? ""
     return message
   }
 }

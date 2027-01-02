@@ -516,7 +516,8 @@ struct WorkbookView: View {
     if let node = (self.assetID ?? self.item?.assetID).flatMap({
       self.model.workbook.assets.node($0)
     }) {
-      AssetInspector(model: self.model, node: node, isEditable: self.isEditable) { sheet, pos in
+      AssetInspector(model: self.model, draft: self.assetDraft, node: node,
+                     isEditable: self.isEditable) { sheet, pos in
         if self.commit() {
           self.select(GridSelection(pos), ofSheet: sheet)
         }
