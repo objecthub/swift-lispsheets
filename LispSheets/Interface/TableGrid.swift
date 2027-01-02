@@ -205,6 +205,8 @@ struct TableGrid: View {
         ScrollView([.horizontal, .vertical]) {
           self.cells(geometry, lines, columns)
         }
+        // The names of the columns are not in the scroll view, so nothing has to fade below them
+        .scrollEdgeEffectHidden(true, for: .all)
         .scrollPosition(self.$scrollPosition)
         .defaultScrollAnchor(.topLeading)
         .onScrollGeometryChange(for: CGRect.self) { scroll in

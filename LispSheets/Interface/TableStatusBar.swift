@@ -55,6 +55,13 @@ struct TableNote: Identifiable {
 /// name of the table in formulas.
 ///
 struct TableStatusBar: View {
+  #if os(macOS)
+  private static let buttonSpacing: CGFloat = 6
+  #else
+  /// The buttons have no background there
+  private static let buttonSpacing: CGFloat = 16
+  #endif
+
   let state: TableGridState
   let table: TableDefinition
   /// The rows that the user sees; nil if the table could not be loaded
@@ -190,7 +197,7 @@ struct TableStatusBar: View {
   }
 
   private func changeButtons(isNarrow: Bool) -> some View {
-    HStack(spacing: 6) {
+    HStack(spacing: TableStatusBar.buttonSpacing) {
       if !isNarrow {
         Text("Modified:")
       }
