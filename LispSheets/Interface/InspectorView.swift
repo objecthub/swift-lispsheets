@@ -75,6 +75,7 @@ struct ProgramInspector: View {
 ///
 struct AssetInspector: View {
   let model: WorkbookModel
+  let draft: AssetDraft
   let node: AssetNode
   let isEditable: Bool
   let select: (SheetID, CellPosition) -> Void
@@ -112,10 +113,15 @@ struct AssetInspector: View {
             .toggleStyle(.switch)
             .controlSize(.small)
             .disabled(!self.isEditable)
-            Text("Programs cannot change or delete a locked file.")
+            Text("A locked file cannot be changed by programs, in its tables or as text.")
               .font(.caption)
               .foregroundStyle(.secondary)
           }
+        }
+        if let entry = self.node.entry, entry.canHaveEncoding {
+          EncodingSelector(model: self.model, draft: self.draft, entry: entry,
+                           isEditable: self.isEditable, commands: self.commands)
+            .id(entry.name)
         }
         AssetDetails(model: self.model, node: self.node, select: self.select)
         Divider()
@@ -163,6 +169,95 @@ struct AssetInspector: View {
 }
 
 ///
+/// Chooses how a text file is read. The bytes of the file stay the same. It is empty if the file is
+/// not text.
+///
+private struct EncodingSelector: View {
+  let model: WorkbookModel
+  let draft: AssetDraft
+  let entry: AssetCatalog.Entry
+  let isEditable: Bool
+  let commands: AssetCommands
+
+  /// The encoding that the file seems to have
+  @State private var detected: TextEncoding? = nil
+
+  private struct Version: Hashable {
+    let size: Int?
+    let digest: String?
+  }
+
+  var body: some View {
+    let tables = self.model.modifiedTables(ofAssetsAt: self.entry.name)
+    VStack(alignment: .leading, spacing: 4) {
+      if self.detected != nil || self.entry.encoding != nil {
+        Picker("Encoding", selection: Binding { self.entry.encoding } set: { self.set($0) }) {
+          Text(self.detected.map { "Automatic (\($0.shortTitle))" } ?? "Automatic")
+            .tag(TextEncoding?.none)
+          Divider()
+          ForEach(TextEncoding.allCases, id: \.self) { encoding in
+            Text(verbatim: encoding.title)
+              .tag(Optional(encoding))
+          }
+        }
+        .controlSize(.small)
+        .disabled(!self.isEditable || !tables.isEmpty)
+        if let table = tables.first {
+          self.caption("""
+            The table \(self.model.fullName(ofTable: table)) has unsaved changes. Save or discard \
+            them to change the encoding.
+            """)
+        } else {
+          self.caption("""
+            How the text of the file is read and written. Choosing another encoding does not change \
+            the file.
+            """)
+        }
+        if let used = self.entry.encoding ?? self.detected, used != .utf8 {
+          Button("Convert to UTF-8") {
+            self.convert()
+          }
+          .controlSize(.small)
+          .disabled(!self.isEditable || self.entry.isLocked || !tables.isEmpty)
+          .help(self.entry.isLocked ? "Unlock the file to convert it" :
+                  "Write the file in UTF-8, which has all characters")
+        }
+      }
+    }
+    .task(id: Version(size: self.entry.size, digest: self.entry.digest)) {
+      let (name, assets) = (self.entry.name, self.model.assets)
+      let detected = await Task.detached {
+        (try? assets.data(ofAsset: name)).flatMap { TextEncoding.detect($0) }
+      }.value
+      if !Task.isCancelled {
+        self.detected = detected
+      }
+    }
+  }
+
+  private func caption(_ text: LocalizedStringKey) -> some View {
+    Text(text)
+      .font(.caption)
+      .foregroundStyle(.secondary)
+      .fixedSize(horizontal: false, vertical: true)
+  }
+
+  private func set(_ encoding: TextEncoding?) {
+    self.commands.attempt {
+      // This text was typed with the old encoding
+      try self.draft.commit(to: self.model)
+      try self.model.setEncoding(encoding, ofAsset: self.entry.name)
+    }
+  }
+
+  private func convert() {
+    self.commands.attempt {
+      try self.draft.convertToUTF8(self.entry, self.model)
+    }
+  }
+}
+
+///
 /// The preview of a file with Quick Look, which needs a copy of the asset
 ///
 private struct AssetPreview: View {
@@ -179,6 +274,7 @@ private struct AssetPreview: View {
     let name: String
     let size: Int?
     let digest: String?
+    let encoding: TextEncoding?
   }
 
   var body: some View {
@@ -190,10 +286,20 @@ private struct AssetPreview: View {
         ContentUnavailableView("No Preview", systemImage: "eye.slash")
       }
     }
-    .task(id: Version(name: self.entry.name, size: self.entry.size, digest: self.entry.digest)) {
+    .task(id: Version(name: self.entry.name, size: self.entry.size, digest: self.entry.digest,
+                      encoding: self.entry.encoding)) {
       let (entry, files, assets) = (self.entry, self.files, self.model.assets)
       let url = await Task.detached {
-        try? files.copy(of: entry) { try assets.data(ofAsset: entry.name) }
+        try? files.copy(of: entry) {
+          let data = try assets.data(ofAsset: entry.name)
+          // Quick Look would guess the encoding
+          guard entry.canHaveEncoding, !entry.declaresEncoding,
+                let (text, file) = try? data.convertedToUTF8(from: entry.encoding),
+                file != nil else {
+            return data
+          }
+          return Data([0xEF, 0xBB, 0xBF]) + text
+        }
       }.value
       if !Task.isCancelled {
         self.url = url

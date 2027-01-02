@@ -36,7 +36,9 @@ final class AssetCommands {
         let url = try result.get()
         let files = try await Task.detached { try ImportedFile.read([url]) }.value
         if let data = files.first?.data {
-          try model.replaceAsset(name, with: data)
+          model.tableDialogs.perform("Replace “\(name)”?", model.modifiedTables(ofAssetsAt: name)) {
+            try model.replaceAsset(name, with: data)
+          }
         }
       } catch {
         self.error = error.localizedDescription
@@ -52,13 +54,20 @@ final class AssetCommands {
   }
 
   func setLocked(_ isLocked: Bool, _ node: AssetNode, _ model: WorkbookModel) {
-    self.attempt {
+    let tables = isLocked ? model.modifiedTables(ofAssetsAt: node.path) : []
+    model.tableDialogs.perform("Lock “\(node.name)”?", tables) {
       try model.setAsset(node.path, isLocked: isLocked)
     }
   }
 
   /// Deletes something, or asks first if the workbook uses it.
   func delete(_ node: AssetNode, _ model: WorkbookModel) {
+    model.tableDialogs.perform("Delete “\(node.name)”?", model.modifiedTables(ofAssetsAt: node.path)) {
+      self.deleteUnmodified(node, model)
+    }
+  }
+
+  private func deleteUnmodified(_ node: AssetNode, _ model: WorkbookModel) {
     let uses = model.uses(ofAssets: model.workbook.assets.entries(at: node.path).map(\.name))
     if uses.isEmpty {
       self.remove(node, model)
@@ -73,7 +82,7 @@ final class AssetCommands {
     }
   }
 
-  private func attempt(_ action: () throws -> Void) {
+  func attempt(_ action: () throws -> Void) {
     do {
       try action()
     } catch {

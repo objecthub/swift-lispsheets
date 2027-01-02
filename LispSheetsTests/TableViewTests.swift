@@ -38,6 +38,7 @@ struct TableViewTests {
     let model = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
     if !file.isEmpty {
       try model.addAssets([ImportedFile(path: "sales.csv", data: Data(file.utf8))])
+      try model.setAsset("sales.csv", isLocked: false)
     }
     model.trust()
     model.undoManager = self.undoManager
@@ -160,6 +161,193 @@ struct TableViewTests {
       try model.changeColumns(ofTable: id, sheet: sheet) { $0[1].sourceName = "amount" }
     }
     #expect(try self.columns(model) == ["item: Pen Book", "price: 3 20"])
+  }
+
+  @Test func columnsOfTheSourceAreUsedOnce() async throws {
+    let model = try await self.makeModel(file: Self.file, TableDefinition(
+      name: "Sales", source: .csv(asset: "sales.csv")))
+    let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
+    #expect(throws: WorkbookModel.ModelError.self) {
+      try model.changeColumns(ofTable: id, sheet: sheet) { $0[1].sourceName = "item" }
+    }
+    #expect(throws: WorkbookModel.ModelError.self) {
+      try model.changeColumns(ofTable: id, sheet: sheet) {
+        $0.append(TableColumn("again", .automatic, sourceName: "note"))
+      }
+    }
+    #expect(self.table(model).columns.isEmpty)
+    // Two columns can change places
+    try await self.step(model) {
+      try model.changeColumns(ofTable: id, sheet: sheet) {
+        $0[0].sourceName = "note"
+        $0[2].sourceName = "item"
+      }
+    }
+    #expect(try self.columns(model) == ["item: a b", "amount: 3 20", "note: Pen Book"])
+    // A name of another column of the source does not change where the values come from
+    try await self.step(model) {
+      try model.changeColumns(ofTable: id, sheet: sheet) { $0.remove(at: 1) }
+      try model.renameColumn("item", to: "amount", ofTable: id, sheet: sheet)
+    }
+    #expect(try self.columns(model) == ["amount: a b", "note: Pen Book"])
+    #expect(throws: WorkbookModel.ModelError.self) {
+      try model.addTable(TableDefinition(name: "Other", columns: [
+        TableColumn("item", .automatic), TableColumn("x", .automatic, sourceName: "item")
+      ], source: .csv(asset: "sales.csv")), toSheet: sheet)
+    }
+  }
+
+  @Test func repeatedColumnsOfOlderDocumentsCanBeRepaired() async throws {
+    let model = try await self.makeModel(file: Self.file, TableDefinition(
+      name: "Sales", columns: [
+        TableColumn("item", .automatic), TableColumn("x", .automatic, sourceName: "item"),
+        TableColumn("y", .automatic, sourceName: "item")
+      ], source: .csv(asset: "sales.csv")))
+    let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
+    #expect(try self.columns(model) == ["item: Pen Book", "x: Pen Book", "y: Pen Book"])
+    try await self.step(model) {
+      try model.setType(.string, ofColumn: "item", table: id, sheet: sheet)
+      try model.changeColumns(ofTable: id, sheet: sheet) { $0[1].sourceName = "amount" }
+    }
+    #expect(throws: WorkbookModel.ModelError.self) {
+      try model.changeColumns(ofTable: id, sheet: sheet) { $0[2].sourceName = "amount" }
+    }
+    try await self.step(model) {
+      try model.changeColumns(ofTable: id, sheet: sheet) { $0[2].sourceName = "note" }
+    }
+    #expect(try self.columns(model) == ["item: Pen Book", "x: 3 20", "y: a b"])
+  }
+
+  // MARK: - Changes of the source
+
+  private func setSource(_ source: TableSource, _ draft: TableDraft, _ model: WorkbookModel) {
+    draft.table.source = source
+    draft.commit(to: model, sheet: model.workbook.sheets[0].id)
+  }
+
+  @Test func asksBeforeColumnsAreDiscarded() async throws {
+    var table = TableDefinition(name: "Sales", columns: [
+      TableColumn("units", .double, sourceName: "amount"), TableColumn("item", .automatic)
+    ], invariant: TableInvariant(columns: ["units"], predicate: "x => x > 0"),
+       tableInvariant: WholeTableInvariant(predicate: "t => unique-column-values(t, \"item\")"),
+       source: .csv(asset: "sales.csv"))
+    table.columnWidths = ["units": 200]
+    let model = try await self.makeModel(file: Self.file, table)
+    let sheet = model.workbook.sheets[0].id
+    let draft = TableDraft(table)
+    self.setSource(.csv(asset: "sales.csv", delimiter: ";"), draft, model)
+    let question = try #require(draft.question)
+    #expect(question.title == "Change the delimiter?")
+    #expect(question.missing == ["units", "item"])
+    #expect(question.disablesRowInvariant && question.disablesTableInvariant)
+    #expect(self.table(model) == table)
+    // Until the user has answered, nothing else gets into the document
+    draft.commit(to: model, sheet: sheet)
+    #expect(self.table(model) == table)
+    draft.answer(false, model, sheet: sheet)
+    #expect(draft.question == nil && draft.table == table && self.table(model) == table)
+    // The same with a delimiter that the user has typed
+    draft.otherDelimiter = "#"
+    draft.commit(to: model, sheet: sheet)
+    #expect(draft.question != nil)
+    draft.answer(false, model, sheet: sheet)
+    #expect(draft.otherDelimiter == nil && draft.table == table)
+
+    self.setSource(.csv(asset: "sales.csv", delimiter: ";"), draft, model)
+    try await self.step(model) { draft.answer(true, model, sheet: sheet) }
+    #expect(draft.question == nil && draft.error == nil)
+    #expect(self.table(model).columns.isEmpty && self.table(model).columnWidths.isEmpty)
+    #expect(self.table(model).invariant?.isOn == false)
+    #expect(self.table(model).invariant?.predicate == "x => x > 0")
+    #expect(self.table(model).tableInvariant?.isOn == false)
+    #expect(model.tableState(table.id).error == nil)
+    #expect(try self.content(model).columns.map(\.name) == ["item,amount,note"])
+    await self.undo(model)
+    #expect(self.table(model) == table)
+    #expect(try self.columns(model) == ["units: 3 20", "item: Pen Book"])
+  }
+
+  @Test func doesNotAskIfNothingIsLost() async throws {
+    // All columns exist with the right delimiter
+    let model = try await self.makeModel(file: Self.file, TableDefinition(
+      name: "Sales", columns: [TableColumn("item", .string)],
+      source: .csv(asset: "sales.csv", delimiter: ";")))
+    let sheet = model.workbook.sheets[0].id
+    #expect(model.tableState(self.table(model).id).error != nil)
+    let draft = TableDraft(self.table(model))
+    try await self.step(model) {
+      self.setSource(.csv(asset: "sales.csv"), draft, model)
+    }
+    #expect(draft.question == nil)
+    #expect(try self.columns(model) == ["item: Pen Book"])
+    // A table without columns of its own always has those of the source
+    try await self.step(model) {
+      var table = self.table(model)
+      table.columns = []
+      try model.setTable(table, ofSheet: sheet)
+    }
+    let other = TableDraft(self.table(model))
+    try await self.step(model) {
+      self.setSource(.csv(asset: "sales.csv", delimiter: ";"), other, model)
+    }
+    #expect(other.question == nil)
+    #expect(try self.content(model).columns.count == 1)
+  }
+
+  @Test func columnsStayWithoutNamesInTheFile() async throws {
+    let table = TableDefinition(name: "Sales", columns: [
+      TableColumn("note", .automatic), TableColumn("units", .string, sourceName: "amount")
+    ], source: .csv(asset: "sales.csv"))
+    let model = try await self.makeModel(file: Self.file, table)
+    let draft = TableDraft(table)
+    try await self.step(model) {
+      self.setSource(.csv(asset: "sales.csv", hasHeader: false), draft, model)
+    }
+    #expect(draft.question == nil && draft.table == self.table(model))
+    #expect(try self.columns(model) == ["note: note a b", "units: amount 3 20"])
+    try await self.step(model) {
+      self.setSource(.csv(asset: "sales.csv"), draft, model)
+    }
+    #expect(draft.question == nil && self.table(model) == table)
+    #expect(try self.columns(model) == ["note: a b", "units: 3 20"])
+  }
+
+  @Test func asksForOtherTablesOfDatabases() async throws {
+    let model = try await self.makeModel([:], TableDefinition(
+      name: "Sales", columns: [TableColumn("a", .automatic)],
+      source: .sqliteTable(asset: "d.sqlite", table: "one")))
+    model.undoManager = nil
+    try model.addAssets([ImportedFile(path: "d.sqlite", data: try TableReaderTests.database("""
+      CREATE TABLE one (a INTEGER, b TEXT); INSERT INTO one VALUES (1, 'x');
+      CREATE TABLE two (c INTEGER); INSERT INTO two VALUES (2);
+      """))])
+    await model.waitUntilIdle()
+    #expect(try self.columns(model) == ["a: 1"])
+    let draft = TableDraft(self.table(model))
+    self.setSource(.sqliteQuery(asset: "d.sqlite", query: "SELECT b, a FROM one"), draft, model)
+    #expect(draft.question == nil)
+    self.setSource(.sqliteQuery(asset: "d.sqlite", query: "SELECT c FROM two"), draft, model)
+    #expect(draft.question?.title == "Change the source?")
+    draft.answer(false, model, sheet: model.workbook.sheets[0].id)
+    self.setSource(.sqliteTable(asset: "d.sqlite", table: "two"), draft, model)
+    #expect(draft.question?.missing == ["a"])
+    draft.answer(true, model, sheet: model.workbook.sheets[0].id)
+    await model.waitUntilIdle()
+    #expect(try self.columns(model) == ["c: 2"])
+  }
+
+  @Test func columnsOfTheSourceReplaceMissingOnes() async throws {
+    let model = try await self.makeModel(file: Self.file, TableDefinition(
+      name: "Sales", columns: [TableColumn("item", .string), TableColumn("price", .double)],
+      invariant: TableInvariant(columns: ["item"], predicate: "x => true"),
+      source: .csv(asset: "sales.csv")))
+    let (id, sheet) = (self.table(model).id, model.workbook.sheets[0].id)
+    #expect(model.tableState(id).error != nil)
+    try await self.step(model) { try model.useSourceColumns(ofTable: id, sheet: sheet) }
+    #expect(try self.columns(model) == ["item: Pen Book", "amount: 3 20", "note: a b"])
+    #expect(self.table(model).invariant?.isOn == true)
+    await self.undo(model)
+    #expect(self.table(model).columns.count == 2)
   }
 
   // MARK: - Widths
@@ -385,10 +573,10 @@ struct TableViewTests {
   }
 
   @Test func otherSourcesTellWhyTheyCannotBeEdited() async throws {
-    let model = try await self.makeModel(file: Self.file, TableDefinition(
-      name: "Sales", source: .csv(asset: "sales.csv")))
+    let model = try await self.makeModel([:], TableDefinition(
+      name: "Sales", source: .program("make-eq-hashtable()", syntax: .cs)))
     let editor = self.editor(model)
-    #expect(editor.obstacle == "Tables from CSV files cannot be edited in this version.")
+    #expect(editor.obstacle != nil)
     #expect(throws: TableEditingError.self) { try editor.set([:]) }
   }
 
@@ -414,9 +602,10 @@ struct TableViewTests {
     #expect(grid.text == nil && grid.selection.active == CellPosition(column: 2, row: 0))
     // A cell with a formula cannot be opened
     grid.edit()
-    #expect(grid.text == nil && grid.message?.contains("C2") ?? false)
+    #expect(grid.text == nil && grid.message == nil && grid.triesToEdit)
+    #expect(grid.valueObstacle?.contains("C2") ?? false)
     grid.moveByTab(forward: true)
-    #expect(grid.selection.active == CellPosition(column: 0, row: 1) && grid.message == nil)
+    #expect(grid.selection.active == CellPosition(column: 0, row: 1) && !grid.triesToEdit)
     // What is not possible stays in the field
     grid.edit("=1")
     #expect(!grid.commit() && grid.text == "=1" && grid.message != nil)
@@ -535,9 +724,12 @@ struct TableViewTests {
   }
 
   @Test func menusKnowWhatIsPossible() async throws {
-    // Files cannot be edited
     let file = try await self.makeModel(
       file: "a,b\n1,2\n", TableDefinition(name: "Sales", source: .csv(asset: "sales.csv")))
+    try self.check(self.grid(file), copies: true, changes: true, pastes: true)
+    try await self.step(file) {
+      try file.setAsset("sales.csv", isLocked: true)
+    }
     try self.check(self.grid(file), copies: true, changes: false, pastes: false)
     let model = try await self.makeRegion(
       ["A1": "a", "B1": "b", "A2": "x", "B2": "=1 + 1"], "A1:B2")
@@ -568,7 +760,12 @@ struct TableViewTests {
       ["A1": "a", "A2": "1", "A3": "x", "A4": "3", "A5": "y"], "A1:A5",
       columns: [TableColumn("a", .integer)])
     let grid = self.grid(model)
-    grid.showInvalidRows(true)
+    grid.show(.invalid)
+    grid.select(GridSelection(CellPosition(column: 0, row: 0), .rows)
+      .extended(to: CellPosition(column: 0, row: 1)))
+    #expect(grid.rowDeletion.count == 2 && grid.rowDeletion.isEnabled)
+    grid.select(GridSelection(CellPosition(column: 0, row: 0)))
+    #expect(grid.rowDeletion.count == 1)
     #expect(grid.recordCount == 2 && grid.row(at: 1) == 3 && !grid.hasNewRow)
     grid.edit("2")
     try await self.step(model) { _ = grid.commit() }

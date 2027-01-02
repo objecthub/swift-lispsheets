@@ -146,6 +146,12 @@ nonisolated struct TableColumn: Hashable, Sendable {
     }
   }
 
+  /// Returns the columns of the source that several columns use, and how many.
+  static func repeatedSources(_ columns: [TableColumn], hasNames: Bool) -> [String: Int] {
+    let names = TableColumn.withSourceNames(columns, hasNames: hasNames).compactMap(\.sourceName)
+    return Dictionary(names.map { ($0, 1) }, uniquingKeysWith: +).filter { $0.value > 1 }
+  }
+
   /// Returns columns without the source names that are not needed.
   static func withoutSourceNames(_ columns: [TableColumn], hasNames: Bool) -> [TableColumn] {
     return columns.enumerated().map { position, column in

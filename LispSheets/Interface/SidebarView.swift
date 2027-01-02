@@ -835,7 +835,7 @@ private struct TableStatus: View {
   let table: TableID
 
   var body: some View {
-    let state = self.model.tableState(self.table)
+    let state = self.model.shownState(ofTable: self.table)
     if let error = state.failure {
       Image(systemName: "exclamationmark.triangle.fill")
         .font(.caption)

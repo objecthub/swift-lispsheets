@@ -19,12 +19,28 @@ final class TableGridState {
   /// Counts the visible rows from 0, and the columns of the table
   var selection = GridSelection(CellPosition(column: 0, row: 0))
 
-  /// The rows that the user wants to see; nil for all. Rows that become valid stay until the user
-  /// changes the filter, so that they do not disappear during an edit.
+  enum VisibleRows: Hashable {
+    case all
+    case valid
+    case invalid
+  }
+
+  /// Which rows the user wants to see
+  private(set) var visibleRows = VisibleRows.all
+
+  /// These rows; nil for all. Edited rows stay until the user chooses the rows again, so that they do
+  /// not disappear during an edit.
   private(set) var filter: [Int]? = nil
+
+  /// The number of rows of the table for which `filter` was made
+  @ObservationIgnored private var filteredCount = 0
 
   /// Why the last action was not possible
   var message: String? = nil
+
+  /// Has the user tried to change a value that cannot be changed? The reason is then shown before all
+  /// other messages.
+  private(set) var triesToEdit = false
 
   /// What the user is typing into the active cell; nil if there is no text field
   private(set) var text: String? = nil
@@ -54,12 +70,13 @@ final class TableGridState {
   }
 
   var content: TableContent? {
-    return self.model.tableState(self.tableID).content
+    return self.model.shownContent(ofTable: self.tableID)
   }
 
   var editor: any TableRowEditor {
     guard self.isEditable, let table = self.table else {
-      return ReadOnlyTable(reason: String(localized: "The workbook cannot be edited now."))
+      return ReadOnlyTable(reason: String(localized: "The workbook cannot be edited now."),
+                           isTemporary: true)
     }
     return self.model.rowEditor(of: table, ofSheet: self.sheetID)
   }
@@ -85,16 +102,52 @@ final class TableGridState {
     return self.filter.map { $0.indices.contains(line) ? $0[line] : Int.max } ?? line
   }
 
-  func showInvalidRows(_ isOn: Bool) {
-    self.endTyping()
-    self.filter = isOn ? self.content?.invalidRows : nil
+  func show(_ rows: VisibleRows) {
+    guard self.commit() else {
+      return
+    }
+    self.visibleRows = rows
+    self.updateFilter()
     self.select(GridSelection(CellPosition(column: self.selection.active.column, row: 0)))
+  }
+
+  /// Are there rows that the filter shows? Always true without a filter.
+  func hasVisibleRows(_ content: TableContent) -> Bool {
+    switch self.visibleRows {
+      case .all:
+        return true
+      case .valid:
+        return content.valid.contains(true)
+      case .invalid:
+        return content.valid.contains(false)
+    }
+  }
+
+  private func updateFilter() {
+    let valid = self.content?.valid ?? []
+    self.filteredCount = valid.count
+    switch self.visibleRows {
+      case .all:
+        self.filter = nil
+      case .valid:
+        self.filter = valid.indices.filter { valid[$0] }
+      case .invalid:
+        self.filter = valid.indices.filter { !valid[$0] }
+    }
   }
 
   /// Has to be called after the table was loaded, since it can have fewer rows or columns.
   func update() {
-    if let filter = self.filter, let content = self.content {
-      self.filter = filter.filter { $0 < content.rowCount }
+    if let content = self.content, self.text == nil, !self.hasVisibleRows(content) {
+      // The last of these rows was changed
+      let pos = self.selection.active
+      let row = self.filter?.indices.contains(pos.row) ?? false ? self.row(at: pos.row) : 0
+      self.visibleRows = .all
+      self.updateFilter()
+      self.selection = GridSelection(CellPosition(column: pos.column, row: row))
+    }
+    if self.filter != nil, let content = self.content, content.rowCount != self.filteredCount {
+      self.updateFilter()
     }
     let selection = self.clamped(self.selection)
     if selection != self.selection {
@@ -131,6 +184,7 @@ final class TableGridState {
   func select(_ selection: GridSelection) {
     self.selection = self.clamped(selection)
     self.message = nil
+    self.triesToEdit = false
   }
 
   func move(_ columns: Int, _ rows: Int, extends: Bool = false) {
@@ -171,8 +225,8 @@ final class TableGridState {
 
   // MARK: - Typing
 
-  /// Opens the text field for the active value, or shows why it cannot be changed. `text` replaces
-  /// the value.
+  /// Opens the text field for the active value. If it cannot be changed, nothing happens, and the
+  /// reason is visible in the status bar. `text` replaces the value.
   func edit(_ text: String? = nil) {
     guard let content = self.content, self.selection.active.row < self.lineCount,
           content.columns.indices.contains(self.selection.active.column) else {
@@ -181,8 +235,8 @@ final class TableGridState {
     let active = self.selection.active
     let pos = self.position(active)
     let editor = self.editor
-    if let obstacle = editor.obstacle(at: pos) {
-      self.message = obstacle
+    guard editor.obstacle(at: pos) == nil else {
+      self.triesToEdit = true
       return
     }
     self.selection = GridSelection(active)
@@ -198,6 +252,14 @@ final class TableGridState {
     self.input.place = .cell
     self.input.isFormulaActive = true
     self.text = value
+  }
+
+  /// Why the only selected value cannot be changed, although others of the table can
+  var valueObstacle: String? {
+    guard self.selection.isSingleCell, self.selection.active.row < self.lineCount else {
+      return nil
+    }
+    return self.editor.obstacle(at: self.position(self.selection.active))
   }
 
   private var target: CellInput.Target {
@@ -280,15 +342,27 @@ final class TableGridState {
     guard self.commit() else {
       return
     }
-    if self.filter != nil {
-      self.showInvalidRows(false)
-    }
-    if let obstacle = self.editor.additionObstacle {
-      self.message = obstacle
+    guard self.editor.additionObstacle == nil else {
+      self.triesToEdit = true
       return
+    }
+    if self.filter != nil {
+      self.show(.all)
     }
     self.select(GridSelection(CellPosition(column: 0, row: self.recordCount)))
     self.edit()
+  }
+
+  /// Deletes the rows that the selection touches, for menus
+  var rowDeletion: RowDeletion {
+    // Not with `selectedRows`, which is slow for the whole table
+    let lines = self.selectedLines
+    let count = max(0, min(lines.upperBound + 1, self.recordCount) - lines.lowerBound)
+    return RowDeletion(count: count, isEnabled: count > 0 && self.editor.obstacle == nil) {
+      Task {
+        await self.deleteRows()
+      }
+    }
   }
 
   func deleteRows() async {
@@ -303,6 +377,7 @@ final class TableGridState {
       self.filter = self.filter?.filter { !rows.contains($0) }.map { row in
         row - rows.count { $0 < row }
       }
+      self.filteredCount = self.content?.rowCount ?? 0
       self.select(GridSelection(CellPosition(column: self.selection.active.column, row: line),
                                 self.selection.kind))
     } catch {
@@ -327,6 +402,10 @@ final class TableGridState {
           case .boolean(let isOn) = content.values[pos.column][self.row(at: pos.row)] else {
       return
     }
+    guard self.editor.obstacle(at: self.position(pos)) == nil else {
+      self.triesToEdit = true
+      return
+    }
     self.attempt {
       try self.editor.set([self.position(pos): .value(CellValue(!isOn))])
     }
@@ -343,7 +422,8 @@ final class TableGridState {
     guard let content = self.content, content.columns.indices.contains(active.column),
           content.columns[active.column].type == .boolean, active.row < self.recordCount,
           case .missing = content.original(row: self.row(at: active.row),
-                                           column: active.column) else {
+                                           column: active.column),
+          self.editor.obstacle(at: self.position(active)) == nil else {
       return false
     }
     self.attempt {
@@ -363,7 +443,8 @@ final class TableGridState {
     // A single value can be a formula. If there are more, the editor says what is not possible.
     let isEditable = self.selection.isSingleCell ?
       editor.obstacle(at: self.position(self.selection.active)) == nil : editor.obstacle == nil
-    return CellCommands(isEditable: isEditable, hasContent: self.hasSelectedRows) {
+    return CellCommands(isEditable: isEditable, hasContent: self.hasSelectedRows,
+                        rowDeletion: self.rowDeletion) {
       self.perform($0)
     }
   }

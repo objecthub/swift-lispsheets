@@ -180,6 +180,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     }
   }
 
+  /// The keys of the locked assets for which the console has a message
+  private var reportedCopies: Set<String> = []
+
   /// Returns the live file of an asset, which programs share and change directly (see
   /// `LiveAssets`). If the asset is locked, it is a copy that is only for reading.
   func liveFile(ofAsset name: String) throws -> URL {
@@ -187,7 +190,13 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
       throw RuntimeError.custom("error", "only initializers, and programs that can change the " +
                                   "workbook, can use live files of assets", [])
     }
-    guard !(self.assetCatalog[name]?.isLocked ?? false) else {
+    if let entry = self.assetCatalog[name], entry.isLocked {
+      if self.reportedCopies.insert(AssetCatalog.key(name)).inserted {
+        // Otherwise, the user would only see that the program cannot write
+        self.engine.console.startLine()
+        self.engine.console.print("The asset “\(entry.name)” is locked, so live-asset-path returns a " +
+          "copy that is only for reading. Unlock the asset to let programs change it.\n")
+      }
       return try self.copy(ofAsset: name)
     }
     guard !(self.writingRun?.hasChanged(asset: name) ?? false) else {
@@ -409,11 +418,13 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     guard let syntax = EngineWorkbook.syntax(ofAsset: name) else {
       throw RuntimeError.custom("error", "the workbook has no program $0", [.makeString(name)])
     }
-    guard let source = String(validating: try self.data(ofAsset: name), as: UTF8.self) else {
-      throw RuntimeError.custom("error", "the asset $0 is not UTF-8 encoded",
+    // The editor shows and writes the program with the same encoding
+    guard let file = TextFile(try self.data(ofAsset: name),
+                              self.currentAssetCatalog[name]?.encoding) else {
+      throw RuntimeError.custom("error", "the asset $0 is not text in its encoding",
                                 [.makeString(name)])
     }
-    return (source, syntax)
+    return (file.text, syntax)
   }
 
   /// Returns the syntax of an asset that contains a program, or nil for other assets.
@@ -703,6 +714,9 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
               next.add(tables: [table.definition.name], of: sheet)
             }
           }
+          if table.isDraftAffected(by: changes) {
+            table.discardDraftChecks()
+          }
         }
       }
       // Nothing depends on them
@@ -746,8 +760,12 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
     return self.invalidate(changes, sparing: table)
   }
 
-  /// Discards the results of table invariants that the user has asked for.
+  /// Discards the results of table invariants that the user has asked for, and those of invariants
+  /// for rows that are not saved.
   private func discardChecks(where condition: (EngineTable) -> Bool) {
+    for table in self.sheets.flatMap(\.tables) where condition(table) {
+      table.discardDraftChecks()
+    }
     var changes = EngineChanges()
     for sheet in self.sheets {
       for table in sheet.tables where condition(table) && table.discardCheck() {
@@ -759,13 +777,18 @@ nonisolated final class EngineWorkbook: @unchecked Sendable {
 
   /// Has to be called when the data of assets has changed. `names` are their keys (see
   /// `AssetCatalog.key`).
-  func assetsChanged(_ names: Set<String>) {
+  func assetsChanged(_ names: Set<String>, refreshing refreshed: Set<String> = []) {
     let isAffected = { (table: EngineTable) in
       table.definition.source.asset.map { names.contains(AssetCatalog.key($0)) } ?? false
     }
     if self.refreshesTables {
       self.invalidateTables(where: isAffected)
     } else {
+      if !refreshed.isEmpty {
+        self.invalidateTables { table in
+          table.definition.source.asset.map { refreshed.contains(AssetCatalog.key($0)) } ?? false
+        }
+      }
       for table in self.sheets.flatMap(\.tables) where isAffected(table) && !table.isPending {
         table.markOutdated()
       }

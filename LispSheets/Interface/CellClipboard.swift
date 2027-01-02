@@ -319,6 +319,9 @@ struct ClipboardCommands: Commands {
       }
       .disabled(!(self.cellCommands?.isEditable ?? false))
       self.button("Delete", .clear, ClipboardCommands.deleteText)
+      if self.cellCommands == nil, let deletion = self.tableCommands?.rowDeletion {
+        DeleteRowsButton(deletion: deletion)
+      }
       self.button("Select All", .selectAll, ClipboardCommands.selectAllText)
         .keyboardShortcut("a")
       Divider()
@@ -400,6 +403,26 @@ struct InsertCommands: Commands {
 #endif
 
 ///
+/// Deleting the selected rows of a table
+///
+struct RowDeletion {
+  let count: Int
+  let isEnabled: Bool
+  let perform: () -> Void
+}
+
+struct DeleteRowsButton: View {
+  let deletion: RowDeletion
+
+  var body: some View {
+    Button(self.deletion.count > 1 ? "Delete \(self.deletion.count) Rows" : "Delete Row") {
+      self.deletion.perform()
+    }
+    .disabled(!self.deletion.isEnabled)
+  }
+}
+
+///
 /// What the menus can do with the selected cells of a sheet, or with the selected values of a table
 ///
 struct CellCommands {
@@ -407,6 +430,8 @@ struct CellCommands {
   let isEditable: Bool
   /// Is there something to copy?
   var hasContent = true
+  /// Deletes the selected rows; nil in a sheet, which has other commands for this
+  var rowDeletion: RowDeletion? = nil
   let perform: (CellAction) -> Void
 
   func allows(_ action: CellAction) -> Bool {

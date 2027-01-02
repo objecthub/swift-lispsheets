@@ -126,7 +126,7 @@ final class WorkbookDocument: Document {
     }
     model.saveLiveAssets()
     model.rememberTrust()
-    var snapshot = WorkbookSnapshot(workbook: model.workbook, newAssets: model.newAssets)
+    var snapshot = WorkbookSnapshot(workbook: model.savedWorkbook, newAssets: model.newAssets)
     for sheet in model.workbook.sheets {
       let results = model.results(ofSheet: sheet.id)
       snapshot.results[sheet.id] = results.cells.isEmpty ? nil : results

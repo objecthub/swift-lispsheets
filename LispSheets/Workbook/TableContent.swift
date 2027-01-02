@@ -29,6 +29,12 @@ nonisolated struct TableContent: Hashable, Sendable {
   /// Is a row valid? Without invariants, it is if all its values fit the types.
   private(set) var valid: [Bool]
 
+  /// The rows that are only not valid because of the row invariant
+  private(set) var failures: [Int] = []
+
+  /// The rows that are only not valid because of the table invariant
+  private(set) var violations: [Int] = []
+
   var rowCount: Int {
     return self.valid.count
   }
@@ -70,8 +76,9 @@ nonisolated struct TableContent: Hashable, Sendable {
       }
       let index = try source.columns.index(of: column, position: position,
                                            isEmpty: source.rows.isEmpty)
+      var converted: [TableValue]? = nil
       if column.type == .automatic {
-        column.type = index.map { source.type(ofColumn: $0) } ?? .string
+        (column.type, converted) = index.map { source.typedColumn($0) } ?? (.string, nil)
       }
       resolved.append(column)
       sourceColumns.append(index)
@@ -79,7 +86,7 @@ nonisolated struct TableContent: Hashable, Sendable {
         values.append(Array(repeating: .missing, count: source.rows.count))
         continue
       }
-      values.append(source.rows.indices.map { row in
+      values.append(converted ?? source.rows.indices.map { row in
         if let value = source.rows[row][index].converted(to: column.type, from: source.format) {
           return value
         }
@@ -110,14 +117,17 @@ nonisolated struct TableContent: Hashable, Sendable {
 
   /// Shows an edit of the user until the table is loaded again. `value` is what the source
   /// contains then. A new row follows after the last one.
-  mutating func set(_ value: TableValue, row: Int, column: Int) {
+  mutating func set(_ value: TableValue,
+                    row: Int,
+                    column: Int,
+                    from format: TableRows.Format = .typed) {
     while row >= self.rowCount {
       for index in self.values.indices {
         self.values[index].append(.missing)
       }
       self.valid.append(true)
     }
-    let converted = value.converted(to: self.columns[column].type, from: .typed)
+    let converted = value.converted(to: self.columns[column].type, from: format)
     self.values[column][row] = converted ?? .missing
     self.misfits[column]?[row] = nil
     if converted == nil {
@@ -128,12 +138,58 @@ nonisolated struct TableContent: Hashable, Sendable {
     }
   }
 
+  /// Adds empty rows at the end.
+  mutating func addRows(_ count: Int) {
+    guard count > 0 else {
+      return
+    }
+    for index in self.values.indices {
+      self.values[index].append(contentsOf: repeatElement(.missing, count: count))
+    }
+    self.valid.append(contentsOf: repeatElement(true, count: count))
+  }
+
+  /// Replaces a value by one of another version of the same table.
+  mutating func copy(from other: TableContent, row: Int, to newRow: Int, column: Int) {
+    self.values[column][newRow] = other.values[column][row]
+    if let misfit = other.misfits[column]?[row] {
+      self.misfits[column, default: [:]][newRow] = misfit
+    } else if self.misfits[column]?.removeValue(forKey: newRow) != nil,
+              self.misfits[column]?.isEmpty ?? false {
+      self.misfits[column] = nil
+    }
+  }
+
+  mutating func setValid(_ isValid: Bool, row: Int) {
+    self.valid[row] = isValid
+  }
+
+  /// Returns a table with only the given rows. All of them are valid.
+  func selecting(_ rows: [Int]) -> TableContent {
+    var result = self
+    result.values = self.values.map { values in rows.map { values[$0] } }
+    result.valid = Array(repeating: true, count: rows.count)
+    result.failures = []
+    result.violations = []
+    result.misfits = [:]
+    for (column, values) in self.misfits {
+      for (index, row) in rows.enumerated() {
+        if let value = values[row] {
+          result.misfits[column, default: [:]][index] = value
+        }
+      }
+    }
+    return result
+  }
+
   /// Shows that the user has deleted rows until the table is loaded again.
   mutating func remove(_ rows: Set<Int>) {
     let kept = self.valid.indices.filter { !rows.contains($0) }
     let positions = Dictionary(uniqueKeysWithValues: kept.enumerated().map { ($1, $0) })
     self.values = self.values.map { values in kept.map { values[$0] } }
     self.valid = kept.map { self.valid[$0] }
+    self.failures = self.failures.compactMap { positions[$0] }
+    self.violations = self.violations.compactMap { positions[$0] }
     self.misfits = self.misfits.compactMapValues { values in
       let moved = Dictionary(uniqueKeysWithValues: values.compactMap { row, value in
         positions[row].map { ($0, value) }
@@ -149,18 +205,38 @@ nonisolated struct TableContent: Hashable, Sendable {
     }
   }
 
+  /// Notes that the rows are in the data of the given version after an edit of the user.
+  mutating func setVersion(_ version: String) {
+    self.origins = .records(version: version)
+  }
+
   // MARK: - Validity
 
   /// Marks the rows as not valid for which `satisfied` is false.
   mutating func restrict(to satisfied: [Bool]) {
-    self.valid = zip(self.valid, satisfied).map { $0 && $1 }
+    for (row, isSatisfied) in satisfied.enumerated() where !isSatisfied && self.valid[row] {
+      self.valid[row] = false
+      self.failures.append(row)
+    }
   }
 
-  /// Marks the given rows as not valid.
+  /// Marks the given rows as not valid, since they violate the table invariant.
   mutating func invalidate(_ rows: [Int]) {
-    for row in rows {
+    for row in rows where self.valid[row] {
       self.valid[row] = false
+      self.violations.append(row)
     }
+  }
+
+  /// The table without the results of its invariants
+  var withoutInvariants: TableContent {
+    var result = self
+    for row in self.failures + self.violations {
+      result.valid[row] = true
+    }
+    result.failures = []
+    result.violations = []
+    return result
   }
 }
 
@@ -199,7 +275,9 @@ nonisolated enum TableOrigins: Hashable, Sendable {
   case none
   /// The cells from which the rows were read, with the row with the names of the columns
   case cells(CellArea, hasNames: Bool)
-  case records
+  /// The records of a file. `version` is the digest of the data from which they were read, since the
+  /// place of a record is only valid for the same data.
+  case records(version: String)
   /// Each row of a database has a key
   case keys([[TableValue]], names: [String])
 
@@ -328,7 +406,7 @@ nonisolated struct TableRows: Hashable, Sendable {
 
   /// Creates rows from objects or mappings. The columns are in the order in which their names
   /// appear first.
-  init(objects: [[(key: String, value: TableValue)]], format: Format) {
+  init(objects: [[(key: String, value: TableValue)]], format: Format, version: String = "") {
     var positions: [String: Int] = [:]
     var names: [String] = []
     for object in objects {
@@ -347,7 +425,7 @@ nonisolated struct TableRows: Hashable, Sendable {
       return row
     }, format: format)
     self.columns.hasOptionalNames = true
-    self.origins = .records
+    self.origins = .records(version: version)
   }
 
   /// The columns of the source, except for empty ones without a name and for a column `valid?`,
@@ -358,22 +436,46 @@ nonisolated struct TableRows: Hashable, Sendable {
     }
   }
 
-  fileprivate func type(ofColumn index: Int) -> ColumnType {
-    return self.types?[index] ?? self.inferredType(ofColumn: index)
-  }
-
-  private func inferredType(ofColumn index: Int) -> ColumnType {
-    let values = self.rows.lazy.map { $0[index] }.filter { $0 != .missing }
+  /// Returns the type of a column. If this needs the values in this type, and all of them fit, they
+  /// are also returned, since the conversion takes most of the time.
+  fileprivate func typedColumn(_ index: Int) -> (ColumnType, [TableValue]?) {
+    if let type = self.types?[index] {
+      return (type, nil)
+    }
+    let all = self.rows.map { $0[index] }
+    let values = all.lazy.filter { $0 != .missing }
     if self.format != .typed, values.allSatisfy({ $0.string != nil }) {
-      guard !values.isEmpty else {
-        return .string
+      guard !values.isEmpty, !values.contains(where: { $0.hasLeadingZero }) else {
+        return (.string, all)
       }
       let candidates: [ColumnType] =
         self.format == .text ? [.integer, .double, .boolean, .date] : [.date]
-      return candidates.first { type in
-        values.allSatisfy { !$0.hasLeadingZero && $0.converted(to: type, from: self.format) != nil }
-      } ?? .string
+      for type in candidates {
+        if let converted = self.converted(all, to: type) {
+          return (type, converted)
+        }
+      }
+      return (.string, all)
     }
+    return (self.mostFrequentType(of: values), nil)
+  }
+
+  /// Returns nil if one of the values does not fit.
+  private func converted(_ values: [TableValue], to type: ColumnType) -> [TableValue]? {
+    var result: [TableValue] = []
+    for value in values {
+      guard let new = value.converted(to: type, from: self.format) else {
+        return nil
+      }
+      if result.isEmpty {
+        result.reserveCapacity(values.count)
+      }
+      result.append(new)
+    }
+    return result
+  }
+
+  private func mostFrequentType(of values: some Sequence<TableValue>) -> ColumnType {
     // The type of most values, so that the others are marked
     var counts: [ColumnType: Int] = [:]
     for value in values {

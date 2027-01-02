@@ -23,6 +23,7 @@ struct AssetTests {
     return ImportedFile(path: path, data: Data(text.utf8))
   }
 
+  /// The files are not locked, so that programs can change them.
   private func makeModel(_ cells: [String: String] = [:],
                          initializer: String = "",
                          files: [ImportedFile] = []) async throws -> WorkbookModel {
@@ -36,7 +37,9 @@ struct AssetTests {
     workbook.sheets = [sheet]
     let defaults = try #require(UserDefaults(suiteName: "test." + UUID().uuidString))
     let model = WorkbookModel(workbook, codeTrust: CodeTrust(defaults: defaults))
-    try model.addAssets(files)
+    for name in try model.addAssets(files) where model.workbook.assets[name] != nil {
+      try model.setAsset(name, isLocked: false)
+    }
     model.undoManager = self.undoManager
     await model.waitUntilIdle()
     return model
@@ -360,6 +363,18 @@ struct AssetTests {
     #expect(model.commandError == nil)
     #expect(try self.input("A1", model) == "abc")
     #expect(try model.assets.data(ofAsset: "a.txt") == Data("abc".utf8))
+  }
+
+  @Test func consoleNamesLockedLiveFiles() async throws {
+    let model = try await self.makeModel(initializer: self.command("""
+      (live-asset-path "a.txt") (live-asset-path "A.txt") (write-string "end")
+      """), files: [self.file("a.txt")])
+    try model.setAsset("a.txt", isLocked: true)
+    try await self.runCommand(model)
+    #expect(model.commandError == nil)
+    let output = model.console.output
+    #expect(output.components(separatedBy: "Unlock the asset").count == 2)
+    #expect(output.hasSuffix("end"))
   }
 
   // MARK: - Writing

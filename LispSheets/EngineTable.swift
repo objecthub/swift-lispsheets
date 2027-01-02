@@ -40,7 +40,7 @@ nonisolated final class EngineTable {
   fileprivate(set) var dependencies: [CSDependency] = []
 
   /// The error of the row invariant, if it has failed for a row
-  fileprivate(set) var invariantError: String? = nil
+  fileprivate(set) var invariantFailure: InvariantFailure? = nil
 
   /// What the table invariant has returned; nil if there is none, or if it was not checked
   fileprivate(set) var invariantResult: TableInvariantResult? = nil
@@ -54,6 +54,12 @@ nonisolated final class EngineTable {
 
   /// Has the user asked for the table invariant before?
   private(set) var hasBeenChecked = false
+
+  /// What the invariants have read when they were checked for rows that are not saved
+  private var draftDependencies: Set<CSDependency> = []
+
+  /// Changes when something has changed that these checks have read, so that they are repeated
+  private(set) var draftVersion = UUID()
 
   /// How often the table was loaded
   fileprivate(set) var loadCount = 0
@@ -95,7 +101,7 @@ nonisolated final class EngineTable {
     self.state = .pending
     self.sourceColumns = nil
     self.dependencies = []
-    self.invariantError = nil
+    self.invariantFailure = nil
     self.invariantResult = nil
     self.unchecked = nil
     self.checkDependencies = []
@@ -139,6 +145,23 @@ nonisolated final class EngineTable {
     return self.checkDependencies.contains { changes.affect($0) }
   }
 
+  // MARK: - Checks of rows that are not saved
+
+  fileprivate func addDraftDependencies(_ dependencies: [CSDependency]) {
+    self.draftDependencies.formUnion(dependencies)
+  }
+
+  /// Did something change that the invariants have read for rows that are not saved?
+  func isDraftAffected(by changes: EngineChanges) -> Bool {
+    return self.draftDependencies.contains { changes.affect($0) }
+  }
+
+  func discardDraftChecks() {
+    self.draftDependencies = []
+    self.draftVersion = UUID()
+    self.hasChanged = true
+  }
+
   func markOutdated() {
     self.isOutdated = true
     self.hasChanged = true
@@ -164,16 +187,18 @@ nonisolated final class EngineTable {
 
   private func interfaceState(previous: TableState?) -> TableState {
     var state = TableState(sourceColumns: self.sourceColumns,
-                           invariantError: self.invariantError,
+                           invariantFailure: self.invariantFailure,
                            invariantResult: self.invariantResult,
                            hasBeenChecked: self.hasBeenChecked,
                            isUnchecked: self.isUnchecked,
-                           isOutdated: self.isOutdated)
+                           isOutdated: self.isOutdated,
+                           draftVersion: self.draftVersion)
     switch self.state {
       case .pending, .loading:
         // The old rows are shown until the new ones are known
         state = previous ?? state
         state.isPending = true
+        state.draftVersion = self.draftVersion
       case .loaded(let content, _):
         state.content = content
       case .failed(let error):
@@ -181,6 +206,15 @@ nonisolated final class EngineTable {
     }
     return state
   }
+}
+
+///
+/// The first error of a row invariant
+///
+nonisolated struct InvariantFailure: Hashable, Sendable {
+  /// The position among the checked rows; nil if the invariant is no procedure
+  let row: Int?
+  let message: String
 }
 
 ///
@@ -208,7 +242,7 @@ nonisolated struct TableState: Hashable, Sendable {
   var error: String? = nil
 
   /// The first error of the row invariant
-  var invariantError: String? = nil
+  var invariantFailure: InvariantFailure? = nil
 
   /// What the table invariant has returned; nil if there is none, or if it was not checked
   var invariantResult: TableInvariantResult? = nil
@@ -224,6 +258,17 @@ nonisolated struct TableState: Hashable, Sendable {
 
   /// Does the table need to be loaded?
   var isPending = false
+
+  /// See `EngineTable.draftVersion`
+  var draftVersion: UUID? = nil
+
+  /// The first error of the row invariant with its row
+  var invariantError: String? {
+    return self.invariantFailure.map { failure in
+      failure.row.map { String(localized: "\(failure.message) (row \(String($0)))") } ??
+        failure.message
+    }
+  }
 
   /// Why the table invariant could not be checked
   var tableInvariantError: String? {
@@ -411,7 +456,7 @@ nonisolated final class TableLoader {
       var content = try TableContent(rows, columns: table.definition.columns)
       if runsCode {
         if let invariant = table.definition.activeInvariant {
-          table.invariantError = try self.check(invariant, of: table, &content, &dependencies, job)
+          table.invariantFailure = try self.check(invariant, of: table, &content, &dependencies, job)
         }
         if let invariant = table.definition.automaticTableInvariant {
           let result = try self.check(invariant, of: table, content, &dependencies, job)
@@ -502,12 +547,13 @@ nonisolated final class TableLoader {
     let isCancelled = { job?.isCancelled ?? false }
     switch source {
       case .csv(let asset, let delimiter, let hasHeader):
-        return try TableReader.csv(try self.data(asset), delimiter: delimiter,
-                                   hasHeader: hasHeader)
+        return try self.rows(ofText: asset) {
+          try TableReader.csv($0, delimiter: delimiter, hasHeader: hasHeader)
+        }
       case .json(let asset):
-        return try TableReader.json(try self.data(asset))
+        return try self.rows(ofText: asset) { try TableReader.json($0) }
       case .yaml(let asset):
-        return try TableReader.yaml(try self.data(asset))
+        return try self.rows(ofText: asset) { try TableReader.yaml($0) }
       case .sqliteTable(let asset, let name):
         return try self.database(asset, isCancelled).rows(ofTable: name)
       case .sqliteQuery(let asset, let query, let parameters):
@@ -522,6 +568,18 @@ nonisolated final class TableLoader {
       case .other:
         throw TableError("The source of this table needs a newer version of LispSheets.")
     }
+  }
+
+  /// Reads the rows of a text file. `read` gets its text in UTF-8.
+  private func rows(ofText asset: String, _ read: (Data) throws -> TableRows) throws -> TableRows {
+    let data = try self.data(asset)
+    let encoding = self.workbook.currentAssetCatalog[asset]?.encoding
+    let (converted, file) = try data.convertedToUTF8(from: encoding)
+    var rows = try read(converted)
+    if file != nil, case .records = rows.origins {
+      rows.origins = .records(version: WorkbookAssets.digest(of: data))
+    }
+    return rows
   }
 
   private func database(_ asset: String,
@@ -578,20 +636,65 @@ nonisolated final class TableLoader {
     return TableRows(frame.frame)
   }
 
-  /// Marks the rows as not valid that do not satisfy the invariant. Returns the first error,
-  /// with its row, counted from 0 as in formulas.
+  /// Checks the row invariant for rows with unsaved changes, and then the table invariant for the
+  /// whole table. An invariant that is checked on request is left out unless `isRequested` is true.
+  /// If `job` is cancelled, some results are missing.
+  func check(_ draft: inout ModifiedTable,
+             of table: EngineTable,
+             isRequested: Bool,
+             _ job: EvaluationJob?) {
+    var dependencies: [CSDependency] = []
+    defer {
+      table.addDraftDependencies(dependencies)
+    }
+    let (rows, unchecked) = draft.unchecked
+    if let invariant = draft.table.activeInvariant, !rows.isEmpty {
+      var content = unchecked
+      do {
+        let failure = try self.check(invariant, of: table, &content, &dependencies, job)
+        draft.setChecks(content.valid, failure, of: rows)
+      } catch is CancellationError {
+        return
+      } catch {
+        draft.setChecks(Array(repeating: false, count: rows.count),
+                        InvariantFailure(row: nil, message: error.localizedDescription), of: rows)
+      }
+    }
+    if let invariant = isRequested ? draft.table.activeTableInvariant :
+                                     draft.table.automaticTableInvariant, !draft.isTableChecked {
+      do {
+        draft.setTableResult(try self.check(invariant, of: table, draft.contentForTableInvariant,
+                                            &dependencies, job))
+      } catch is CancellationError {
+        return
+      } catch {
+        draft.setTableResult(.failed(error.localizedDescription))
+      }
+    }
+  }
+
+  /// Marks the rows as not valid that do not satisfy the invariant. Returns the first error with its
+  /// row, counted from 0 as in formulas; the row is nil if the invariant is no procedure. Rows are left
+  /// out if the invariant needs a value that does not fit its type: they are not valid anyway, and an
+  /// error about the missing value would not help.
   private func check(_ invariant: TableInvariant,
                      of table: EngineTable,
                      _ content: inout TableContent,
                      _ dependencies: inout [CSDependency],
-                     _ job: EvaluationJob?) throws -> String? {
-    let columns = try invariant.columns.map { name in
+                     _ job: EvaluationJob?) throws -> InvariantFailure? {
+    let indices = try invariant.columns.map { name in
       guard let index = content.index(of: name) else {
         throw TableError("The invariant uses the column “\(name)”, which does not exist.")
       }
-      return content.values[index]
+      return index
     }
-    let count = content.rowCount
+    var columns = indices.map { content.values[$0] }
+    let skipped = Set(indices.flatMap { content.misfits[$0]?.keys.map { $0 } ?? [] })
+    let rows = skipped.isEmpty ? nil : (0..<content.rowCount).filter { !skipped.contains($0) }
+    if let rows {
+      columns = columns.map { column in rows.map { column[$0] } }
+    }
+    let count = rows?.count ?? content.rowCount
     let context = self.workbook.engine.context
     do {
       let value = try self.call(in: table.sheet, &dependencies, job) {
@@ -613,7 +716,16 @@ nonisolated final class TableLoader {
       guard case .pair(.bytes(let satisfied), let failure) = value else {
         throw TableError("The invariant could not be checked.")
       }
-      content.restrict(to: satisfied.value.map { $0 == 1 })
+      let results = satisfied.value.map { $0 == 1 }
+      if let rows {
+        var all = Array(repeating: true, count: content.rowCount)
+        for (row, isSatisfied) in zip(rows, results) {
+          all[row] = isSatisfied
+        }
+        content.restrict(to: all)
+      } else {
+        content.restrict(to: results)
+      }
       guard case .pair(.fixnum(let row), let failure) = failure else {
         return nil
       }
@@ -623,11 +735,11 @@ nonisolated final class TableLoader {
       } else {
         message = failure.description
       }
-      return String(localized: "\(message) (row \(String(row)))")
+      return InvariantFailure(row: rows?[Int(row)] ?? Int(row), message: message)
     } catch let error as RuntimeError {
       // The invariant is not a procedure
-      content.restrict(to: Array(repeating: false, count: count))
-      return error.message
+      content.restrict(to: Array(repeating: false, count: content.rowCount))
+      return InvariantFailure(row: nil, message: error.message)
     }
   }
 

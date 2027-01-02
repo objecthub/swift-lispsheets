@@ -355,9 +355,13 @@ use:
 
 ### Locked assets
 
-In the app, the user can lock an asset. Programs cannot change or delete it: `write-asset!` and
-`delete-asset!` fail, and `asset-path` and `live-asset-path` return a file that is only for reading,
-which never gets back into the assets.
+Files that the user adds to a workbook are locked until the user unlocks them in the app. Files that
+programs create with `write-asset!` are not locked. Programs cannot change or delete a locked asset:
+`write-asset!` and `delete-asset!` fail, and `asset-path` and `live-asset-path` return a file that is
+only for reading, which never gets back into the assets. So before a program can change a database that
+was added to the workbook, the user has to unlock it.
+
+Programs and formulas do not see the changes of a table that the user has not saved yet.
 
 ## Commands
 

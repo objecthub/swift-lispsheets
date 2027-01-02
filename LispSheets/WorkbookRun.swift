@@ -394,12 +394,12 @@ nonisolated final class WorkbookRun {
 
   // MARK: - Assets
 
-  /// Adds an asset or replaces its data.
-  func writeAsset(_ data: Data, name: String) throws {
+  /// Adds an asset or replaces its data. If this is a string, the data is UTF-8.
+  func writeAsset(_ data: Data, name: String, isString: Bool) throws {
     try self.checkWriting()
     try self.takeOverFiles()
     let name = try self.checkedName(name)
-    try self.setAsset(name, data)
+    try self.setAsset(name, data, keepsEncoding: !isString)
     // The program may use the file again
     try self.files[AssetCatalog.key(name)]?.write(data)
   }
@@ -444,7 +444,7 @@ nonisolated final class WorkbookRun {
     for (key, file) in self.files.sorted(by: { $0.key < $1.key }) {
       var file = file
       if let data = try file.changedData() {
-        try self.setAsset(try self.checkedName(file.name), data)
+        try self.setAsset(try self.checkedName(file.name), data, keepsEncoding: true)
         self.files[key] = file
       }
     }
@@ -468,7 +468,8 @@ nonisolated final class WorkbookRun {
   /// asset cannot be changed.
   private func checkedName(_ name: String) throws -> String {
     guard !(self.workbook.assets[name]?.isLocked ?? false) else {
-      throw RuntimeError.custom("error", "the asset $0 is locked", [.makeString(name)])
+      throw RuntimeError.custom("error", "the asset $0 is locked; the user has to unlock it " +
+                                  "before programs can change it", [.makeString(name)])
     }
     guard !self.engine.live.contains(name) else {
       throw RuntimeError.custom("error", "the asset $0 has a live file, so programs can only " +
@@ -477,7 +478,7 @@ nonisolated final class WorkbookRun {
     return try self.engine.checkedAssetName(name, in: self.engine.currentAssetCatalog)
   }
 
-  private func setAsset(_ name: String, _ data: Data) throws {
+  private func setAsset(_ name: String, _ data: Data, keepsEncoding: Bool) throws {
     let digest = WorkbookAssets.digest(of: data)
     if let entry = self.workbook.assets[name] {
       // Assets that were not read yet have no digest
@@ -487,8 +488,9 @@ nonisolated final class WorkbookRun {
         return
       }
     }
+    let encoding = keepsEncoding ? self.workbook.assets[name]?.encoding : nil
     self.changeAsset(name, data) {
-      $0.set(AssetCatalog.Entry(name: name, size: data.count, digest: digest))
+      $0.set(AssetCatalog.Entry(name: name, size: data.count, digest: digest, encoding: encoding))
     }
   }
 

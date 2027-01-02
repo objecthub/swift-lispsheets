@@ -146,8 +146,16 @@ nonisolated final class DatabaseReader {
     }.sorted { $0.position < $1.position }.map(\.name)
   }
 
-  /// Returns the result of a query, a single statement that changes nothing.
-  func rows(_ query: String, parameters: [CellValue] = []) throws -> TableRows {
+  /// Returns the columns of a table or view without reading its rows.
+  func columns(ofTable name: String) throws -> TableSourceColumns {
+    return try self.rows("SELECT * FROM " + DatabaseReader.quoted(name), maxCount: 0).columns
+  }
+
+  /// Returns the result of a query, a single statement that changes nothing. It has no more than
+  /// `maxCount` rows.
+  func rows(_ query: String,
+            parameters: [CellValue] = [],
+            maxCount: Int = .max) throws -> TableRows {
     var statement: OpaquePointer? = nil
     defer {
       sqlite3_finalize(statement)
@@ -181,7 +189,7 @@ nonisolated final class DatabaseReader {
       sqlite3_column_name(statement, column).map { String(cString: $0) } ?? ""
     }
     var rows: [[TableValue]] = []
-    while true {
+    while rows.count < maxCount {
       switch sqlite3_step(statement) {
         case SQLITE_ROW:
           rows.append(columns.map { DatabaseReader.value(statement, $0) })
@@ -191,6 +199,7 @@ nonisolated final class DatabaseReader {
           throw self.error()
       }
     }
+    return TableRows(names: names, rows: rows, format: .database)
   }
 
   private static func value(_ statement: OpaquePointer, _ column: Int32) -> TableValue {

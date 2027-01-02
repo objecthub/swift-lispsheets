@@ -79,7 +79,8 @@ nonisolated extension Workbook {
       parts.append(.library(library.id))
     }
     for asset in self.assets.entries where EngineWorkbook.syntax(ofAsset: asset.name) != nil {
-      if let data = data(asset.name), condition(String(decoding: data, as: UTF8.self)) {
+      if let data = data(asset.name), let file = TextFile(data, asset.encoding),
+         condition(file.text) {
         parts.append(.asset(asset.name))
       }
     }

@@ -31,6 +31,9 @@ nonisolated struct Workbook: Hashable, Sendable {
   /// The names of the assets; their data stays in files
   var assets = AssetCatalog()
 
+  /// What the user has changed in tables and not saved in their sources yet
+  var tableChanges: [TableID: TableChanges] = [:]
+
   var settings = WorkbookSettings()
 
   /// Parts of the document that could not be read. Their files are kept as they are when the
@@ -44,9 +47,18 @@ nonisolated struct Workbook: Hashable, Sendable {
     var workbook = self
     for entry in self.assets.entries {
       workbook.assets.set(AssetCatalog.Entry(name: entry.name, size: entry.size,
-                                             isLocked: entry.isLocked))
+                                             isLocked: entry.isLocked,
+                                             encoding: entry.encoding))
     }
     return workbook
+  }
+
+  /// Removes the changes of tables that do not exist any more.
+  mutating func removeOrphanedChanges() {
+    if !self.tableChanges.isEmpty {
+      let tables = Set(self.sheets.flatMap(\.tables).map(\.id))
+      self.tableChanges = self.tableChanges.filter { tables.contains($0.key) }
+    }
   }
 
   subscript(sheet id: SheetID) -> WorkbookSheet? {

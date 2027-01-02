@@ -22,10 +22,13 @@ nonisolated struct AssetCatalog: Hashable, Sendable {
     var digest: String? = nil
     /// Programs cannot change or delete a locked asset, but the user can.
     var isLocked = false
+    /// How the data is read as text; nil if this is detected
+    var encoding: TextEncoding? = nil
 
-    /// Are the name and the data the same, as far as this is known?
+    /// Are the name and the data the same, as far as this is known, and the way to read it?
     func hasSameData(as other: Entry) -> Bool {
-      return self.name == other.name && self.size == other.size && self.digest == other.digest
+      return self.name == other.name && self.size == other.size && self.digest == other.digest &&
+        self.encoding == other.encoding
     }
   }
 
@@ -58,6 +61,11 @@ nonisolated struct AssetCatalog: Hashable, Sendable {
   /// Locks or unlocks an asset if there is one with this name.
   mutating func setLocked(_ isLocked: Bool, _ name: String) {
     self.entriesByKey[AssetCatalog.key(name)]?.isLocked = isLocked
+  }
+
+  /// Sets how an asset is read as text if there is one with this name.
+  mutating func setEncoding(_ encoding: TextEncoding?, _ name: String) {
+    self.entriesByKey[AssetCatalog.key(name)]?.encoding = encoding
   }
 
   mutating func remove(_ name: String) {

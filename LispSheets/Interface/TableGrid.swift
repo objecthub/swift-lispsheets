@@ -7,11 +7,11 @@ import LispKitCS
 import SwiftUI
 
 ///
-/// A table: what has to be said about it, its rows, and the buttons that change them
+/// The rows of a table, and the status bar
 ///
 struct TableContentView: View {
 
-  /// The space beside the texts above and below the rows
+  /// The space beside the status bar
   #if os(macOS)
   static let margin: CGFloat = 12
   #else
@@ -48,256 +48,45 @@ struct TableContentView: View {
   }
 
   var body: some View {
-    let state = self.model.tableState(self.table.id)
+    let content = self.model.shownContent(ofTable: self.table.id)
     VStack(alignment: .leading, spacing: 0) {
-      // Without notes, the rows start at the top
-      Group(subviews: self.notes(state)) { notes in
-        if !notes.isEmpty {
-          VStack(alignment: .leading, spacing: 8) {
-            ForEach(notes) { note in
-              note
-            }
-          }
-          .frame(maxWidth: .infinity, alignment: .leading)
-          .padding(.horizontal, TableContentView.margin)
-          .padding(.vertical, 8)
-          Divider()
-        }
-      }
-      if let content = state.content {
+      if let content {
         TableGrid(state: self.grid, content: content, table: self.table, focus: self.$focus,
                   requestFocus: self.requestFocus)
       } else {
         Spacer(minLength: 0)
       }
       Divider()
-      TableFooter(state: self.grid, content: state.content, name: self.table.name,
-                  reference: self.table.reference(inSheet: self.sheetName))
+      TableStatusBar(state: self.grid, table: self.table, content: content,
+                     sheetName: self.sheetName)
         .padding(.horizontal, TableContentView.margin)
         .padding(.vertical, 8)
     }
     .onChange(of: self.isEditable) { _, isEditable in
       self.grid.isEditable = isEditable
     }
-    .onChange(of: state.content?.rowCount) {
+    .onChange(of: content?.rowCount) {
       self.grid.update()
     }
-    .onChange(of: state.content?.columns.count) {
+    .onChange(of: content?.columns.count) {
+      self.grid.update()
+    }
+    .onChange(of: content.map { self.grid.hasVisibleRows($0) }) {
+      self.grid.update()
+    }
+    .onChange(of: self.grid.text == nil) {
       self.grid.update()
     }
     .onDisappear {
       self.grid.commit()
     }
   }
-
-  /// What has to be said about the table
-  @ViewBuilder
-  private func notes(_ state: TableState) -> some View {
-    if let error = state.error {
-      self.message(error)
-    } else if let error = state.invariantError {
-      self.message(String(localized: "The row invariant has failed: \(error)"))
-    }
-    if let error = state.tableInvariantError {
-      self.message(String(localized: "The table invariant has failed: \(error)"))
-    } else if state.isViolatedAsWhole {
-      Label("The table violates its table invariant",
-            systemImage: "exclamationmark.triangle.fill")
-        .font(.callout)
-        .foregroundStyle(.orange)
-    }
-    if state.isUnchecked {
-      self.note("Invariants are checked when you trust the workbook.")
-    }
-    if self.table.requestedTableInvariant != nil {
-      TableCheckStatus(model: self.model, table: self.table)
-        .font(.callout)
-    }
-    if state.isOutdated {
-      HStack {
-        self.note("The source has changed.")
-        Button("Refresh") {
-          Task {
-            try? await self.model.refreshTables(self.table.id)
-          }
-        }
-      }
-    }
-    if state.isPending && state.content == nil {
-      self.pendingNote
-    }
-  }
-
-  @ViewBuilder
-  private var pendingNote: some View {
-    if !self.model.isTrusted {
-      self.note("The table is loaded when you trust the workbook.")
-    } else if self.model.activity == .idle {
-      self.note("The table is not loaded.")
-    } else {
-      ProgressView()
-        .controlSize(.small)
-    }
-  }
-
-  private func message(_ text: String) -> some View {
-    Text(verbatim: text)
-      .font(.callout)
-      .foregroundStyle(.red)
-      .textSelection(.enabled)
-  }
-
-  private func note(_ text: LocalizedStringKey) -> some View {
-    Label(text, systemImage: "info.circle")
-      .font(.caption)
-      .foregroundStyle(.secondary)
-  }
-}
-
-///
-/// The line below the rows with the name of the table, the buttons that change the rows, and why
-/// something is not possible
-///
-private struct TableFooter: View {
-  let state: TableGridState
-  /// Nil if the table could not be loaded
-  let content: TableContent?
-  let name: String
-  let reference: String
-
-  var body: some View {
-    VStack(alignment: .leading, spacing: 6) {
-      if let content = self.content {
-        self.reason
-        self.line {
-          self.items(content)
-        }
-      } else {
-        self.line {}
-      }
-    }
-    .font(.callout)
-  }
-
-  private func line(@ViewBuilder _ items: () -> some View) -> some View {
-    HStack(spacing: 12) {
-      // On iOS, the name is above the rows
-      #if os(macOS)
-      Label {
-        Text(verbatim: self.name)
-          .fontWeight(.semibold)
-          .truncationMode(.middle)
-          .textSelection(.enabled)
-      } icon: {
-        Image(systemName: "tablecells")
-          .foregroundStyle(.secondary)
-      }
-      .labelStyle(.titleAndIcon)
-      .layoutPriority(1)
-      .accessibilityLabel("Table \(self.name)")
-      #endif
-      items()
-      // Only visible if there is enough space
-      ViewThatFits(in: .horizontal) {
-        Text(verbatim: self.reference)
-          .font(.caption.monospaced())
-          .foregroundStyle(.secondary)
-          .textSelection(.enabled)
-        Color.clear
-          .frame(width: 0, height: 0)
-      }
-      .frame(maxWidth: .infinity, alignment: .trailing)
-      .layoutPriority(-1)
-    }
-    .labelStyle(.iconOnly)
-    .lineLimit(1)
-  }
-
-  /// A problem with the last edit, or why the rows cannot be changed
-  @ViewBuilder
-  private var reason: some View {
-    let editor = self.state.editor
-    let obstacle = editor.obstacle
-    Group {
-      if let message = self.state.message {
-        Label {
-          Text(verbatim: message)
-        } icon: {
-          Image(systemName: "exclamationmark.circle")
-        }
-        .foregroundStyle(.red)
-      } else if let reason = obstacle ?? editor.additionObstacle {
-        Label {
-          Text(verbatim: reason)
-        } icon: {
-          Image(systemName: obstacle == nil ? "info.circle" : "lock")
-        }
-        .foregroundStyle(.secondary)
-      }
-    }
-  }
-
-  @ViewBuilder
-  private func items(_ content: TableContent) -> some View {
-    let editor = self.state.editor
-    let obstacle = editor.obstacle
-    let addition = editor.additionObstacle
-    let invalidCount = content.invalidRows.count
-    if obstacle == nil {
-      Button {
-        self.state.addRow()
-      } label: {
-        self.symbol("plus", "Add Row")
-      }
-      .disabled(addition != nil)
-      .help(addition ?? "")
-      Button {
-        Task {
-          await self.state.deleteRows()
-        }
-      } label: {
-        self.symbol("minus", "Delete Row")
-      }
-      .disabled(self.state.selectedRows.isEmpty)
-    }
-    #if os(iOS)
-    self.editMenu
-    #endif
-    Text(content.rowCount == 1 ? "1 row" : "\(content.rowCount) rows")
-      .foregroundStyle(.secondary)
-    if invalidCount > 0 || self.state.filter != nil {
-      Text("\(invalidCount) not valid")
-        .foregroundStyle(.orange)
-      Button {
-        self.state.showInvalidRows(self.state.filter == nil)
-      } label: {
-        // On macOS, a button ignores the line limit of its container
-        Text(self.state.filter == nil ? "Show Only These" : "Show All")
-          .lineLimit(1)
-      }
-      .buttonStyle(.borderless)
-    }
-  }
-
-  /// The symbols of both buttons have the same size.
-  private func symbol(_ name: String, _ title: LocalizedStringKey) -> some View {
-    Label(title, systemImage: name)
-      .frame(width: 14, height: 14)
-  }
-
-  #if os(iOS)
-  private var editMenu: some View {
-    Menu("Edit", systemImage: "ellipsis.circle") {
-      TableEditItems(state: self.state)
-    }
-  }
-  #endif
 }
 
 ///
 /// What the user can do with the selected values
 ///
-private struct TableEditItems: View {
+struct TableEditItems: View {
   let state: TableGridState
 
   var body: some View {
@@ -306,12 +95,7 @@ private struct TableEditItems: View {
     self.button("Paste", .paste(.all))
     self.button("Delete Values", .clear)
     Divider()
-    Button(self.state.selectedRows.count > 1 ? "Delete Rows" : "Delete Row") {
-      Task {
-        await self.state.deleteRows()
-      }
-    }
-    .disabled(self.state.editor.obstacle != nil || self.state.selectedRows.isEmpty)
+    DeleteRowsButton(deletion: self.state.rowDeletion)
   }
 
   private func button(_ title: LocalizedStringKey, _ action: CellAction) -> some View {
@@ -353,6 +137,8 @@ struct TableGrid: View {
   /// The column that gets `newName`
   @State private var renamed = ""
   @State private var newName = ""
+  @State private var changesFile = false
+  @State private var fileAction: FileColumnAction? = nil
   #if os(iOS)
   @FocusState private var isTyping: Bool
   #endif
@@ -420,6 +206,8 @@ struct TableGrid: View {
         ScrollView([.horizontal, .vertical]) {
           self.cells(geometry, lines, columns)
         }
+        // The names of the columns are not in the scroll view, so nothing has to fade below them
+        .scrollEdgeEffectHidden(true, for: .all)
         .scrollPosition(self.$scrollPosition)
         .defaultScrollAnchor(.topLeading)
         .onScrollGeometryChange(for: CGRect.self) { scroll in
@@ -472,6 +260,25 @@ struct TableGrid: View {
     } message: {
       Text("Formulas that use the column follow.")
     }
+    .alert(self.fileAction?.title ?? "", isPresented: self.$changesFile,
+           presenting: self.fileAction) { action in
+      if action.kind != .delete {
+        TextField("Name", text: Binding {
+          self.fileAction?.name ?? ""
+        } set: {
+          self.fileAction?.name = $0
+        })
+      }
+      Button("Cancel", role: .cancel) {}
+      Button(action.button, role: action.kind == .delete ? .destructive : nil) {
+        self.attempt {
+          try self.fileAction?.perform(in: self.state.model, table: self.table.id,
+                                       sheet: self.state.sheetID)
+        }
+      }
+    } message: { action in
+      Text(verbatim: action.message)
+    }
   }
 
   private func attempt(_ action: () throws -> Void) {
@@ -504,6 +311,11 @@ struct TableGrid: View {
   }
 
   // MARK: - Header
+
+  /// Can the definition of the table be changed? Not while it has unsaved changes.
+  private var isConfigurable: Bool {
+    return self.state.isEditable && !self.state.model.isModified(self.table.id)
+  }
 
   private func header(_ geometry: GridGeometry, _ columns: [Int]) -> some View {
     ZStack(alignment: .topLeading) {
@@ -540,14 +352,14 @@ struct TableGrid: View {
         ColumnTypeItems(type: type)
       }
       .pickerStyle(.inline)
-      .disabled(!self.state.isEditable)
+      .disabled(!self.isConfigurable)
       Divider()
       Button("Rename…") {
         self.newName = column.name
         self.renamed = column.name
         self.renames = true
       }
-      .disabled(!self.state.isEditable)
+      .disabled(!self.isConfigurable)
       Button("Fit Width") {
         self.fitWidth(index)
       }
@@ -561,7 +373,12 @@ struct TableGrid: View {
             }
           }
         }
-        .disabled(!self.state.isEditable || self.content.columns.count < 2)
+        .disabled(!self.isConfigurable || self.content.columns.count < 2)
+        FileColumnMenu(state: self.state, table: self.table, column: column) { action in
+          self.fileAction = action
+          self.changesFile = true
+        }
+        .disabled(!self.isConfigurable)
       }
     } label: {
       let alignment: HorizontalAlignment = column.type.isNumber ? .trailing :
@@ -665,18 +482,73 @@ struct TableGrid: View {
         .frame(width: self.numberWidth, height: TableGrid.rowHeight)
         .background(selected.contains(line) ? Color.accentColor.opacity(0.2) : .clear)
         .contentShape(Rectangle())
+        #if os(macOS)
+        .accessibilityAction {
+          self.selectRow(line)
+        }
+        #else
         .onTapGesture {
           self.selectRow(line)
         }
+        #endif
         .offset(y: geometry.rows.offset(of: line) - self.visible.minY)
       }
     }
     .frame(maxHeight: .infinity, alignment: .topLeading)
     .clipped()
+    #if os(macOS)
+    .contentShape(Rectangle())
+    .gesture(self.numbersGesture(geometry))
+    .overlay {
+      ContextMenuArea { point in
+        self.numbersMenu(self.line(at: point, geometry))
+      }
+    }
+    #endif
     .overlay(alignment: .trailing) {
       self.columnLine
     }
   }
+
+  #if os(macOS)
+  /// Returns the line at a point of the numbers, or nil if it is below the last one.
+  private func line(at point: CGPoint, _ geometry: GridGeometry) -> Int? {
+    let y = point.y + self.visible.minY
+    return self.state.lineCount > 0 && y < geometry.size.height ? geometry.rows.index(at: y) : nil
+  }
+
+  /// Selects rows with a click, by dragging or with the Shift key.
+  private func numbersGesture(_ geometry: GridGeometry) -> some Gesture {
+    return DragGesture(minimumDistance: 0)
+      .onChanged { value in
+        guard let first = self.line(at: value.startLocation, geometry) else {
+          return
+        }
+        if value.translation == .zero {
+          self.selectRow(first)
+        } else if self.state.text == nil, self.state.selection.kind == .rows {
+          let y = max(0, value.location.y + self.visible.minY)
+          let line = geometry.rows.index(at: y)
+          if line != self.state.selection.end.row {
+            self.state.select(self.state.selection.extended(to: CellPosition(column: 0, row: line)))
+          }
+        }
+      }
+  }
+
+  /// Selects the row whose number was clicked, unless it belongs to several selected ones.
+  private func numbersMenu(_ line: Int?) -> TableEditItems {
+    if let line {
+      let selection = self.state.selection
+      let isSelected = selection.kind == .sheet ||
+        (selection.rows.map { $0.count > 1 && $0.contains(line) } ?? false)
+      if self.state.commit() && !isSelected {
+        self.state.select(GridSelection(CellPosition(column: 0, row: line), .rows))
+      }
+    }
+    return TableEditItems(state: self.state)
+  }
+  #endif
 
   private func selectRow(_ line: Int) {
     guard self.state.commit() else {

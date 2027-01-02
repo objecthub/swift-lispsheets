@@ -60,19 +60,19 @@ nonisolated enum TableReader {
     }
     var best: (delimiter: String, share: Double)? = nil
     for delimiter in TableReader.delimiters {
-      guard let records = try? TableReader.records(Data(sample), delimiter: delimiter,
-                                                   maxCount: TableReader.sampleSize.records) else {
+      guard let text = try? DelimitedText(Data(sample), delimiter: delimiter,
+                                          maxCount: TableReader.sampleSize.records) else {
         continue
       }
       var counts: [Int: Int] = [:]
-      for record in records {
-        counts[record.count, default: 0] += 1
+      for record in 0..<text.recordCount {
+        counts[text.fieldCount(ofRecord: record), default: 0] += 1
       }
       guard let (fieldCount, count) = counts.max(by: { ($0.value, $0.key) < ($1.value, $1.key) }),
             fieldCount > 1 else {
         continue
       }
-      let share = Double(count) / Double(records.count)
+      let share = Double(count) / Double(text.recordCount)
       if share >= 0.8 && share > best?.share ?? 0 {
         best = (delimiter, share)
       }
@@ -91,108 +91,52 @@ nonisolated enum TableReader {
   }
 
   static func csv(_ data: Data, delimiter: String, hasHeader: Bool) throws -> TableRows {
-    var records = try TableReader.records(data, delimiter: delimiter)
+    let text = try DelimitedText(data, delimiter: delimiter)
+    guard !hasHeader || text.recordCount > 0 else {
+      throw TableError("The file is empty.")
+    }
+    let records = (hasHeader ? 1 : 0)..<text.recordCount
     var names: [String]
+    // Some programs end each line with a delimiter. This many empty fields at the end are ignored.
+    var ignoredCount = 0
     if hasHeader {
-      guard !records.isEmpty else {
-        throw TableError("The file is empty.")
-      }
-      names = records.removeFirst().map { $0.trimmingCharacters(in: .whitespaces) }
-      // Some programs end each line with a delimiter
-      while names.last == "", records.allSatisfy({ $0.count < names.count || $0.last == "" }) {
+      names = text.texts(ofRecord: 0).map { $0.trimmingCharacters(in: .whitespaces) }
+      while names.last == "", records.allSatisfy({ record in
+        let count = TableReader.fieldCount(ofRecord: record, text, names.count, ignoredCount)
+        return count < names.count || count > 0 && text.text(record: record, field: count - 1) == ""
+      }) {
         names.removeLast()
-        records = records.map { $0.count > names.count ? Array($0.dropLast()) : $0 }
+        ignoredCount += 1
       }
     } else {
-      names = TableReader.placeholderNames(records.map(\.count).max() ?? 0)
+      names = TableReader.placeholderNames(text.maxFieldCount)
     }
     var incomplete: [Int] = []
-    let rows = records.enumerated().map { index, record in
-      if record.count != names.count {
-        incomplete.append(index)
+    let rows = records.map { record in
+      let count = TableReader.fieldCount(ofRecord: record, text, names.count, ignoredCount)
+      if count != names.count {
+        incomplete.append(record - records.lowerBound)
       }
-      return names.indices.map { column in
-        column < record.count && !record[column].isEmpty ? TableValue.string(record[column])
-                                                         : .missing
+      return names.indices.map { column -> TableValue in
+        let field = column < count ? text.text(record: record, field: column) : ""
+        return field.isEmpty ? .missing : .string(field)
       }
     }
     var result = TableRows(names: names, rows: rows, format: .text)
     result.columns.hasPlaceholderNames = !hasHeader
-    result.origins = .records
+    result.origins = .records(version: WorkbookAssets.digest(of: data))
     result.incompleteRows = incomplete
     return result
   }
 
-  /// Splits a file into its lines and fields. Fields in quotes can contain delimiters and line
-  /// breaks, and `""` for a quote. Empty lines are skipped. Reads at most `maxCount` records.
-  private static func records(_ data: Data,
-                              delimiter: String,
-                              maxCount: Int = .max) throws -> [[String]] {
-    try TableReader.checkDelimiter(delimiter)
-    // Some characters have several bytes
-    let separator = Array(delimiter.utf8)
-    let (first, rest) = (separator[0], separator.dropFirst())
-    guard var text = String(validating: data, as: UTF8.self) else {
-      throw TableError("The file is not UTF-8 encoded.")
-    }
-    if text.unicodeScalars.first == "\u{FEFF}" {
-      text.unicodeScalars.removeFirst()
-    }
-    let (quote, newline, carriageReturn) = (UInt8(ascii: "\""), UInt8(ascii: "\n"),
-                                            UInt8(ascii: "\r"))
-    let bytes = Array(text.utf8)
-    var records: [[String]] = []
-    var record: [String] = []
-    var field: [UInt8] = []
-    var isQuoted = false
-    var index = 0
-
-    func endField() {
-      record.append(String(decoding: field, as: UTF8.self))
-      field.removeAll(keepingCapacity: true)
-    }
-    func endRecord() {
-      if !record.isEmpty || !field.isEmpty || isQuoted {
-        endField()
-        records.append(record)
-        record.removeAll(keepingCapacity: true)
-      }
-      isQuoted = false
-    }
-
-    while index < bytes.count && records.count < maxCount {
-      let byte = bytes[index]
-      index += 1
-      switch byte {
-        case first where rest.isEmpty || bytes[index...].starts(with: rest):
-          index += rest.count
-          endField()
-          isQuoted = false
-        case newline, carriageReturn:
-          endRecord()
-        case quote where field.isEmpty && !isQuoted:
-          isQuoted = true
-          while true {
-            guard index < bytes.count else {
-              throw TableError("Row \(records.count + 1) has a quote that is not closed.")
-            }
-            let byte = bytes[index]
-            index += 1
-            if byte != quote {
-              field.append(byte)
-            } else if index < bytes.count && bytes[index] == quote {
-              field.append(quote)
-              index += 1
-            } else {
-              break
-            }
-          }
-        default:
-          field.append(byte)
-      }
-    }
-    endRecord()
-    return records
+  /// Returns the number of fields of a record without those at its end that are ignored, of which
+  /// there are `ignored` if the record is longer than the `count` columns.
+  private static func fieldCount(ofRecord record: Int,
+                                 _ text: DelimitedText,
+                                 _ count: Int,
+                                 _ ignored: Int) -> Int {
+    return max(text.fieldCount(ofRecord: record) - ignored,
+               min(text.fieldCount(ofRecord: record), count))
   }
 
   // MARK: - JSON
@@ -217,11 +161,17 @@ nonisolated enum TableReader {
       return object.sorted { $0.key < $1.key }
         .map { (key: $0.key, value: TableReader.jsonValue($0.value)) }
     }
-    return TableRows(objects: objects, format: .tree)
+    return TableRows(objects: objects, format: .tree, version: WorkbookAssets.digest(of: data))
   }
 
   static func jsonValue(_ data: Data) throws -> TableValue {
     return self.jsonValue(try JSONSerialization.jsonObject(with: data))
+  }
+
+  /// Returns the value of a literal, which can also be a number or a string.
+  static func jsonValue(literal: [UInt8]) throws -> TableValue {
+    return self.jsonValue(try JSONSerialization.jsonObject(with: Data(literal),
+                                                           options: .fragmentsAllowed))
   }
 
   private static func jsonValue(_ value: Any) -> TableValue {

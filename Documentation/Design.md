@@ -1099,8 +1099,9 @@ predicates, so no new calling convention is needed. Missing values arrive as `#f
 **Valid rows.** Every table has an additional last column `valid?` of type `boolean`, which the app
 computes when it loads the table. It is true if all values fit their column types, the row invariant
 returns true, and the table invariant does not list the row. A row invariant that fails with an
-error makes the row invalid, and the app shows the first error with its row. A value that does
-not fit its type is read as missing. A value that is missing in the source fits every type.
+error makes the row invalid, and the app shows the first error with its row. A value that does not
+fit its type is read as missing. The row invariant is not called for a row if it needs such a value,
+since the row is not valid anyway. A value that is missing in the source fits every type.
 
 ```
 self.Sales.valid?                        // the property of all rows
@@ -1121,7 +1122,7 @@ after each change of the table and of anything else that the predicate reads.
 | --- | --- |
 | true, or an empty list | The table satisfies the invariant |
 | A list of rows, counted from 0 | These rows violate it. They are not valid, and are marked like other such rows |
-| false | The table violates it as a whole. The outline of the table in the sheet is orange, and the inspector, the sidebar and the table view say so |
+| false | The table violates it as a whole. The outline of the table in the sheet is orange, and the inspector and the sidebar say so, and the table view in red below the rows |
 | An error, a row that does not exist, or anything else | The app shows the error. No rows are marked |
 
 - **Marks only.** As for row invariants, the app never refuses an input. Otherwise, the user could not
@@ -1174,7 +1175,7 @@ type `integer`.
 
 | Source | Stored in the definition | Editable in the app | Read again when |
 | --- | --- | --- | --- |
-| CSV, TSV, JSON or YAML asset | Asset name and format options | Planned, saved to the asset (CSV and TSV) | The asset changes |
+| CSV, TSV, JSON or YAML asset | Asset name and format options | Yes, saved to the asset (not YAML) | The asset changes |
 | Region of the sheet | Area; its first row holds the column names. Empty rows at its end are ignored | Yes, as cells | A cell of the region changes |
 | Program | Source text whose last value is a data frame | No | Anything it read from sheets or tables changes, or on request |
 | SQLite table | Asset name, name of the database table | Planned, saved to the database | The database asset changes, or on request |
@@ -1217,16 +1218,16 @@ source it does not know, and shows the table as unavailable.
 
 ### Working with tables
 
-*The parts "Tables in a sheet", "Table view" and "Columns of files and databases" are implemented, and
-of the editable sources the regions of a sheet. The rest of this section is a proposal.*
+*Everything except the part "Databases" is implemented. This part is a proposal.*
 
 Every table is edited where its rows are stored: in the cells of the sheet, in the file, or in the
-database. There is no second copy. There is a [mockup](https://claude.ai/artifact/DNNE3WRHDeDthm1UCUgfmk).
+database. Edits of a file are first [changes of the table](#unsaved-changes-of-a-table), until the
+user saves them. There is a [mockup](https://claude.ai/artifact/DNNE3WRHDeDthm1UCUgfmk).
 
 | Source | Values | Rows | Columns |
 | --- | --- | --- | --- |
 | Region of the sheet | Editable, except for formulas | Add, delete | Rename |
-| CSV, TSV | Editable | Add, delete | Insert, delete |
+| CSV, TSV | Editable | Add, delete | Insert, rename, delete |
 | JSON | Editable, except for lists and objects | Add, delete | No |
 | SQLite table | Editable | Add, delete | No |
 | YAML, SQLite view, SQLite query, program | No | No | No |
@@ -1237,8 +1238,8 @@ YAML files stay read only, since writing them could lose comments and layout.
 **Tables from assets**
 
 - **Files first.** The user adds the files of a workbook to its assets, by dropping them or with "Add
-  Files…", and then makes tables from them. "New Table from File" is in the context menu of CSV, TSV,
-  JSON, YAML and SQLite files in the assets. The menu Insert, the menus of the sidebar and the one of
+  Files…", and then makes tables from them. "New Table" is in the context menu of CSV, TSV, JSON,
+  YAML and SQLite files in the assets. The menu Insert, the menus of the sidebar and the one of
   the panel Tables have a submenu "Table from Asset" with the paths of all such files.
 - **No copy.** The table refers to the file, which does not change, so this also works with locked
   files. Several tables can use the same file, each with its own delimiter and columns.
@@ -1295,10 +1296,24 @@ YAML files stay read only, since writing them could lose comments and layout.
   without one fit their first rows.
 - **Columns.** A click on a name opens a menu for changing the type, renaming the column, and removing
   it from the table. A column of a region cannot be removed, since it is a part of the cells. For CSV
-  and TSV, the menu will also insert a column into the file or delete one from it.
-- **Rows.** The last line is for a new row. Below the table are its name, buttons for adding and
-  deleting rows, the number of rows, a filter for those that are not valid, and how formulas refer to
-  the table. If a table cannot be edited, the reason is there. Errors are above the rows.
+  and TSV files, the submenu "Column in File" inserts, renames and deletes columns of the file. Each
+  of these opens a dialog that names the file and the other tables with it that this concerns.
+- **Rows.** The last line is for a new row. The context menu deletes rows.
+- **Status bar.** Below the rows are two lines.
+  - The first has the name of the table, its source with a lock that a click opens or closes,
+    "Save" and "Discard" if the table is modified, the number of rows and of those that are not
+    valid, and a menu for showing all, only the valid or only the invalid rows. A choice without any
+    rows is disabled. The source of a
+    region is its area. In a narrow window, the number of rows is the title of this menu. On iPhone
+    and iPad, there is also a menu for adding and deleting rows.
+  - The second has a message, and how formulas refer to the table; a click copies this. The message
+    is the most important one: an error, a warning, or in gray the reason why the table cannot be
+    edited. If there are more, a number shows how many, and a click shows all of them in full.
+  - With a filter, a row that the user edits stays visible until the user chooses a filter again. If
+    there is no other such row, all rows are shown after the edit. New rows are only possible with
+    all rows.
+  - If rows violate the table invariant, they are marked and the message names them. If the table
+    violates it as a whole, or the invariant fails, there is only the message, in red.
 - **Keys and clipboard** work as in a sheet: arrow keys, Return, Tab, Delete, copy and paste. Pasting
   more rows than the table has adds rows. Pasting more columns is refused, and nothing is cut off.
   Values, rows, columns or the whole table can also be copied into a sheet, where they stay numbers,
@@ -1308,7 +1323,8 @@ YAML files stay read only, since writing them could lose comments and layout.
 **Editing a region in the table view**
 
 Every change is an edit of the cells, with one undo step, so formulas, change handlers and the size of
-the table follow as in the sheet. What is not possible has a reason, which is shown below the rows.
+the table follow as in the sheet. There is no lock and nothing to save. What is not possible has a
+reason, which is shown below the rows.
 
 - **Values.** Cells with formulas are read only, and formulas cannot be typed here. A value that does
   not fit its column is accepted and marked. If the user has chosen the type Text for the column, all
@@ -1323,6 +1339,12 @@ the table follow as in the sheet. What is not possible has a reason, which is sh
   way, if a sheet view hides some of the rows, or if a range starts or ends among the cells that move
   and also contains cells beside the table.
 - **Without rows**, the table keeps its names, or one empty row if it has no names.
+- **Menu.** A right click on a value or on the number of a row opens a menu with "Delete Row", or for
+  example "Delete 3 Rows" if the selection touches several ones. On a number outside of the selection,
+  it selects this row first. The menu Edit has the same command. Dragging over the numbers, or a click
+  with the Shift key, selects several rows.
+- **No rows in between.** There is no command for inserting a row between others. New rows follow after
+  the last one, since tables have no commands for the order of their rows.
 
 **Columns of files and databases**
 
@@ -1332,9 +1354,23 @@ the table follow as in the sheet. What is not possible has a reason, which is sh
   definition, the row invariant and formulas, but not the source.
 - **Choosing columns.** "Add Column" offers the columns of the source that the table does not use.
   Removing a column from the table does not delete it from the source. Dragging changes the order.
+- **No column twice.** Two columns of a table cannot get their values from the same column of the
+  source. The menu shows those that are used, but they are disabled. Older documents can have such
+  columns. They still load, and the inspector marks them until the user has chosen others.
 - **Missing columns.** If the source no longer has a column, for example after the file was replaced,
   the table fails to load, as before. The inspector marks the column, and the user chooses another one.
-  The name and the type stay.
+  The name and the type stay. The button "Use Columns of Source" discards all columns of the table
+  instead, so that it has those of its source.
+- **Changes of the source.** If the user chooses another delimiter, another table of the database or
+  another query, and some columns of the table then do not exist, the app asks first. If the user
+  agrees, the names, types, order and widths of the columns are discarded in the same undo step, and
+  the table gets all columns of its source. Otherwise, the old setting is back. If no column is lost,
+  there is no question.
+- **Names in the first row.** If the user turns this on or off, the columns stay, since the app knows
+  their positions in the file. It asks only if a column has no name there.
+- **Invariants that need a missing column** are turned off by these changes, so that the user can adapt
+  them. The question mentions this. For the table invariant, the app looks for the names as strings in
+  its code.
 - **Files without names** in the first row have the columns 1, 2 and so on.
 
 **Where rows come from.** For each row, the app knows its place in the source: the row of the sheet, the
@@ -1344,33 +1380,93 @@ following parts need it.
 
 **Editing files**
 
-- **Only what changes is written.** The app replaces the changed field in the text. All other
+- **Only what changes is written.** When the user saves the table, the app replaces the changed field in the text. All other
   characters stay, including quotes, line ends, and columns that the table does not declare.
-- **Values that do not fit** the type of their column are refused while typing, with an explanation.
-  Values that the row invariant rejects are accepted, and the row is marked.
-- **Other users of the file**, such as other tables, formulas and the text editor, follow at once, even
-  if tables are only refreshed on request.
+- **Values.** The file gets what the user has typed, e.g. `2.50`. Values that do not fit the type of
+  the column or that an invariant rejects are accepted and marked. Only what the format cannot hold
+  is refused. An automatic type [follows when the table is saved](#unsaved-changes-of-a-table), e.g.
+  from Integer to Text.
+- **CSV and TSV.** A field gets quotes only if it contains a delimiter, a quote or a line break, or
+  starts or ends with a space. Existing quotes stay. A record that is too short gets the missing
+  delimiters. A new row has as many fields as the file has columns, and the line end of the others. If
+  the file does not end with a line end, this stays so. Deleting a row removes only its record.
+- **JSON.** Clearing a value writes `null`, since other programs may expect the key. If the object
+  does not have the key, nothing changes. A value for a key that is missing adds it where other
+  objects have it. A new object only has the keys with values, with the order and spaces of the
+  others. If the type of a column is Text, `42` becomes text, too. Text that does not fit another
+  type is written as a string. Lists and objects can only be changed in the text of the file. An
+  object that has the same key twice cannot be edited.
+- **Change handlers** do not run, since no cell changes.
+- **Programs.** While a program changes the workbook, saving is refused. If a program uses the file
+  through `live-asset-path`, the changes are saved in the current content of the live file, so that nothing
+  is lost. Then the rule for [changes by the user](#programs-and-asset-files) applies: the app says
+  that the programs have to run again.
+- **Other users of the file**, such as other tables, formulas and the text editor, follow when the
+  table is saved, even if tables are only refreshed on request.
 - **Several tables with the same file** can be in different sheets, and can have different columns,
   delimiters and settings for the names.
-  - **Edits.** An edit through one table changes the file, and all tables with this file load again.
-    The app writes only if the rows that the table shows come from the current content of the file.
-    Otherwise, the position of a record could be wrong, so the table loads first, and the user
-    repeats the edit. The place of a record is only valid for the table that has read it, since
-    another delimiter can lead to other records.
-  - **Undo** restores the file, and so all of its tables, in one step.
+  - **Edits.** Only one of them can have unsaved changes. Until they are saved or discarded, the
+    others and the text editor are read only, and a message names the modified table. After saving,
+    all tables with this file load again. The place of a record is only valid for the table that has
+    read it, since another delimiter can lead to other records.
+  - **Undo** of saving restores the file, and so all of its tables, in one step.
   - **Columns.** Inserting, renaming or deleting a column in the file concerns every table that uses
     it. Tables find columns by their names in the file. If a column is renamed in the file, the
     other tables use its new name as the source, and keep their own names. Without names in the
     file, they find columns by position, so the positions after an inserted or deleted column
-    change in all definitions, as part of the same undo step. Before a column is deleted, the app
+    change in all definitions, as part of the same undo step. The table in which the user renames a
+    column also uses the new name, and its formulas follow, unless it has its own name for the
+    column. The last column of a file cannot be deleted. Before a column is deleted, the app
     lists the other tables that use it. They then show that it is missing.
   - **Tables with another delimiter** do not know the columns in the same way. Their definitions stay
     as they are, and the app names these tables before it changes columns of the file.
-- **Locked files**, including databases, cannot be edited in a table. The table view says so. The text
-  editor follows the same rule, in contrast to today. The user can unlock the file, and can still
-  rename, move, replace and delete it.
-- **Undo.** Each edit is one undo step. Today, undo keeps the whole file for each step. For edits of
-  tables, it keeps only the parts that differ.
+- **Locked files**, including databases, cannot be edited in a table or in the text editor. A double
+  click in the table opens no field. Both say in gray that the file has to be unlocked. The user can
+  still rename, move, replace and delete it. New files are [locked](#assets).
+
+#### Unsaved changes of a table
+
+Writing a file for each edit would be expensive: the file is copied, and all tables and formulas that
+use it load again. So the edits of a table from a file belong to the workbook until the user clicks
+"Save" or "Discard" below the table.
+
+- **Who sees them.** Only this table. Formulas, other tables and programs use the saved rows.
+- **Saving the workbook** in any way, also automatically, stores the changes in the workbook, but never
+  writes the file of a table. After closing the workbook or after a crash, the table is still modified.
+- **Checks.** The types and both invariants apply to the unsaved rows, and mark them as in a saved
+  table. Invalid rows can be saved.
+  - The types are checked with the edit. The invariants follow in the background, so typing never
+    waits for them: the row invariant only for the rows that have changed, and then the table
+    invariant for the whole table. If the user edits more meanwhile, the check starts again with the
+    new rows. Until there is a new result, the last one stays visible.
+  - If the table invariant is checked on request, "Check Now" checks the unsaved rows. The next edit
+    discards the result.
+  - If something else changes that an invariant has read, such as a cell, the check is repeated.
+- **Types.** The app finds the types of automatic columns only when a table is loaded, so also when
+  it is saved, but not for an edit, a new row, or a changed invariant. Until then, a value that does
+  not fit the type is marked, as if the user had chosen this type. After saving, the column can have
+  another type, e.g. Text, and the mark is gone. A column without any value has no type yet, so it
+  accepts everything.
+- **Settings.** While a table is modified, only its invariants and the widths of its columns can be
+  changed, since they do not change how the file is read. A changed invariant is checked for all
+  rows, and the unsaved changes stay, also with undo. The rest of the inspector, the menus of the
+  columns and the commands for columns of the file are disabled.
+- **Lock.** Before the file is locked, a dialog asks whether to save or discard the changes, or to
+  cancel. The same happens before the file is replaced, or the file, the table or its sheet is
+  deleted. Renaming or moving the file keeps the changes.
+- **Newer files.** A program or another device can change the file meanwhile. The program does not fail,
+  the changes stay, and a message says so. They still belong to the version that the user has edited,
+  so the workbook keeps this version. "Save" asks whether to replace the newer file or to discard the
+  changes. If the older version is lost, they can only be discarded.
+- **Undo.** Each edit, saving and discarding is one undo step. For older versions of the file, the
+  memory has only the parts that differ.
+- **Representation.** `TableChanges` contains the new values by the position of the record in the
+  file and the name of the column in the source, the new rows, and the deleted records. It does not
+  contain positions of bytes, so that a database can use the same with one transaction for saving.
+  `ModifiedTable` puts them together with the loaded rows.
+- **Speed.** In a file with 100,000 rows and 5 columns, an edit takes 1 to 7 ms, and the first one after
+  saving 16 ms for CSV and 25 ms for JSON. Saving takes 5 to 8 ms, and the tables then load in the
+  background in 0.4 s for CSV and 0.8 s for JSON.
 
 **Databases**
 
@@ -1399,7 +1495,7 @@ of a query can be a formula.
 1. Tables in a sheet: creating, outline, inspector, growing, renaming columns (implemented)
 2. The new table view with column widths, the mapping of columns, and editing tables that are
    regions (implemented)
-3. Editing CSV, TSV and JSON files
+3. Editing CSV, TSV and JSON files (implemented)
 4. Databases: choosing tables, parameters with formulas, editing records
 
 Not part of this: procedures with which programs change the rows of a table, sheet views for tables,
@@ -1431,12 +1527,15 @@ list the files with their folders. Each change is one undo step.
   still appears in quotes. Change handlers are not called.
 - **Duplicating** copies a file, or a folder with everything in it, in the same folder. The copy gets
   a number.
-- **Copy File Path** copies the name with its folders, as the procedures for assets expect it.
+- **Copy Path** copies the name with its folders, as the procedures for assets expect it.
 - **Replacing.** A file can get new content under its old name. What uses it is computed again.
 - **Deleting.** If the workbook uses the file, the app lists the places and asks first. The user can
   still delete it; formulas and tables that use it then fail.
 - **Locking.** Programs cannot change or delete a locked asset. The user can still rename, move,
-  replace and delete it. A lock symbol in the list marks it, and copies of it are locked, too.
+  replace and delete it, but has to unlock it before editing its text or its tables. A lock symbol in
+  the list marks it. All files that the user adds are locked at first, also imported tables and
+  pasted images. Files that programs create are not. Copies are locked if the original is, and a
+  replaced file stays as it was.
 - **Exporting** saves a copy outside of the workbook.
 - **Uses.** For the selected file, the app shows the formulas, tables and programs that contain
   its name in quotes. It cannot find names that code computes, as in `=image-asset(A1)`.
@@ -1467,13 +1566,39 @@ The window has three parts. iPhone and iPad keep an interface with a grid and pa
   something is not valid, it stays in its field with an error, and the table does not change. A
   dialog appears only for new tables.
 - **Assets in the inspector.** It has a preview by Quick Look, the kind and size, a switch for
-  locking, the uses, and buttons for replacing, exporting and deleting.
-- **Text of assets.** Files with at most 1 MB of text in UTF-8, such as CSV, JSON or Scheme, can be
-  edited. The app takes over the text when the user pauses typing, and computes again what uses the
-  file. Images and PDF files only have a preview. Locking a file does not keep the user from
-  editing it.
-- **Code editor.** Programs, libraries and assets that `load` accepts have syntax colors, line
-  numbers and marked brackets. The bar above a program shows the first syntax error. New lines are
+  locking, the encoding of text, the uses, and buttons for replacing, exporting and deleting.
+- **Text of assets.** Files with at most 1 MB of text, such as CSV, JSON or Scheme, can be edited.
+  The app takes over the text when the user pauses typing, and computes again what uses the file.
+  Images and PDF files only have a preview.
+  - The text has line numbers and fills the window like a table. A new line ends like the others in
+    the file.
+  - The text of a locked file can be scrolled, selected and searched, but not changed until the user
+    unlocks it.
+  - The status bar looks like the one of tables. The first line has the symbol and the name of the
+    file, the lock, and the path of the asset; a click copies the path. The second line has the most
+    important message, or else the number of lines, how they end and the encoding, and the position of
+    the cursor.
+- **Encoding of text.** The app detects the encoding of a file: by a byte order mark, then UTF-8 if
+  the bytes are valid, and otherwise the encoding that fits best. In the inspector, the user can
+  choose one of the most common encodings instead. This only says how the file is read and written,
+  so it never changes the bytes, and it is also possible for a locked file. It is an undo step, and
+  it is stored with the asset if it is not "Automatic".
+  - The text, tables from CSV, TSV, JSON and YAML files, programs for `load`, and the search for uses
+    of names read a file with the same encoding. `read-asset`, `asset-path` and `live-asset-path`
+    return the bytes as they are. `write-asset!` writes a string in UTF-8, and the encoding is
+    automatic again. With a bytevector, the choice stays.
+  - Edits of the text and of tables are written with the encoding of the file, and a byte order mark
+    stays. If the new data would seem to have another encoding, e.g. without its only umlaut, the
+    encoding is stored with the asset.
+  - If the encoding does not have a character, the file is not written. The text stays in the editor
+    with an error, and a button converts the file to UTF-8. A table refuses the value. The button is
+    also in the inspector.
+  - While a table has unsaved changes, the encoding of its file cannot be changed.
+- **Symbols of files.** Plain text, also CSV and TSV, has `text.document`, Markdown `text.page`, rich
+  text such as RTF, Word and Pages `richtext.page`, and ZIP archives `zipper.page`. Databases have a
+  cylinder. Programs, images and folders have the symbols that they also have elsewhere.
+- **Code editor.** Programs, libraries and assets that `load` accepts also have syntax colors
+  and marked brackets. The bar above a program shows the first syntax error. New lines are
   indented: in Scheme from the open bracket, in CS from its line. Undo is the one of the document,
   in steps of what was typed until the user paused. An interpreter of its own analyzes the code, so
   that this works while programs run; it never runs code.
@@ -1877,7 +2002,8 @@ use. Formulas cannot.
 
 **Locked assets.** `write-asset!` and `delete-asset!` fail if the user has locked the asset, and
 `asset-path` and `live-asset-path` return a copy that is only for reading, for programs that may
-write, too. This copy never gets back into the assets.
+write, too. This copy never gets back into the assets. Since new files are locked, the console says so
+when `live-asset-path` returns such a copy for the first time.
 
 **Running programs again.** If a program writes an asset with the extension `.scm` or `.lcs`, the app
 says that the programs have to run again, as after a change by the user. For other assets, it does
@@ -1907,6 +2033,9 @@ Sales.lispsheets/
   assets/
     Orders.csv                  under the names the user gave them
     Shop.sqlite
+  edits/
+    t-5d10.pb                   unsaved changes of a table, and if the file has changed since, its
+                                earlier version
   cache/
     s-91c2.pb                   last shown results; can be deleted at any time
 ```

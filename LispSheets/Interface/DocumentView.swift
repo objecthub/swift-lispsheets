@@ -58,7 +58,6 @@ struct WorkbookView: View {
     /// The sidebar, which only macOS has
     case sidebar
     /// The text of an asset, which only macOS can edit
-    case asset
     /// The input of the console, which only macOS has
     case console
     /// The fields of the find bar
@@ -150,8 +149,19 @@ struct WorkbookView: View {
   @State private var namesSheet = false
   @State private var sheetName = ""
 
+  /// Does the workbook show the dialogs about unsaved changes of tables? On an iPhone, a panel in front
+  /// of it does.
+  private var showsTableDialogs: Bool {
+    #if os(iOS)
+    return !self.isCompact || self.panel == nil
+    #else
+    return true
+    #endif
+  }
+
   var body: some View {
     self.layout
+    .tableDialogs(self.model, isActive: self.showsTableDialogs)
     .onChange(of: self.focus) {
       self.focusChanged()
     }
@@ -490,11 +500,10 @@ struct WorkbookView: View {
       case .asset(let id):
         if let entry = self.model.workbook.assets.node(id)?.entry {
           AssetEditor(model: self.model, draft: self.assetDraft, entry: entry,
-                      focus: self.$focus, isEditable: self.isEditable) {
+                      isDocumentEditable: self.isEditable) {
             self.codeFocused()
           }
           .id(id)
-          .padding()
           .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
       case .sheet, .view, nil:
@@ -507,7 +516,8 @@ struct WorkbookView: View {
     if let node = (self.assetID ?? self.item?.assetID).flatMap({
       self.model.workbook.assets.node($0)
     }) {
-      AssetInspector(model: self.model, node: node, isEditable: self.isEditable) { sheet, pos in
+      AssetInspector(model: self.model, draft: self.assetDraft, node: node,
+                     isEditable: self.isEditable) { sheet, pos in
         if self.commit() {
           self.select(GridSelection(pos), ofSheet: sheet)
         }
@@ -730,8 +740,10 @@ struct WorkbookView: View {
           }
         }
       case .deleteSheet(let id):
-        self.perform {
-          try self.model.removeSheet(id)
+        self.model.tableDialogs.perform("Delete the sheet?", self.model.modifiedTables(ofSheet: id)) {
+          self.perform {
+            try self.model.removeSheet(id)
+          }
         }
       case .rename(let item, let name):
         self.attempt {
@@ -758,8 +770,11 @@ struct WorkbookView: View {
                                          sheet: sheet.id)
         }
       case .deleteTable(let id, let sheet, let includingAsset):
-        self.perform {
-          try self.model.removeTable(id, ofSheet: sheet, includingAsset: includingAsset)
+        let tables = self.model.modifiedTables(ofTable: id, includingAsset: includingAsset)
+        self.model.tableDialogs.perform("Delete the table?", tables) {
+          self.perform {
+            try self.model.removeTable(id, ofSheet: sheet, includingAsset: includingAsset)
+          }
         }
       case .addView(let id):
         if let id = id ?? self.sheet?.id {
@@ -821,6 +836,7 @@ struct WorkbookView: View {
     }) { panel in
       // The formatted cells should be visible, and can still be selected
       self.panelView(panel)
+        .tableDialogs(self.model)
         .presentationDetents(panel == .format ? [.medium, .large] : [.large])
         .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         // Otherwise, the user could not scroll without covering the cells
@@ -892,12 +908,8 @@ struct WorkbookView: View {
                               sheet: SheetID,
                               sheetName: String) -> some View {
     TableInspector(model: self.model, table: table, sheet: sheet, sheetName: sheetName,
-                   isEditable: self.canChange, edits: self.tableEdits) {
-      self.attempt {
-        try self.model.removeTable(table.id, ofSheet: sheet)
-      }
-    }
-    .id(table.id)
+                   isEditable: self.canChange, edits: self.tableEdits)
+      .id(table.id)
   }
 
   /// The sheet for a new table. A table belongs to a sheet, so there is an error without one.
@@ -2008,7 +2020,7 @@ struct WorkbookView: View {
       return
     }
     switch self.focus {
-      case .grid, .table, .formula, .position, .program, .asset, .find, .replacement:
+      case .grid, .table, .formula, .position, .program, .find, .replacement:
         // The inspector belongs to what has the focus
         self.assetID = self.item?.assetID
       case .format, .sidebar, .itemName, .console, nil:
@@ -2023,7 +2035,7 @@ struct WorkbookView: View {
         break
       case .console:
         self.commitForConsole()
-      case .program, .format, .itemName, .position, .sidebar, .asset, .find, .replacement:
+      case .program, .format, .itemName, .position, .sidebar, .find, .replacement:
         _ = self.commit(takesFocus: false)
       case .grid, .table, .formula:
         break
@@ -2836,10 +2848,13 @@ struct WorkbookView: View {
                 Divider()
                 #endif
                 Button("Delete Sheet", role: .destructive) {
-                  self.perform {
-                    // What was typed into a cell of this sheet is no longer needed
-                    self.cellInput.reset()
-                    try self.model.removeSheet(sheet.id)
+                  self.model.tableDialogs.perform(
+                    "Delete the sheet?", self.model.modifiedTables(ofSheet: sheet.id)) {
+                    self.perform {
+                      // What was typed into a cell of this sheet is no longer needed
+                      self.cellInput.reset()
+                      try self.model.removeSheet(sheet.id)
+                    }
                   }
                 }
                 .disabled(self.isTypingFormula)

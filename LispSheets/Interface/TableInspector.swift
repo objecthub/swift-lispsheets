@@ -34,8 +34,6 @@ struct TableInspector: View {
   let sheetName: String
   let isEditable: Bool
   let edits: TableEdits
-  /// Called when the user wants to remove the table
-  let remove: () -> Void
 
   @State private var draft: TableDraft
   @FocusState private var field: TableFields.Field?
@@ -46,23 +44,27 @@ struct TableInspector: View {
        sheet: SheetID,
        sheetName: String,
        isEditable: Bool,
-       edits: TableEdits,
-       remove: @escaping () -> Void) {
+       edits: TableEdits) {
     self.model = model
     self.table = table
     self.sheet = sheet
     self.sheetName = sheetName
     self.isEditable = isEditable
     self.edits = edits
-    self.remove = remove
     self._draft = State(initialValue: TableDraft(table))
   }
 
   var body: some View {
     Form {
+      if self.model.isModified(self.table.id) {
+        Label("Save or discard the changes of the rows to change more than the invariants.",
+              systemImage: "info.circle")
+          .foregroundStyle(.secondary)
+      }
       Group {
         TableFields(model: self.model, sheet: self.sheet, sheetName: self.sheetName,
-                    draft: self.draft, field: self.$field) {
+                    draft: self.draft, field: self.$field,
+                    hasOnlyInvariants: self.model.isModified(self.table.id)) {
           self.commit()
         }
       }
@@ -70,17 +72,7 @@ struct TableInspector: View {
       // A table always follows the cells of its sheet
       if !self.table.source.isRegion {
         self.refreshSection
-      }
-      Section {
-        Button(self.table.source.isRegion ? "Remove Table" : "Delete Table",
-               role: .destructive) {
-          self.remove()
-        }
-        .disabled(!self.isEditable)
-      } footer: {
-        if self.table.source.isRegion {
-          Text("The cells stay as they are.")
-        }
+          .disabled(self.model.isModified(self.table.id))
       }
     }
     .formStyle(.grouped)
@@ -88,6 +80,22 @@ struct TableInspector: View {
     .scrollContentBackground(.hidden)
     .onSubmit {
       self.commit()
+    }
+    .alert(self.draft.question?.title ?? "", isPresented: Binding {
+      self.draft.question != nil
+    } set: { isPresented in
+      if !isPresented {
+        self.draft.answer(false, self.model, sheet: self.sheet)
+      }
+    }, presenting: self.draft.question) { _ in
+      Button("Change", role: .destructive) {
+        self.draft.answer(true, self.model, sheet: self.sheet)
+      }
+      Button("Cancel", role: .cancel) {
+        self.draft.answer(false, self.model, sheet: self.sheet)
+      }
+    } message: { change in
+      Text(verbatim: change.message)
     }
     .onChange(of: self.field) { old, _ in
       if old != nil {

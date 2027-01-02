@@ -58,6 +58,10 @@ final class CodeAnalyzer {
 @Observable
 final class CodeEditorState {
   fileprivate(set) var diagnostics: [CSSourceAnalysis.Diagnostic] = []
+  /// The line and the column of the cursor, counted from 1
+  fileprivate(set) var cursor = (line: 1, column: 1)
+  fileprivate(set) var lineCount = 1
+  fileprivate(set) var lineEnding: LineEnding? = nil
   @ObservationIgnored fileprivate weak var view: CodeTextView? = nil
 
   /// Selects the code to which an error belongs.
@@ -67,12 +71,16 @@ final class CodeEditorState {
 }
 
 ///
-/// An editor for code with syntax colors, line numbers and matching brackets
+/// An editor for code with syntax colors, line numbers and matching brackets, or for other text, which
+/// only has line numbers
 ///
 struct CodeEditor: NSViewRepresentable {
   let text: String
-  let options: CSOptions
+  /// Nil for text that is not code
+  let options: CSOptions?
   let isEditable: Bool
+  /// Can the document be changed? Otherwise, there is no undo.
+  var isDocumentEditable: Bool? = nil
   let state: CodeEditorState
   /// Can the code be analyzed? The analyzer needs a moment after the start of the app.
   let isReady: Bool
@@ -113,6 +121,7 @@ struct CodeEditor: NSViewRepresentable {
     view.onCommit = self.commit
     view.onFocus = self.focused
     view.isEditable = self.isEditable
+    view.canUndo = self.isDocumentEditable ?? self.isEditable
     view.update(self.text, self.options, isReady: self.isReady)
   }
 }
@@ -127,15 +136,24 @@ final class CodeTextView: NSTextView {
   fileprivate var onChange: (String) -> Void = { _ in }
   fileprivate var onCommit: () -> Void = {}
   fileprivate var onFocus: () -> Void = {}
+  fileprivate var canUndo = true
 
-  private var options = CSOptions.program
+  /// Nil for text that is not code
+  private var options: CSOptions? = CSOptions.program
   private var isReady = false
   private var lines = CodeLines("")
+
+  /// The text as its code units, and as a string of Swift. Reading the characters of `string` one by
+  /// one is very slow after an edit in the middle of a long text.
+  private var units: [UInt16] = []
+  private var text = ""
 
   /// The analysis of the current text; nil while the user is typing
   private var analysis: CSSourceAnalysis? = nil
   private var pendingAnalysis: Task<Void, Never>? = nil
   private var markedBrackets: [NSRange] = []
+
+  private var isUpdatingState = false
 
   private var hasLineNumbers = true
   /// The width of the area with the line numbers
@@ -179,21 +197,25 @@ final class CodeTextView: NSTextView {
     self.autoresizingMask = [.width]
     self.textContainer?.widthTracksTextView = true
     self.updateGutter()
+    // Only what is visible is laid out, which matters for long texts
+    self.layoutManager?.allowsNonContiguousLayout = true
     self.setAccessibilityLabel(String(localized: "Code"))
   }
 
   // MARK: - Text
 
   /// Shows the text of the document, which is different from the visible one after undo.
-  fileprivate func update(_ text: String, _ options: CSOptions, isReady: Bool) {
+  fileprivate func update(_ text: String, _ options: CSOptions?, isReady: Bool) {
     if self.options != options || self.isReady != isReady {
       self.options = options
       self.isReady = isReady
+      self.setAccessibilityLabel(options == nil ? String(localized: "Text") :
+                                   String(localized: "Code"))
       self.analyzeLater(after: .zero)
     }
     // While an input method composes characters, the text is not finished
     guard !self.hasMarkedText(), let storage = self.textStorage,
-          let change = TextChange(from: self.string, to: text) else {
+          text != self.text, let change = TextChange(from: self.units, to: text) else {
       return
     }
     storage.replaceCharacters(in: change.range,
@@ -210,15 +232,55 @@ final class CodeTextView: NSTextView {
   override func didChangeText() {
     super.didChangeText()
     self.textChanged(analyzesAfter: .milliseconds(150))
-    self.onChange(self.string)
+    self.onChange(self.text)
   }
 
   private func textChanged(analyzesAfter delay: Duration) {
     self.unmarkBrackets()
     self.analysis = nil
-    self.lines = CodeLines(self.string)
+    let string = self.string as NSString
+    self.units = [UInt16](unsafeUninitializedCapacity: string.length) { buffer, count in
+      count = string.length
+      if let address = buffer.baseAddress {
+        string.getCharacters(address, range: NSRange(location: 0, length: count))
+      }
+    }
+    self.text = String(decoding: self.units, as: UTF16.self)
+    self.lines = CodeLines(self.units)
     self.updateGutter()
+    self.updateState()
     self.analyzeLater(after: delay)
+  }
+
+  /// Tells the views around the editor where the cursor is. Not at once, since this can happen while
+  /// they are being updated.
+  private func updateState() {
+    guard !self.isUpdatingState else {
+      return
+    }
+    self.isUpdatingState = true
+    Task { [weak self] in
+      self?.isUpdatingState = false
+      guard let self, let state = self.state else {
+        return
+      }
+      let text = self.string as NSString
+      let offset = min(self.selectedRange().location, text.length)
+      let line = self.lines.line(at: offset)
+      let start = self.lines.starts[line]
+      // In a very long line, counting the characters would take too long
+      let column = offset - start > 10_000 ? offset - start :
+        text.substring(with: NSRange(location: start, length: offset - start)).count
+      if state.cursor != (line + 1, column + 1) {
+        state.cursor = (line + 1, column + 1)
+      }
+      if state.lineCount != self.lines.count {
+        state.lineCount = self.lines.count
+      }
+      if state.lineEnding != self.lines.ending {
+        state.lineEnding = self.lines.ending
+      }
+    }
   }
 
   fileprivate func select(_ range: NSRange) {
@@ -262,11 +324,11 @@ final class CodeTextView: NSTextView {
       case #selector(self.undo(_:)):
         self.onCommit()
         (item as? NSMenuItem)?.title = self.documentUndoManager?.undoMenuItemTitle ?? "Undo"
-        return self.isEditable && self.documentUndoManager?.canUndo ?? false
+        return self.canUndo && self.documentUndoManager?.canUndo ?? false
       case #selector(self.redo(_:)):
         self.onCommit()
         (item as? NSMenuItem)?.title = self.documentUndoManager?.redoMenuItemTitle ?? "Redo"
-        return self.isEditable && self.documentUndoManager?.canRedo ?? false
+        return self.canUndo && self.documentUndoManager?.canRedo ?? false
       default:
         return super.validateUserInterfaceItem(item)
     }
@@ -287,20 +349,27 @@ final class CodeTextView: NSTextView {
   override func insertNewline(_ sender: Any?) {
     let selection = self.selectedRange()
     let text = self.string as NSString
-    let spaces = CodeIndentation.indentation(in: text, at: selection.location,
-                                             bracket: self.openBracket(at: selection.location),
-                                             syntax: self.options.syntax)
-    self.insertText("\n" + spaces, replacementRange: selection)
+    let spaces = self.options.map { options in
+      CodeIndentation.indentation(in: text, at: selection.location,
+                                  bracket: self.openBracket(at: selection.location),
+                                  syntax: options.syntax)
+    } ?? ""
+    // The new line ends like the others
+    self.insertText((self.lines.ending ?? .lf).text + spaces, replacementRange: selection)
   }
 
   override func insertTab(_ sender: Any?) {
+    guard self.options != nil else {
+      super.insertTab(sender)
+      return
+    }
     self.insertText(String(repeating: " ", count: CodeIndentation.width),
                     replacementRange: self.selectedRange())
   }
 
   override func insertText(_ string: Any, replacementRange: NSRange) {
     let selection = self.selectedRange()
-    if self.options.syntax == .cs, let typed = string as? String, ["}", "]", ")"].contains(typed),
+    if self.options?.syntax == .cs, let typed = string as? String, ["}", "]", ")"].contains(typed),
        selection.length == 0, !self.hasMarkedText() {
       // A closing bracket at the start of a line is aligned with the line of the opening one
       let text = self.string as NSString
@@ -335,7 +404,7 @@ final class CodeTextView: NSTextView {
 
   private func analyze() {
     self.pendingAnalysis?.cancel()
-    self.analysis = CodeAnalyzer.shared.analysis(of: self.string, self.options)
+    self.analysis = self.options.flatMap { CodeAnalyzer.shared.analysis(of: self.text, $0) }
     let diagnostics = self.analysis?.diagnostics ?? []
     self.color(diagnostics)
     self.markBrackets()
@@ -378,6 +447,7 @@ final class CodeTextView: NSTextView {
                                   stillSelecting: Bool) {
     super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
     self.markBrackets()
+    self.updateState()
   }
 
   /// Marks the bracket at the cursor and the one that belongs to it.

@@ -84,6 +84,7 @@ final class WorkbookModel {
     case tableNotLoaded(String)
     case invalidColumnName(String)
     case duplicateColumnName(String)
+    case repeatedSourceColumn(String)
     case computedColumnName(String)
     case unknownFileType(String)
     case unknownCommand(String)
@@ -104,6 +105,16 @@ final class WorkbookModel {
     case cutNeedsPaste
     case cannotMerge
     case assetInUse(String, String)
+    case lockedAsset(String)
+    case changedFile(String)
+    case newerFile(String)
+    case lostVersion(String)
+    case modifiedTable(String)
+    case notEncodable(String, TextEncoding)
+    case notRewritable(String, TextEncoding)
+    case notText(String)
+    case lastFileColumn
+    case lastTableColumn
 
     var errorDescription: String? {
       switch self {
@@ -149,6 +160,8 @@ final class WorkbookModel {
           return "“\(name)” cannot be the name of a column."
         case .duplicateColumnName(let name):
           return "The table already has a column “\(name)”."
+        case .repeatedSourceColumn(let name):
+          return "The source column “\(name)” is already used by another column of the table."
         case .computedColumnName(let name):
           return "The name “\(name)” is the result of a formula. Change the formula in the sheet."
         case .unknownFileType(let name):
@@ -194,6 +207,40 @@ final class WorkbookModel {
         case .assetInUse(let name, let reason):
           return "A program is still using “\(name)”, so its latest changes cannot be read. " +
             "Run the command that ends its transaction, or run the programs again. (\(reason))"
+        case .lockedAsset(let name):
+          return "The file “\(name)” is locked. Unlock it to change it."
+        case .changedFile(let name):
+          return "The file “\(name)” has changed, so nothing was written. The table now shows its " +
+            "current rows. Please repeat your change."
+        case .newerFile(let name):
+          return "The file “\(name)” was changed or deleted since the table was edited."
+        case .lostVersion(let name):
+          return "The file “\(name)” was replaced by another app, so the unsaved changes of the " +
+            "table do not fit any more. They can only be discarded."
+        case .modifiedTable(let name):
+          return "The table \(name) has unsaved changes. Save or discard them first."
+        case .notEncodable(let name, let encoding):
+          return "\(encoding.shortTitle) does not have some of these characters. Convert “\(name)” " +
+            "to UTF-8 to use them."
+        case .notRewritable(let name, let encoding):
+          return "In \(encoding.shortTitle), an edit would also change other parts of “\(name)”. " +
+            "Convert the file to UTF-8 to edit it."
+        case .notText(let name):
+          return "The file “\(name)” is not text in its encoding."
+        case .lastFileColumn:
+          return "The last column of a file cannot be deleted."
+        case .lastTableColumn:
+          return "The last column of a table cannot be deleted."
+      }
+    }
+
+    /// Can the user change the file after it was converted to UTF-8?
+    var needsUTF8: Bool {
+      switch self {
+        case .notEncodable, .notRewritable:
+          return true
+        default:
+          return false
       }
     }
   }
@@ -375,6 +422,23 @@ final class WorkbookModel {
   /// What the interface shows of the tables
   private(set) var tableStates: [TableID: TableState] = [:]
 
+  /// The tables with changes that are not saved in their sources yet. A table of `tableChanges` is
+  /// missing while the version of its source is being loaded that the user has changed.
+  private(set) var modifiedTables: [TableID: ModifiedTable] = [:]
+
+  /// Modified tables that were saved, discarded or undone, and versions of sources that were loaded
+  /// for changes. So undo and redo do not have to read files.
+  @ObservationIgnored private var formerTables: [TableID: ModifiedTable] = [:]
+
+  /// The versions that are being loaded
+  @ObservationIgnored private var loadingVersions: Set<String> = []
+
+  /// Why changes of tables cannot be shown or saved
+  private(set) var changeErrors: [TableID: String] = [:]
+
+  /// Modified tables whose invariants have to be checked
+  @ObservationIgnored private var draftChecks: Set<TableID> = []
+
   /// What programs and formulas printed since the programs were started
   private(set) var output = ""
 
@@ -450,6 +514,9 @@ final class WorkbookModel {
   /// The interface shows this and then removes it.
   var leftUses: [NameUse] = []
 
+  /// Questions about the unsaved changes of tables
+  let tableDialogs = TableDialogs()
+
   /// Tells apart the models of open workbooks, e.g. when the user drags an asset
   let id = UUID()
 
@@ -485,6 +552,16 @@ final class WorkbookModel {
 
   /// The keys of assets whose data changed in the document but not yet in the engine
   @ObservationIgnored private var editedAssets: Set<String> = []
+
+  /// The keys of assets among these that the user has edited in a table. All tables that use them
+  /// are loaded again, also if tables are only refreshed on request.
+  @ObservationIgnored private var refreshedAssets: Set<String> = []
+
+  /// The text of the file that was used last by an edit of a table, with the digest of its data
+  @ObservationIgnored private var lastFileText: (source: TableSource, version: String,
+                                                 encoding: TextEncoding?,
+                                                 usedEncoding: TextEncoding,
+                                                 text: TableFileText)? = nil
 
   /// Were sheets added, removed, renamed or moved in the document, but not yet in the engine?
   @ObservationIgnored private var hasChangedSheets = false
@@ -559,6 +636,11 @@ final class WorkbookModel {
     self.viewStep = nil
     self.edits = []
     self.waitingEdits = []
+    var workbook = workbook
+    for (id, changes) in workbook.tableChanges where changes.data == nil {
+      // Another device may have changed the file
+      workbook.tableChanges[id]?.data = self.assets.data(ofVersion: changes.base)
+    }
     self.assets.reset()
     self.workbook = workbook
     self.showWorkbook(results: results)
@@ -583,6 +665,11 @@ final class WorkbookModel {
     self.states = [:]
     self.rowHeights.reset()
     self.tableStates = [:]
+    self.modifiedTables = [:]
+    self.formerTables = [:]
+    self.changeErrors = [:]
+    self.draftChecks = []
+    self.updateModifiedTables()
     for sheet in self.workbook.sheets {
       self.states[sheet.id] = sheet.cells.reduce(into: [:]) { states, cell in
         states[cell.key] = cell.value.content.map {
@@ -618,7 +705,9 @@ final class WorkbookModel {
     for asset in self.workbook.assets.entries
         where EngineWorkbook.syntax(ofAsset: asset.name) != nil {
       let data = try? self.assets.data(ofAsset: asset.name)
-      add("Asset \(asset.name)", data.map { String(decoding: $0, as: UTF8.self) } ?? "?")
+      add("Asset \(asset.name)", data.map {
+        TextFile($0, asset.encoding)?.text ?? String(decoding: $0, as: UTF8.self)
+      } ?? "?")
     }
     for sheet in self.workbook.sheets {
       add("Sheet \(sheet.name)", sheet.initializer.source)
@@ -747,9 +836,11 @@ final class WorkbookModel {
     self.undoManager?.setActionName(edit.actionName)
   }
 
-  private func registerRestoring(_ revision: Revision, _ actionName: String) {
+  private func registerRestoring(_ revision: Revision,
+                                 _ actionName: String,
+                                 refreshesTables: Bool = false) {
     self.registerUndo(actionName) { model in
-      model.change(actionName, to: revision)
+      model.change(actionName, to: revision, refreshesTables: refreshesTables)
     }
   }
 
@@ -761,11 +852,13 @@ final class WorkbookModel {
   }
 
   /// `edit` is given if this is an edit of the user that can call change handlers. If `step` is
-  /// given and the last change of the document had the same one, both are a single undo step.
+  /// given and the last change of the document had the same one, both are a single undo step. With
+  /// `refreshesTables`, all tables that use changed assets are loaded again.
   private func change(_ actionName: String,
                       to revision: Revision,
                       edit: Edit? = nil,
-                      step: AnyHashable? = nil) {
+                      step: AnyHashable? = nil,
+                      refreshesTables: Bool = false) {
     let previous = self.revision
     if let edit {
       self.registerUndo(of: edit) { model in
@@ -774,13 +867,14 @@ final class WorkbookModel {
     } else if let step {
       self.registerUndo(of: step, previous, actionName)
     } else {
-      self.registerRestoring(previous, actionName)
+      self.registerRestoring(previous, actionName, refreshesTables: refreshesTables)
     }
     let old = self.workbook
     var new = revision.workbook
     if new.assets != old.assets {
       new.assets = self.withLiveAssets(new.assets)
     }
+    new.removeOrphanedChanges()
     self.workbook = new
     if step != nil {
       self.viewStep?.version = self.version
@@ -809,6 +903,9 @@ final class WorkbookModel {
     if new.assets != old.assets {
       editedAssets = self.assets.update(from: old.assets, to: new.assets)
       self.editedAssets.formUnion(editedAssets)
+      if refreshesTables {
+        self.refreshedAssets.formUnion(editedAssets)
+      }
       // Programs may have read them
       self.needsRun = self.needsRun || !editedAssets.isEmpty && (
         editedAssets.contains { EngineWorkbook.syntax(ofAsset: $0) != nil } ||
@@ -846,6 +943,7 @@ final class WorkbookModel {
       self.editedTables.remove(sheet.id)
       self.outcome.sheets[sheet.id] = nil
     }
+    self.updateModifiedTables()
     self.interruptRecalculation()
     self.runWaitingActions()
   }
@@ -1646,7 +1744,7 @@ final class WorkbookModel {
         let path = catalog.file(blocking: name) == nil ? name :
           String(name.split(separator: "/").last ?? "Image")
         newName = path.unusedName { catalog.contains($0) }
-        workbook.assets.set(self.assets.add(data, name: newName))
+        workbook.assets.set(self.assets.add(data, name: newName, isLocked: true))
       }
       if newName != name {
         names[AssetCatalog.key(name)] = newName
@@ -2493,7 +2591,7 @@ final class WorkbookModel {
     return index
   }
 
-  private func checkUndamaged(_ part: WorkbookBundle.Part) throws {
+  func checkUndamaged(_ part: WorkbookBundle.Part) throws {
     if self.workbook.damagedParts.contains(part) {
       throw ModelError.damaged(part)
     }
@@ -2704,7 +2802,7 @@ final class WorkbookModel {
     }.map { .code($0) }
   }
 
-  private func findUses(after change: NameChange) {
+  func findUses(after change: NameChange) {
     self.findUses(after: [change])
   }
 
@@ -3183,6 +3281,15 @@ final class WorkbookModel {
     guard old != table else {
       return
     }
+    if self.isModified(table.id) {
+      // The unsaved changes depend on everything else
+      var expected = old
+      expected.invariant = table.invariant
+      expected.tableInvariant = table.tableInvariant
+      guard expected.hasSameContent(as: table) else {
+        throw ModelError.modifiedTable(self.fullName(ofTable: table.id))
+      }
+    }
     let change = old.name == table.name ? nil : NameChange(
       kind: .table(sheet: self.workbook.sheets[index].name), old: old.name, new: table.name)
     self.change(change == nil ? "Edit Table" : "Rename Table") { workbook in
@@ -3271,7 +3378,7 @@ final class WorkbookModel {
 
   /// Returns the columns of a table for changing one of them. If the definition has none, these are
   /// the ones of its source with automatic types.
-  private func columns(of table: TableDefinition, sheet: SheetID) throws -> [TableColumn] {
+  func columns(of table: TableDefinition, sheet: SheetID) throws -> [TableColumn] {
     guard table.columns.isEmpty else {
       return table.columns
     }
@@ -3290,7 +3397,7 @@ final class WorkbookModel {
     }
   }
 
-  private func table(_ id: TableID, ofSheet sheet: SheetID) throws -> TableDefinition {
+  func table(_ id: TableID, ofSheet sheet: SheetID) throws -> TableDefinition {
     guard let table = self.workbook[sheet: sheet]?.tables.first(where: { $0.id == id }) else {
       throw ModelError.unknownTable
     }
@@ -3457,6 +3564,438 @@ final class WorkbookModel {
     }
   }
 
+  // MARK: - Editing files of tables
+
+  /// Returns the text of the file of a table. `version` is the digest of the data from which the
+  /// table was loaded. If the file has changed since, the table is loaded again and this fails, as
+  /// the records could be in other places.
+  func fileText(of source: TableSource, version: String) throws -> TableFileText {
+    let data = try self.currentData(ofAsset: source.asset ?? "", version: version)
+    let encoding = source.asset.flatMap { self.workbook.assets[$0]?.encoding }
+    return try self.fileText(data, source, version: version, encoding)
+  }
+
+  private func fileText(_ data: Data,
+                        _ source: TableSource,
+                        version: String,
+                        _ encoding: TextEncoding?) throws -> TableFileText {
+    if let last = self.lastFileText, last.source == source, last.version == version,
+       last.encoding == encoding {
+      return last.text
+    }
+    let (converted, file) = try data.convertedToUTF8(from: encoding)
+    if let file, !file.isLossless(data) {
+      throw ModelError.notRewritable(source.asset ?? "", file.encoding)
+    }
+    let text = try TableFileText(converted, source)
+    self.lastFileText = (source, version, encoding, file?.encoding ?? .utf8, text)
+    return text
+  }
+
+  private func currentData(ofAsset name: String, version: String) throws -> Data {
+    guard self.workbook.assets[name] != nil else {
+      throw ModelError.unknownAsset(name)
+    }
+    let data = try self.assets.data(ofAsset: name)
+    guard WorkbookAssets.digest(of: data) == version else {
+      let key = AssetCatalog.key(name)
+      Task {
+        try? await self.whenFree {
+          self.engine?.invalidateTables {
+            $0.definition.source.asset.map { AssetCatalog.key($0) } == key
+          }
+          self.refresh()
+          self.needsRecalculation = true
+        }
+      }
+      throw ModelError.changedFile(name)
+    }
+    return data
+  }
+
+  /// Changes some bytes of a file from which tables are read, as one undo step, and with `change`
+  /// other parts of the document. All tables that use the file are loaded again. Returns the digest
+  /// of the new data.
+  @discardableResult
+  func editFile(_ name: String,
+                version: String,
+                _ patch: DataPatch,
+                _ actionName: String,
+                _ change: (inout Workbook) throws -> Void = { _ in }) throws -> String {
+    guard !patch.isEmpty else {
+      return version
+    }
+    // Otherwise, the changes of the program would have to be discarded
+    guard !self.isWriting else {
+      throw ModelError.programIsWriting
+    }
+    try self.keepLiveAssets(at: name)
+    guard let entry = self.workbook.assets[name] else {
+      throw ModelError.unknownAsset(name)
+    }
+    guard !entry.isLocked else {
+      throw ModelError.lockedAsset(entry.name)
+    }
+    try self.checkUnmodified(asset: name)
+    let edit = try FileEdit(try self.currentData(ofAsset: name, version: version), entry.name,
+                            entry.encoding) { _ in patch }
+    var workbook = self.workbook
+    try change(&workbook)
+    self.endLiveAssets([name])
+    try self.assets.keep(entry.name)
+    let new = edit.add(to: self.assets, name: entry.name, replacing: version)
+    workbook.assets.set(new)
+    self.change(actionName, to: self.revision(of: workbook), refreshesTables: true)
+    return new.digest ?? ""
+  }
+
+  // MARK: - Unsaved changes of tables
+
+  /// The rows that the table view shows. They contain changes that are not saved in the source yet,
+  /// which `tableState` does not.
+  func shownContent(ofTable id: TableID) -> TableContent? {
+    return self.isModified(id) ? self.modifiedTables[id]?.content : self.tableState(id).content
+  }
+
+  /// What the interface shows of a table. In contrast to `tableState`, the rows and the results of the
+  /// invariants are those with the unsaved changes.
+  func shownState(ofTable id: TableID) -> TableState {
+    let state = self.tableState(id)
+    return self.modifiedTables[id]?.shownState(state) ?? state
+  }
+
+  /// Does a table have changes that are not saved in its source yet?
+  func isModified(_ id: TableID) -> Bool {
+    return self.workbook.tableChanges[id] != nil
+  }
+
+  /// Returns the modified tables whose files are at `path`, which can be a folder. Of each file, this
+  /// is one table at most.
+  func modifiedTables(ofAssetsAt path: String) -> [TableID] {
+    guard !self.workbook.tableChanges.isEmpty else {
+      return []
+    }
+    return self.workbook.sheets.flatMap(\.tables).filter { table in
+      self.isModified(table.id) && table.source.asset.map {
+        AssetCatalog.isPath($0, in: path)
+      } ?? false
+    }.map(\.id)
+  }
+
+  func modifiedTables(ofSheet id: SheetID) -> [TableID] {
+    return self.workbook[sheet: id]?.tables.map(\.id).filter { self.isModified($0) } ?? []
+  }
+
+  /// Returns the modified tables that are affected if a table is deleted, and with `includingAsset`
+  /// also its file.
+  func modifiedTables(ofTable id: TableID, includingAsset: Bool) -> [TableID] {
+    let asset = self.workbook.sheets.lazy.flatMap(\.tables).first { $0.id == id }?.source.asset
+    if includingAsset, let asset {
+      return self.modifiedTables(ofAssetsAt: asset)
+    }
+    return self.isModified(id) ? [id] : []
+  }
+
+  /// Returns the name with the name of the sheet, e.g. `Sheet1.Sales`.
+  func fullName(ofTable id: TableID) -> String {
+    for sheet in self.workbook.sheets {
+      if let table = sheet.tables.first(where: { $0.id == id }) {
+        return table.reference(inSheet: sheet.name)
+      }
+    }
+    return id.name
+  }
+
+  /// Throws if a table with unsaved changes uses a file.
+  func checkUnmodified(asset: String) throws {
+    if let id = self.modifiedTables(ofAssetsAt: asset).first {
+      throw ModelError.modifiedTable(self.fullName(ofTable: id))
+    }
+  }
+
+  /// The digest of the current data of an asset; nil if there is no such asset, or if nobody needed
+  /// the digest yet
+  private func currentVersion(ofAsset name: String) -> String? {
+    return self.workbook.assets[name].flatMap {
+      $0.digest ?? self.assets.keptDigest(ofAsset: name)
+    }
+  }
+
+  /// Has the file of a modified table been changed or deleted since the user has started to edit the
+  /// table?
+  func hasNewerFile(_ table: TableDefinition) -> Bool {
+    guard let changes = self.workbook.tableChanges[table.id], let asset = table.source.asset else {
+      return false
+    }
+    return self.workbook.assets[asset] == nil ||
+      self.currentVersion(ofAsset: asset).map { $0 != changes.base } ?? false
+  }
+
+  /// The workbook as it is saved: if the user has changed an older version of a file than the one
+  /// that the workbook has, it contains this version, too.
+  var savedWorkbook: Workbook {
+    var workbook = self.workbook
+    for table in workbook.sheets.flatMap(\.tables) {
+      if let changes = workbook.tableChanges[table.id] {
+        workbook.tableChanges[table.id]?.data = self.hasNewerFile(table) ? self.data(of: changes) :
+          nil
+      }
+    }
+    return workbook
+  }
+
+  /// The data that the user has changed
+  private func data(of changes: TableChanges) -> Data? {
+    return changes.data ?? self.assets.data(ofVersion: changes.base)
+  }
+
+  /// Returns the text of the file in which the user edits a table. `version` is the digest of the
+  /// data from which the rows were loaded. Throws if the table cannot be edited now.
+  func textForEditing(_ table: TableDefinition, version: String) throws -> TableFileText {
+    // Otherwise, the changes of the program would have to be discarded
+    guard !self.isWriting else {
+      throw ModelError.programIsWriting
+    }
+    guard let asset = table.source.asset else {
+      throw ModelError.unknownTable
+    }
+    if let changes = self.workbook.tableChanges[table.id] {
+      return try self.text(of: changes, table)
+    }
+    try self.keepLiveAssets(at: asset)
+    guard let entry = self.workbook.assets[asset] else {
+      throw ModelError.unknownAsset(asset)
+    }
+    guard !entry.isLocked else {
+      throw ModelError.lockedAsset(entry.name)
+    }
+    try self.checkUnmodified(asset: asset)
+    let text = try self.fileText(of: table.source, version: version)
+    // The changes refer to this data until they are saved
+    try self.assets.keep(entry.name)
+    return text
+  }
+
+  /// Returns the text that the user has changed, without the changes.
+  func text(of changes: TableChanges, _ table: TableDefinition) throws -> TableFileText {
+    guard let data = self.data(of: changes) else {
+      // Nothing has changed since the workbook was opened
+      return try self.fileText(of: table.source, version: changes.base)
+    }
+    return try self.fileText(data, table.source, version: changes.base, changes.encoding)
+  }
+
+  /// Throws if the encoding of the file of a table does not have all characters of a text. The text
+  /// of the file must have been read before with `textForEditing`.
+  func checkEncoding(of text: String, _ table: TableDefinition) throws {
+    if let last = self.lastFileText, last.source == table.source,
+       !last.usedEncoding.canEncode(text) {
+      throw ModelError.notEncodable(table.source.asset ?? "", last.usedEncoding)
+    }
+  }
+
+  /// Replaces the unsaved changes of a table as one undo step. Without changes, the table is not
+  /// modified any more.
+  func setChanges(_ changes: TableChanges, ofTable id: TableID, _ actionName: String) {
+    guard changes != self.workbook.tableChanges[id] ?? TableChanges(base: changes.base) else {
+      return
+    }
+    var changes = changes
+    if let asset = self.workbook.sheets.lazy.flatMap(\.tables).first(where: {
+      $0.id == id
+    })?.source.asset, self.currentVersion(ofAsset: asset) == changes.base {
+      changes.encoding = self.workbook.assets[asset]?.encoding
+    }
+    self.change(actionName) { workbook in
+      workbook.tableChanges[id] = changes.isEmpty ? nil : changes
+      workbook.damagedParts.remove(.tableChanges(id))
+    }
+  }
+
+  /// Writes the changes of a table into its file, as one undo step. If the file has changed since the
+  /// user has started to edit the table, this fails unless `replacesNewer` is true. Then, the file
+  /// gets the version that the user has edited, and its newer content is lost.
+  func saveTable(_ id: TableID, replacesNewer: Bool = false) throws {
+    guard let changes = self.workbook.tableChanges[id] else {
+      return
+    }
+    guard let table = self.workbook.sheets.lazy.flatMap(\.tables).first(where: { $0.id == id }),
+          let asset = table.source.asset else {
+      throw ModelError.unknownTable
+    }
+    guard !self.isWriting else {
+      throw ModelError.programIsWriting
+    }
+    try self.keepLiveAssets(at: asset)
+    let entry = self.workbook.assets[asset]
+    guard !(entry?.isLocked ?? false) else {
+      throw ModelError.lockedAsset(asset)
+    }
+    if let entry {
+      try self.assets.keep(entry.name)
+    } else {
+      try self.checkPath(asset, in: self.workbook.assets)
+    }
+    guard replacesNewer || self.currentVersion(ofAsset: asset) == changes.base else {
+      throw ModelError.newerFile(asset)
+    }
+    guard let data = self.data(of: changes) else {
+      throw ModelError.lostVersion(asset)
+    }
+    let name = entry?.name ?? asset
+    let text = try self.text(of: changes, table)
+    // New rows come first, so that the positions of the deleted ones are still valid
+    let edit = try FileEdit(data, name, changes.encoding) { _ in
+      try text.patch(changes, table.source)
+    }
+    var new = edit.add(to: self.assets, name: name, replacing: changes.base)
+    if !changes.deleted.isEmpty {
+      let removal = try FileEdit(edit.data, name, edit.encoding) { data in
+        try TableFileText(data, table.source).patch(removing: changes.deleted, table.source)
+      }
+      new = removal.add(to: self.assets, name: name, replacing: new.digest ?? "")
+      new.encoding = removal.storedEncoding(changes.encoding)
+    }
+    self.endLiveAssets([name])
+    if let modified = self.modifiedTables[id] {
+      // The table looks the same until it is loaded again
+      var content = modified.contentAsLoaded
+      content.setVersion(new.digest ?? "")
+      var state = modified.shownState(self.tableState(id))
+      state.content = content
+      self.tableStates[id] = state
+    }
+    var workbook = self.workbook
+    workbook.assets.set(new)
+    workbook.tableChanges[id] = nil
+    self.change("Save Table", to: self.revision(of: workbook), refreshesTables: true)
+  }
+
+  /// Discards the unsaved changes of a table. The user can undo this.
+  func discardChanges(ofTable id: TableID) {
+    if self.isModified(id) {
+      self.change("Discard Changes") { workbook in
+        workbook.tableChanges[id] = nil
+        workbook.damagedParts.remove(.tableChanges(id))
+      }
+    }
+  }
+
+  /// Adapts `modifiedTables` to the document and to the loaded tables.
+  private func updateModifiedTables() {
+    for id in self.modifiedTables.keys where !self.isModified(id) {
+      self.formerTables[id] = self.modifiedTables.removeValue(forKey: id)
+    }
+    for id in self.changeErrors.keys where !self.isModified(id) {
+      self.changeErrors[id] = nil
+    }
+    guard !self.workbook.tableChanges.isEmpty else {
+      return
+    }
+    for table in self.workbook.sheets.flatMap(\.tables) {
+      guard let changes = self.workbook.tableChanges[table.id] else {
+        continue
+      }
+      if let asset = table.source.asset, self.workbook.assets[asset] != nil,
+         self.currentVersion(ofAsset: asset) == nil {
+        // To find out whether the file is the one that the user has changed
+        try? self.assets.keep(asset)
+      }
+      self.updateModifiedTable(table, changes)
+      if self.isTrusted && self.modifiedTables[table.id]?.needsCheck ?? false {
+        self.draftChecks.insert(table.id)
+      }
+    }
+  }
+
+  private func updateModifiedTable(_ table: TableDefinition, _ changes: TableChanges) {
+    let id = table.id
+    let state = self.tableStates[id]
+    let previous = self.modifiedTables[id] ?? self.formerTables[id]
+    let version = state?.draftVersion
+    let content: TableContent
+    /// The state to which the rows belong
+    var current: TableState? = nil
+    var failures: Set<Int>? = nil
+    if let state, let loaded = state.content, state.error == nil,
+       loaded.origins == .records(version: changes.base) {
+      content = loaded
+      current = state
+    } else if let previous, previous.base.origins == .records(version: changes.base),
+              previous.table.source == table.source, previous.table.columns == table.columns {
+      content = previous.loaded
+      if previous.table.activeInvariant == table.activeInvariant && previous.version == version {
+        failures = previous.baseFailures
+      }
+    } else {
+      self.modifiedTables[id] = nil
+      if self.hasNewerFile(table) {
+        self.loadVersion(table, changes)
+      }
+      // Otherwise, the table is being loaded
+      return
+    }
+    if var modified = self.modifiedTables[id], modified.loaded == content,
+       modified.table.hasSameContent(as: table), current != nil || modified.version == version {
+      if modified.changes != changes || modified.version != version {
+        if modified.version != version {
+          modified.discardChecks(version: version)
+        }
+        if modified.changes != changes {
+          modified.update(to: changes)
+        }
+        self.modifiedTables[id] = modified
+      }
+    } else {
+      self.modifiedTables[id] = ModifiedTable(content, table, changes, state: current,
+                                              failures: failures, version: version,
+                                              previous: previous)
+    }
+    self.formerTables[id] = nil
+    if self.changeErrors[id] != nil {
+      self.changeErrors[id] = nil
+    }
+  }
+
+  /// Loads the version of a file that the user has changed if the workbook has a newer one.
+  private func loadVersion(_ table: TableDefinition, _ changes: TableChanges) {
+    guard self.changeErrors[table.id] == nil, !self.loadingVersions.contains(changes.base) else {
+      return
+    }
+    guard let data = self.data(of: changes) else {
+      self.changeErrors[table.id] = ModelError.lostVersion(table.source.asset ?? "")
+        .localizedDescription
+      return
+    }
+    self.loadingVersions.insert(changes.base)
+    Task { [weak self] in
+      let result = await Task.detached { () -> Result<TableContent, Error> in
+        Result {
+          var content = try table.source.content(
+            from: try data.convertedToUTF8(from: changes.encoding).data, columns: table.columns)
+          content.setVersion(changes.base)
+          return content
+        }
+      }.value
+      guard let self else {
+        return
+      }
+      self.loadingVersions.remove(changes.base)
+      guard self.isModified(table.id) else {
+        return
+      }
+      switch result {
+        case .success(let content):
+          self.formerTables[table.id] = ModifiedTable(content, table, changes, state: nil,
+                                                      version: nil)
+        case .failure(let error):
+          self.changeErrors[table.id] = error.localizedDescription
+      }
+      self.updateModifiedTables()
+      self.runWaitingActions()
+    }
+  }
+
   // MARK: - Files of tables
 
   /// Is the asset of a table only used by this table?
@@ -3478,9 +4017,10 @@ final class WorkbookModel {
     guard AssetCatalog.isValid(asset) else {
       throw WorkbookBundle.BundleError.invalidAssetName(asset)
     }
-    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id) { data }
+    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id,
+                                  encoding: nil) { data }
     let index = try self.checkTable(table, sheet: id)
-    let entry = self.assets.add(data, name: asset)
+    let entry = self.assets.add(data, name: asset, isLocked: true)
     self.change("Import Table") { workbook in
       workbook.assets.set(entry)
       workbook.sheets[index].tables.append(table)
@@ -3496,7 +4036,8 @@ final class WorkbookModel {
       throw ModelError.unknownAsset(name)
     }
     let fileName = (asset as NSString).lastPathComponent
-    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id) {
+    let table = try self.newTable(fromAsset: asset, fileName: fileName, sheet: id,
+                                  encoding: self.workbook.assets[asset]?.encoding) {
       try self.assets.data(ofAsset: asset)
     }
     try self.addTable(table, toSheet: id)
@@ -3507,6 +4048,7 @@ final class WorkbookModel {
   private func newTable(fromAsset asset: String,
                         fileName: String,
                         sheet id: SheetID,
+                        encoding: TextEncoding?,
                         data: () throws -> Data) throws -> TableDefinition {
     guard var source = TableReader.source(forAsset: asset) else {
       throw ModelError.unknownFileType(fileName)
@@ -3514,7 +4056,7 @@ final class WorkbookModel {
     switch source {
       case .csv(_, let delimiter, let hasHeader):
         // Without data, the table has the error
-        if let data = try? data() {
+        if let data = try? data().convertedToUTF8(from: encoding).data {
           source = .csv(asset: asset,
                         delimiter: TableReader.delimiter(of: data, standard: delimiter),
                         hasHeader: hasHeader)
@@ -3617,6 +4159,15 @@ final class WorkbookModel {
     if let area = table.source.area, area != old?.source.area,
        let other = self.workbook.sheets[index].table(overlapping: area, except: table.id) {
       throw ModelError.overlappingTables(other.name)
+    }
+    if !table.source.isRegion {
+      // Older documents can have such columns. The user can change them one by one.
+      let hasNames = old?.source.hasNames ?? table.source.hasNames
+      let known = TableColumn.repeatedSources(old?.columns ?? [], hasNames: hasNames)
+      let repeated = TableColumn.repeatedSources(table.columns, hasNames: table.source.hasNames)
+      if let name = repeated.filter({ $0.value > known[$0.key] ?? 1 }).keys.sorted().first {
+        throw ModelError.repeatedSourceColumn(name)
+      }
     }
     return index
   }
@@ -3924,7 +4475,7 @@ final class WorkbookModel {
         continue
       }
       let name = path.unusedName { catalog.contains($0) }
-      catalog.set(self.assets.add(data, name: name))
+      catalog.set(self.assets.add(data, name: name, isLocked: true))
       names.append(name)
     }
     if catalog != self.workbook.assets {
@@ -3980,7 +4531,8 @@ final class WorkbookModel {
       let data = try self.assets.data(ofAsset: entry.name)
       // Undo needs the data under the old name
       try self.assets.keep(entry.name)
-      workbook.assets.set(self.assets.add(data, name: name, isLocked: entry.isLocked))
+      workbook.assets.set(self.assets.add(data, name: name, isLocked: entry.isLocked,
+                                          encoding: entry.encoding))
       names[AssetCatalog.key(entry.name)] = name
     }
     workbook.renameUses(ofAssets: names)
@@ -4009,7 +4561,7 @@ final class WorkbookModel {
     for entry in catalog.entries(at: path) {
       let name = AssetCatalog.path(entry.name, movedFrom: path, to: newPath)
       catalog.set(self.assets.add(try self.assets.data(ofAsset: entry.name), name: name,
-                                  isLocked: entry.isLocked))
+                                  isLocked: entry.isLocked, encoding: entry.encoding))
     }
     self.change(isFolder ? "Duplicate Folder" : "Duplicate File") { $0.assets = catalog }
     return newPath
@@ -4032,8 +4584,10 @@ final class WorkbookModel {
     try self.setContent(.button(title: title, command: command), at: pos, sheet: id)
   }
 
-  /// Replaces the data of an asset. What uses the asset is computed again.
+  /// Replaces the data of an asset. What uses the asset is computed again. If it is text, its
+  /// encoding is detected.
   func replaceAsset(_ name: String, with data: Data) throws {
+    try self.checkUnmodified(asset: name)
     try self.keepLiveAssets(at: name)
     guard let entry = self.workbook.assets[name] else {
       throw ModelError.unknownAsset(name)
@@ -4047,8 +4601,94 @@ final class WorkbookModel {
     self.change("Replace File") { $0.assets.set(new) }
   }
 
+  // MARK: - Text of assets
+
+  /// More text is not edited.
+  nonisolated static let maxTextSize = 1_000_000
+
+  /// Returns the text of an asset that the user can edit. It is nil for large files, and for those
+  /// that are not text in their encoding.
+  func textFile(ofAsset name: String) -> TextFile? {
+    guard let entry = self.workbook.assets[name], entry.size ?? 0 <= WorkbookModel.maxTextSize,
+          entry.canBeText,
+          let data = try? self.assets.data(ofAsset: entry.name),
+          data.count <= WorkbookModel.maxTextSize else {
+      return nil
+    }
+    return TextFile(data, entry.encoding)
+  }
+
+  func text(ofAsset name: String) -> String? {
+    return self.textFile(ofAsset: name)?.text
+  }
+
+  /// Replaces the text of an asset, which keeps its encoding. Throws if the encoding does not have
+  /// all characters of the text.
+  func setText(_ text: String, ofAsset name: String) throws {
+    try self.writeText(ofAsset: name, "Edit File") { entry, old, file in
+      guard file.isLossless(old) else {
+        throw ModelError.notRewritable(entry.name, file.encoding)
+      }
+      guard let data = file.data(for: text) else {
+        throw ModelError.notEncodable(entry.name, file.encoding)
+      }
+      return (data, file.storedEncoding(entry.encoding, for: data))
+    }
+  }
+
+  /// Writes an asset in UTF-8. `text` is its new text, or nil if it stays the same.
+  func convertToUTF8(asset name: String, text: String? = nil) throws {
+    try self.writeText(ofAsset: name, "Convert to UTF-8") { _, _, file in
+      (Data((text ?? file.text).utf8), nil)
+    }
+  }
+
+  /// `convert` returns the new data of an asset, and the encoding that is stored with it.
+  private func writeText(
+    ofAsset name: String,
+    _ actionName: String,
+    _ convert: (AssetCatalog.Entry, Data, TextFile) throws -> (Data, TextEncoding?)
+  ) throws {
+    try self.checkUnmodified(asset: name)
+    try self.keepLiveAssets(at: name)
+    guard let entry = self.workbook.assets[name] else {
+      throw ModelError.unknownAsset(name)
+    }
+    guard !entry.isLocked else {
+      throw ModelError.lockedAsset(entry.name)
+    }
+    let old = try self.assets.data(ofAsset: entry.name)
+    guard let file = TextFile(old, entry.encoding) else {
+      throw ModelError.notText(entry.name)
+    }
+    let (data, encoding) = try convert(entry, old, file)
+    guard data != old || encoding != entry.encoding else {
+      return
+    }
+    self.endLiveAssets([name])
+    try self.assets.keep(entry.name)
+    let new = self.assets.add(data, name: entry.name, encoding: encoding)
+    self.change(actionName) { $0.assets.set(new) }
+  }
+
+  /// Sets how an asset is read as text; nil if this is detected. The data stays the same, so this is
+  /// also possible for a locked file.
+  func setEncoding(_ encoding: TextEncoding?, ofAsset name: String) throws {
+    try self.checkUnmodified(asset: name)
+    try self.keepLiveAssets(at: name)
+    guard let entry = self.workbook.assets[name] else {
+      throw ModelError.unknownAsset(name)
+    }
+    if entry.encoding != encoding {
+      self.change("Change Encoding") { $0.assets.setEncoding(encoding, name) }
+    }
+  }
+
   /// Locks or unlocks an asset. Programs cannot change or delete a locked asset.
   func setAsset(_ name: String, isLocked: Bool) throws {
+    if isLocked {
+      try self.checkUnmodified(asset: name)
+    }
     try self.keepLiveAssets(at: name)
     guard let entry = self.workbook.assets[name] else {
       throw ModelError.unknownAsset(name)
@@ -4066,6 +4706,7 @@ final class WorkbookModel {
     guard self.workbook.assets.contains(path) else {
       throw ModelError.unknownAsset(path)
     }
+    try self.checkUnmodified(asset: path)
     try self.keepLiveAssets(at: path)
     self.endLiveAssets(self.workbook.assets.entries(at: path).map(\.name))
     for entry in self.workbook.assets.entries(at: path) {
@@ -4100,7 +4741,8 @@ final class WorkbookModel {
       let entry = catalog[content.name]
       self.assets.takeOver(content)
       catalog.set(AssetCatalog.Entry(name: entry?.name ?? content.name, size: content.data.count,
-                                     digest: content.digest, isLocked: entry?.isLocked ?? false))
+                                     digest: content.digest, isLocked: entry?.isLocked ?? false,
+                                     encoding: entry?.encoding))
     }
     if catalog != self.workbook.assets {
       let version = self.version
@@ -4232,6 +4874,9 @@ final class WorkbookModel {
       self.needsRecalculation = false
       self.startRecalculation()
     }
+    while self.activity == .idle, let id = self.draftChecks.popFirst() {
+      self.startDraftCheck(id)
+    }
     while self.activity == .idle && !self.checks.isEmpty {
       self.startCheck()
     }
@@ -4267,6 +4912,7 @@ final class WorkbookModel {
     self.edited = [:]
     self.editedTables = []
     self.editedAssets = []
+    self.refreshedAssets = []
     self.hasChangedSheets = false
   }
 
@@ -4314,8 +4960,9 @@ final class WorkbookModel {
       engine.setTables(self.workbook[sheet: id]?.tables ?? [], ofSheet: id)
     }
     self.editedTables = []
-    engine.assetsChanged(self.editedAssets)
+    engine.assetsChanged(self.editedAssets, refreshing: self.refreshedAssets)
     self.editedAssets = []
+    self.refreshedAssets = []
     let edited = self.edited
     self.edited = [:]
     for (id, positions) in edited {
@@ -4368,11 +5015,23 @@ final class WorkbookModel {
     var states: [TableID: TableState] = [:]
     for table in engine.sheets.flatMap(\.tables) {
       let previous = self.tableStates[table.definition.id]
+      if previous != nil && self.isEdited(table.definition.source) {
+        // Rows from the old data must not replace what the user has edited
+        states[table.definition.id] = previous
+        continue
+      }
       states[table.definition.id] = table.takeChange(previous: previous) ?? previous
     }
     if states != self.tableStates {
       self.tableStates = states
     }
+    self.updateModifiedTables()
+  }
+
+  /// Has the file of a table changed since the engine was updated?
+  private func isEdited(_ source: TableSource) -> Bool {
+    return !self.refreshedAssets.isEmpty &&
+      source.asset.map { self.refreshedAssets.contains(AssetCatalog.key($0)) } ?? false
   }
 
   private func updateProblems() {
@@ -4601,8 +5260,10 @@ final class WorkbookModel {
       workbook.sheets[index].isPopulated = true
     }
     workbook.assets = self.takeOverAssets(of: run)
+    workbook.removeOrphanedChanges()
     let old = self.workbook
     self.workbook = workbook
+    self.updateModifiedTables()
     self.closeMissingViews()
     if !run.movedSheets.isEmpty || run.hasMovedCells {
       self.cut = nil
@@ -4701,7 +5362,8 @@ final class WorkbookModel {
         model.rowHeights.changed(results.map(\.0.position), ofSheet: id)
       }
       for (table, state) in recalculation.takeTables()
-          where model.workbook[sheet: table.sheet.id]?.tables.contains(table.definition) ?? false {
+          where (model.workbook[sheet: table.sheet.id]?.tables.contains(table.definition) ??
+                   false) && !model.isEdited(table.definition.source) {
         model.tableStates[table.definition.id] = state
       }
       for (view, state) in recalculation.takeViews()
@@ -4727,6 +5389,10 @@ final class WorkbookModel {
   /// Starts the first one of `checks`, or removes it if it is not possible any more.
   private func startCheck() {
     let check = self.checks[0]
+    guard !self.isModified(check.table) else {
+      self.startCheckOfChanges()
+      return
+    }
     guard let engine = self.engine, self.isTrusted,
           let table = engine.sheets.lazy.flatMap(\.tables).first(where: {
             $0.definition.id == check.table
@@ -4751,6 +5417,64 @@ final class WorkbookModel {
       model.refresh()
       model.needsRecalculation = true
     })
+  }
+
+  /// The same for a table with unsaved changes
+  private func startCheckOfChanges() {
+    let check = self.checks[0]
+    guard self.isTrusted, let modified = self.modifiedTables[check.table],
+          modified.table.requestedTableInvariant != nil,
+          check.changes.map({ $0 == modified.changes }) ?? true,
+          self.startDraftCheck(modified, isRequested: true, completion: { model, result in
+            model.isRunningCheck = false
+            if model.isInterrupted && !model.isStopping && !result.isTableChecked,
+               model.checks.first?.table == check.table {
+              // It starts again unless the rows have changed
+              model.checks[0].changes = modified.changes
+            } else {
+              model.checks.removeAll { $0.table == check.table }
+            }
+          }) else {
+      self.checks.removeFirst()
+      return
+    }
+    self.isRunningCheck = true
+  }
+
+  /// Checks the invariants of a table with unsaved changes. Edits do not wait for this: if the rows
+  /// have changed meanwhile, the check is repeated for what is different.
+  private func startDraftCheck(_ id: TableID) {
+    guard self.isTrusted, let modified = self.modifiedTables[id], modified.needsCheck else {
+      return
+    }
+    self.startDraftCheck(modified, isRequested: false) { model, _ in
+      if model.isStopping {
+        model.modifiedTables[id]?.stopChecks()
+      }
+    }
+  }
+
+  /// Returns false if there is no such table. `completion` gets the table with the results.
+  @discardableResult
+  private func startDraftCheck(_ modified: ModifiedTable,
+                               isRequested: Bool,
+                               completion: @escaping (WorkbookModel, ModifiedTable) -> Void) -> Bool {
+    let id = modified.table.id
+    guard let engine = self.engine,
+          let table = engine.sheets.lazy.flatMap(\.tables).first(where: {
+            $0.definition.id == id
+          }) else {
+      return false
+    }
+    let check = DraftCheck(modified, isRequested: isRequested, table: table, loader: engine.loader)
+    self.start(.calculating, work: { check.run($0) }, update: { _ in }, completion: { model in
+      model.modifiedTables[id]?.merge(check.modified)
+      completion(model, check.modified)
+      // The invariants may have needed other tables
+      model.refresh()
+      model.needsRecalculation = true
+    })
+    return true
   }
 
   /// Starts a job. While it runs, `update` is called regularly to show its progress, and once
@@ -4824,6 +5548,32 @@ private struct TableCheck {
   let table: TableID
   /// Set if the check was interrupted. Then, it only starts again with the same rows.
   var version: Version? = nil
+  /// The same for a table with unsaved changes
+  var changes: TableChanges? = nil
+}
+
+///
+/// Checks the invariants of a table with unsaved changes, the work of an `EvaluationJob`. Read the
+/// result only after the job has ended.
+///
+nonisolated private final class DraftCheck: @unchecked Sendable {
+  /// The table with the results. Some are missing if the job was cancelled.
+  private(set) var modified: ModifiedTable
+  private let isRequested: Bool
+  private let table: EngineTable
+  private let loader: TableLoader
+
+  init(_ modified: ModifiedTable, isRequested: Bool, table: EngineTable, loader: TableLoader) {
+    self.modified = modified
+    self.isRequested = isRequested
+    self.table = table
+    self.loader = loader
+  }
+
+  func run(_ job: EvaluationJob) {
+    self.loader.check(&self.modified, of: self.table, isRequested: self.isRequested, job)
+    _ = self.loader.takeInterrupted()
+  }
 }
 
 ///
